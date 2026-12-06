@@ -386,11 +386,11 @@ checks rt rawMidText =
       -- apply + tail defuns + perf-gc1's Rt.gcClearClasses, after P1e deleted
       -- the frameZero loop), so an empty or truncated load turns it RED,
       -- loudly, before any vacuous row can.
-      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 384 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 384 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it."
+      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 387 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE."
     (\() ->
         (case rt.parsedSource of
             Ok ast ->
-                List.length ast == 384
+                List.length ast == 387
 
             Err _ ->
                 False
@@ -10426,7 +10426,11 @@ checks rt rawMidText =
                       , "Rt.closePipesGo", "Rt.closure", "Rt.closureFill", "Rt.cn"
                       , "Rt.cn2", "Rt.collect", "Rt.con", "Rt.conFill"
                       , "Rt.cons", "Rt.cons?", "Rt.copyWords", "Rt.copyWordsGo"
-                      , "Rt.cos", "Rt.countGo", "Rt.countL", "Rt.deepEq"
+                      , "Rt.cos", "Rt.countGo", "Rt.countL"
+                      -- DUAL STRING: the three code-point seats are surface
+                      -- ADDs (runtime.mid defuns with no DSL seat), so the
+                      -- produced program carries them by key (w666).
+                      , "Rt.cp-index", "Rt.cp-length", "Rt.cp-slice", "Rt.deepEq"
                       , "Rt.die", "Rt.dieErr", "Rt.digitCount", "Rt.echoGo"
                       , "Rt.empty?", "Rt.emptylist", "Rt.envHome", "Rt.epArgvGo"
                       , "Rt.epChain", "Rt.epCmd", "Rt.epCount", "Rt.epCountStdin"

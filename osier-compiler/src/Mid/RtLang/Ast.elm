@@ -1875,7 +1875,7 @@ widthConstName w =
             "VALBYTES"
 
         ValBytesAt k ->
-            "VALBYTES" ++ String.fromInt k
+            "VALBYTES" ++ ByteString.fromInt k
 
         HdrBytes ->
             "HDRBYTES"
@@ -2257,11 +2257,11 @@ splitLines s =
     let
         go : Int -> Int -> List String -> List String
         go start i acc =
-            if i >= String.length s then
-                List.reverse (String.slice start i s :: acc)
+            if i >= ByteString.length s then
+                List.reverse (ByteString.slice start i s :: acc)
 
-            else if String.slice i (i + 1) s == "\n" then
-                go (i + 1) (i + 1) (String.slice start i s :: acc)
+            else if ByteString.slice i (i + 1) s == "\n" then
+                go (i + 1) (i + 1) (ByteString.slice start i s :: acc)
 
             else
                 go start (i + 1) acc
@@ -2284,7 +2284,7 @@ rowColOf : String -> Int -> { row : Int, col : Int }
 rowColOf src offset =
     let
         before =
-            newlinesIn 0 0 -1 (String.slice 0 offset src)
+            newlinesIn 0 0 -1 (ByteString.slice 0 offset src)
     in
     { row = before.count + 1
     , col = offset - before.last
@@ -2308,10 +2308,10 @@ returning a record is everywhere (`rowColOf`, `renderSpan`).
 -}
 newlinesIn : Int -> Int -> Int -> String -> { count : Int, last : Int }
 newlinesIn i count last text =
-    if i >= String.length text then
+    if i >= ByteString.length text then
         { count = count, last = last }
 
-    else if String.slice i (i + 1) text == "\n" then
+    else if ByteString.slice i (i + 1) text == "\n" then
         newlinesIn (i + 1) (count + 1) i text
 
     else
@@ -2388,19 +2388,19 @@ renderSpan src span =
             span.start - (at.col - 1)
 
         runOnStartLine =
-            String.slice (at.col - 1)
-                (min (String.length lineText) (span.end - lineStart))
+            ByteString.slice (at.col - 1)
+                (min (ByteString.length lineText) (span.end - lineStart))
                 lineText
 
         caretWidth =
-            max 1 (String.length (spanCode runOnStartLine))
+            max 1 (ByteString.length (spanCode runOnStartLine))
     in
     { row = at.row
     , col = at.col
     , line = lineText
     , startCol = at.col
     , endCol = at.col + caretWidth
-    , multiline = anyUnit (\unit -> unit == "\n") (spanCode (String.slice span.start span.end src))
+    , multiline = anyUnit (\unit -> unit == "\n") (spanCode (ByteString.slice span.start span.end src))
     }
 
 
@@ -2422,7 +2422,7 @@ spanCode run =
     in
     case commentStartIn lastLine of
         Just at ->
-            spanCode (String.dropRight (String.length lastLine - at) trimmed)
+            spanCode (ByteString.dropRight (ByteString.length lastLine - at) trimmed)
 
         Nothing ->
             trimmed
@@ -2448,7 +2448,7 @@ dropTrailingSpace run =
                 ""
 
             else
-                case String.slice (i - 1) i run of
+                case ByteString.slice (i - 1) i run of
                     " " ->
                         go (i - 1)
 
@@ -2462,9 +2462,9 @@ dropTrailingSpace run =
                         go (i - 1)
 
                     _ ->
-                        String.slice 0 i run
+                        ByteString.slice 0 i run
     in
-    go (String.length run)
+    go (ByteString.length run)
 
 
 {-| Whether ANY one-unit slice of `text` satisfies `is` — the scan form of
@@ -2500,10 +2500,10 @@ anyUnit is text =
     let
         go : Int -> Bool
         go i =
-            if i >= String.length text then
+            if i >= ByteString.length text then
                 False
 
-            else if is (String.slice i (i + 1) text) then
+            else if is (ByteString.slice i (i + 1) text) then
                 True
 
             else
@@ -2557,8 +2557,8 @@ list and ran the (per-candidate) literal scan over every later `//` as well.
 -}
 commentStartFrom : Int -> String -> Maybe Int
 commentStartFrom i run =
-    if String.slice i (i + 2) run == "//" then
-        if (i == 0 || not (isTokenUnit (String.slice (i - 1) i run)))
+    if ByteString.slice i (i + 2) run == "//" then
+        if (i == 0 || not (isTokenUnit (ByteString.slice (i - 1) i run)))
             && not (literalOpenAt i run)
         then
             Just i
@@ -2566,7 +2566,7 @@ commentStartFrom i run =
         else
             commentStartFrom (i + 1) run
 
-    else if i >= String.length run then
+    else if i >= ByteString.length run then
         Nothing
 
     else
@@ -2598,7 +2598,7 @@ on both shapes, see this unit's record.
 -}
 isTokenUnit : String -> Bool
 isTokenUnit unit =
-    String.length unit == 1 && anyUnit (\c -> c == unit) tokenChars
+    ByteString.length unit == 1 && anyUnit (\c -> c == unit) tokenChars
 
 
 {-| Every token character, one UTF-16 unit each.  A string rather than a list
@@ -2642,7 +2642,7 @@ literalScan i at run state =
                 True
 
     else
-        literalScan (i + 1) at run (literalStep (String.slice i (i + 1) run) state)
+        literalScan (i + 1) at run (literalStep (ByteString.slice i (i + 1) run) state)
 
 
 {-| Which delimiter, if either, a left-to-right literal scan is inside. -}

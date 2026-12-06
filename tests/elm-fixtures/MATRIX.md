@@ -129,7 +129,7 @@ fails loudly rather than letting this listing go stale.
 | 69 | `records` | `run` | `main` | `40` | — | — | `records.elm` |
 | 70 | `shortcircuit` | `run` | `main` | `1` | — | — | `shortcircuit.elm` |
 | 71 | `biglist` | `run` | `main` | `2003000` | — | — | `biglist.elm` |
-| 72 | `strings` | `run` | `main` | `"6:5:x, y, z\|abc"` | — | — | `strings.elm` |
+| 72 | `strings` | `run` | `main` | `"5:6:5:5:x, y, z\|abc\|él,éllo,lo,5,2:3,5,héLLo,h\|éllo"` | — | — | `strings.elm` |
 | 73 | `multimod` | `run2` | `main` | `42` | — | — | `multimod.elm` |
 | 74 | `floatlit` | `run` | `main` | `2.0` | — | — | `floatlit.elm` |
 | 75 | `floatarith` | `run` | `main` | `4.0` | — | — | `floatarith.elm` |

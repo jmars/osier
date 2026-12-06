@@ -316,33 +316,33 @@ censusSummary c conflicts =
 
     else
         "join: consults="
-            ++ String.fromInt c.consults
+            ++ ByteString.fromInt c.consults
             ++ " recorded="
-            ++ String.fromInt c.recorded
+            ++ ByteString.fromInt c.recorded
             ++ " int_lits="
-            ++ String.fromInt c.intSites
+            ++ ByteString.fromInt c.intSites
             ++ " int_lit_float="
-            ++ String.fromInt c.floatIntSites
+            ++ ByteString.fromInt c.floatIntSites
             ++ " int_lit_int="
-            ++ String.fromInt c.intTypedSites
+            ++ ByteString.fromInt c.intTypedSites
             ++ " int_lit_flex="
-            ++ String.fromInt c.flexSites
+            ++ ByteString.fromInt c.flexSites
             ++ " int_lit_absent="
-            ++ String.fromInt c.absentSites
+            ++ ByteString.fromInt c.absentSites
             ++ " neg_lits="
-            ++ String.fromInt c.negSites
+            ++ ByteString.fromInt c.negSites
             ++ " neg_lit_float="
-            ++ String.fromInt c.negFloatSites
+            ++ ByteString.fromInt c.negFloatSites
             ++ " conflicts="
-            ++ String.fromInt conflicts
+            ++ ByteString.fromInt conflicts
             ++ " args_app="
-            ++ String.fromInt c.argApp
+            ++ ByteString.fromInt c.argApp
             ++ " args_var="
-            ++ String.fromInt c.argVar
+            ++ ByteString.fromInt c.argVar
             ++ " args_lit="
-            ++ String.fromInt c.argLit
+            ++ ByteString.fromInt c.argLit
             ++ " args_other="
-            ++ String.fromInt c.argOther
+            ++ ByteString.fromInt c.argOther
 
 
 type alias Gen a =
@@ -652,7 +652,7 @@ fromExpressionGo ctx range expr =
             pure (Lit (LString str))
 
         CharLiteral c ->
-            pure (Lit (LString (String.fromChar c)))
+            pure (Lit (LString (ByteString.fromChar c)))
 
         UnitExpr ->
             pure (Lit (LSymbol "()"))
@@ -854,10 +854,10 @@ functionOrValue : Context -> List String -> String -> Gen Exp
 functionOrValue ctx modName name =
     if not (List.isEmpty modName) then
         if modName == ctx.moduleName then
-            resolveGlobal ctx (String.join "." (modName ++ [ name ]))
+            resolveGlobal ctx (ByteString.join "." (modName ++ [ name ]))
 
         else
-            resolveName ctx (String.join "." (modName ++ [ name ]))
+            resolveName ctx (ByteString.join "." (modName ++ [ name ]))
 
     else if name == "True" then
         pure (Lit (LBoolean True))
@@ -911,10 +911,10 @@ resolveName ctx token =
                 -- top-level names resolve BEFORE the alias table, mirroring
                 -- the typechecker's `ctx.top`-first order.
                 qualified =
-                    String.join "." ctx.moduleName ++ "." ++ token
+                    ByteString.join "." ctx.moduleName ++ "." ++ token
 
                 openTokens =
-                    List.map (\m -> String.join "." (m ++ [ token ])) ctx.openTypeModules
+                    List.map (\m -> ByteString.join "." (m ++ [ token ])) ctx.openTypeModules
             in
             case tryAllTokens ctx (qualified :: token :: LExpr.resolveModuleAlias ctx.moduleAliases token :: openTokens) of
                 Just exp ->
@@ -1061,10 +1061,10 @@ infixImplKey ctx op =
             Maybe.withDefault [] (Dict.get op ctx.infixImpls)
 
         selfPrefix =
-            String.join "." ctx.moduleName ++ "."
+            ByteString.join "." ctx.moduleName ++ "."
 
         foreign =
-            List.filter (\impl -> not (String.startsWith selfPrefix impl)) impls
+            List.filter (\impl -> not (ByteString.startsWith selfPrefix impl)) impls
     in
     case foreign of
         impl :: _ ->
@@ -1112,7 +1112,7 @@ operatorApplication ctx range op left right =
                     -- application is the ordinary 2-arg call `keeper l r` and
                     -- nothing here names the package.  Right is emitted before
                     -- left, matching the prim arm above.
-                    case tryAllTokens ctx [ op, String.join "." ctx.moduleName ++ "." ++ op ] of
+                    case tryAllTokens ctx [ op, ByteString.join "." ctx.moduleName ++ "." ++ op ] of
                         Just fnGen ->
                             andThen
                                 (\rcode ->
@@ -1320,10 +1320,10 @@ calleeFunctionOrValue : Context -> List String -> String -> Gen Exp
 calleeFunctionOrValue ctx modName name =
     if not (List.isEmpty modName) then
         if modName == ctx.moduleName then
-            resolveGlobal ctx (String.join "." (modName ++ [ name ]))
+            resolveGlobal ctx (ByteString.join "." (modName ++ [ name ]))
 
         else
-            resolveName ctx (String.join "." (modName ++ [ name ]))
+            resolveName ctx (ByteString.join "." (modName ++ [ name ]))
 
     else
         case resolveScope ctx name of
@@ -1583,7 +1583,7 @@ altKind ctx (Node _ pat) =
             AltLit (LSymbol "()")
 
         CharPattern c ->
-            AltLit (LString (String.fromChar c))
+            AltLit (LString (ByteString.fromChar c))
 
         StringPattern s ->
             AltLit (LString s)
@@ -1661,7 +1661,7 @@ clauseCase ctx clauses =
                         map (\caseExp -> ( params, caseExp ))
                             (buildCaseFrom paramCtx range wrappedCases scrutinee)
                     )
-                    (freshBinders (List.map (\i -> "$arg" ++ String.fromInt i) (List.range 0 (n - 1))))
+                    (freshBinders (List.map (\i -> "$arg" ++ ByteString.fromInt i) (List.range 0 (n - 1))))
 
 
 wrapPattern : Int -> List (Node Pattern.Pattern) -> Range -> Node Pattern.Pattern
@@ -1737,7 +1737,7 @@ goPattern ctx (Node r pat) path =
             Ok { matches = [ MLitEq path (LSymbol "()") ], binds = [] }
 
         CharPattern c ->
-            Ok { matches = [ MLitEq path (LString (String.fromChar c)) ], binds = [] }
+            Ok { matches = [ MLitEq path (LString (ByteString.fromChar c)) ], binds = [] }
 
         StringPattern s ->
             Ok { matches = [ MLitEq path (LString s) ], binds = [] }
@@ -1953,11 +1953,11 @@ aliasCtorFields ctx qref =
             qref.name
 
         openTokens =
-            List.map (\m -> String.join "." (m ++ [ name ])) ctx.openTypeModules
+            List.map (\m -> ByteString.join "." (m ++ [ name ])) ctx.openTypeModules
     in
     if List.isEmpty qref.moduleName then
         firstAliasCtor ctx.imports ctx.aliasCtors
-            ((String.join "." ctx.moduleName ++ "." ++ name)
+            ((ByteString.join "." ctx.moduleName ++ "." ++ name)
                 :: name
                 :: LExpr.resolveModuleAlias ctx.moduleAliases name
                 :: openTokens
@@ -1966,7 +1966,7 @@ aliasCtorFields ctx qref =
     else
         let
             qualified =
-                String.join "." (qref.moduleName ++ [ name ])
+                ByteString.join "." (qref.moduleName ++ [ name ])
         in
         firstAliasCtor ctx.imports ctx.aliasCtors
             [ LExpr.resolveModuleAlias ctx.moduleAliases qualified
@@ -2084,7 +2084,7 @@ recordAccessFunction ctx name =
     -- `.x` arrives with a leading dot; record fields are interned BARE.  A
     -- 1-param closure: no leading grab (the first param is bound by APPLY).
     andThen
-        (\param -> pure (Lam { params = [ param ], body = RecordGet (Var param.id) (String.dropLeft 1 name) }))
+        (\param -> pure (Lam { params = [ param ], body = RecordGet (Var param.id) (ByteString.dropLeft 1 name) }))
         (freshBinder "rec")
 
 
@@ -2132,12 +2132,12 @@ tupledExpr ctx es =
 
 label : Range -> String -> String
 label range tag =
-    tag ++ "_" ++ String.fromInt range.start.row ++ "_" ++ String.fromInt range.start.column
+    tag ++ "_" ++ ByteString.fromInt range.start.row ++ "_" ++ ByteString.fromInt range.start.column
 
 
 labelIndex : Range -> String -> Int -> String
 labelIndex range tag i =
-    label range tag ++ "_" ++ String.fromInt i
+    label range tag ++ "_" ++ ByteString.fromInt i
 
 
 isSimpleVarPattern : Node Pattern.Pattern -> Bool

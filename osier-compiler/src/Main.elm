@@ -439,7 +439,7 @@ probeModule rt wanted =
             "err QBE_WORDARM_PROBE="
                 ++ wanted
                 ++ " is not a probe (known: "
-                ++ String.join ", " (List.map WordArmProbe.name WordArmProbe.modules)
+                ++ ByteString.join ", " (List.map WordArmProbe.name WordArmProbe.modules)
                 ++ ")"
 
 

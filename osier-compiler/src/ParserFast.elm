@@ -201,7 +201,7 @@ run : Parser a -> String -> Result (List Parser.DeadEnd) a
 run (Parser parse) src =
     case parse { src = src, offset = 0, indent = 1, row = 1, col = 1 } of
         Good value finalState ->
-            if finalState.offset - String.length finalState.src == 0 then
+            if finalState.offset - ByteString.length finalState.src == 0 then
                 Ok value
 
             else
@@ -1778,7 +1778,7 @@ floatOrIntegerDecimalOrHexadecimalMapWithRange rangeAndFloatToRes rangeAndIntDec
                                 }
 
                 else
-                    case String.toFloat (String.slice s0.offset offsetAfterFloat s0.src) of
+                    case ByteString.toFloat (ByteString.slice s0.offset offsetAfterFloat s0.src) of
                         Just float ->
                             let
                                 newColumn : Int
@@ -1834,10 +1834,10 @@ literal, so `0123` is `0` followed by `123`, exactly as before).
 -}
 decimalLiteralScan : Int -> String -> Maybe { digitsStart : Int, end : Int }
 decimalLiteralScan offset src =
-    if String.slice offset (offset + 1) src == "0" then
+    if ByteString.slice offset (offset + 1) src == "0" then
         Just { digitsStart = offset, end = offset + 1 }
 
-    else if isDecimalDigitString (String.slice offset (offset + 1) src) then
+    else if isDecimalDigitString (ByteString.slice offset (offset + 1) src) then
         Just { digitsStart = offset, end = decimalRunEnd (offset + 1) src }
 
     else
@@ -1846,7 +1846,7 @@ decimalLiteralScan offset src =
 
 decimalOrHexadecimalLiteralScan : Int -> String -> Maybe { base : Base, digitsStart : Int, end : Int }
 decimalOrHexadecimalLiteralScan offset src =
-    if String.slice offset (offset + 1) src == "0" && String.slice (offset + 1) (offset + 2) src == "x" then
+    if ByteString.slice offset (offset + 1) src == "0" && ByteString.slice (offset + 1) (offset + 2) src == "x" then
         let
             end : Int
             end =
@@ -1870,7 +1870,7 @@ decimalOrHexadecimalLiteralScan offset src =
 
 decimalRunEnd : Int -> String -> Int
 decimalRunEnd offset src =
-    if isDecimalDigitString (String.slice offset (offset + 1) src) then
+    if isDecimalDigitString (ByteString.slice offset (offset + 1) src) then
         decimalRunEnd (offset + 1) src
 
     else
@@ -1879,7 +1879,7 @@ decimalRunEnd offset src =
 
 hexadecimalRunEnd : Int -> String -> Int
 hexadecimalRunEnd offset src =
-    if isHexadecimalDigitString (String.slice offset (offset + 1) src) then
+    if isHexadecimalDigitString (ByteString.slice offset (offset + 1) src) then
         hexadecimalRunEnd (offset + 1) src
 
     else
@@ -1888,7 +1888,7 @@ hexadecimalRunEnd offset src =
 
 isDecimalDigitString : String -> Bool
 isDecimalDigitString str =
-    case String.toList str of
+    case ByteString.toList str of
         [ c ] ->
             let
                 code : Int
@@ -1903,7 +1903,7 @@ isDecimalDigitString str =
 
 isHexadecimalDigitString : String -> Bool
 isHexadecimalDigitString str =
-    case String.toList str of
+    case ByteString.toList str of
         [ c ] ->
             let
                 code : Int
@@ -1937,7 +1937,7 @@ literalFromScan src scanned =
     let
         digits : String
         digits =
-            String.slice scanned.digitsStart scanned.end src
+            ByteString.slice scanned.digitsStart scanned.end src
     in
     case scanned.base of
         Decimal ->
@@ -1952,7 +1952,7 @@ scanDigitsProblem src scanned row col =
     let
         digits : String
         digits =
-            String.slice scanned.digitsStart scanned.end src
+            ByteString.slice scanned.digitsStart scanned.end src
     in
     case scanned.base of
         Decimal ->
@@ -1972,7 +1972,7 @@ integerDecimalMapWithRangeExact rangeAndIntToRes =
                     Bad False (ExpectingNumber s0.row s0.col)
 
                 Just scanned ->
-                    case IntegerLiteral.fromDecimalDigits (String.slice scanned.digitsStart scanned.end s0.src) of
+                    case IntegerLiteral.fromDecimalDigits (ByteString.slice scanned.digitsStart scanned.end s0.src) of
                         Nothing ->
                             Bad True (scanDigitsProblem s0.src { base = Decimal, digitsStart = scanned.digitsStart, end = scanned.end } s0.row s0.col)
 
@@ -2094,7 +2094,7 @@ floatOrIntegerDecimalOrHexadecimalMapWithRangeExact rangeAndFloatToRes rangeAndI
                                     }
 
                     else
-                        case String.toFloat (String.slice s0.offset offsetAfterFloat s0.src) of
+                        case ByteString.toFloat (ByteString.slice s0.offset offsetAfterFloat s0.src) of
                             Just float ->
                                 let
                                     newColumn : Int
@@ -2122,7 +2122,7 @@ floatOrIntegerDecimalOrHexadecimalMapWithRangeExact rangeAndFloatToRes rangeAndI
 
 skipFloatAfterIntegerDecimal : Int -> String -> Int
 skipFloatAfterIntegerDecimal offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "." ->
             let
                 offsetAfterDigits : Int
@@ -2133,7 +2133,7 @@ skipFloatAfterIntegerDecimal offset src =
                 -1
 
             else
-                case String.slice offsetAfterDigits (offsetAfterDigits + 1) src of
+                case ByteString.slice offsetAfterDigits (offsetAfterDigits + 1) src of
                     "e" ->
                         skipAfterFloatExponentMark (offsetAfterDigits + 1) src
 
@@ -2155,7 +2155,7 @@ skipFloatAfterIntegerDecimal offset src =
 
 skipAfterFloatExponentMark : Int -> String -> Int
 skipAfterFloatExponentMark offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "+" ->
             skip1OrMoreDigits0To9 (offset + 1) src
 
@@ -2168,7 +2168,7 @@ skipAfterFloatExponentMark offset src =
 
 skip1OrMoreDigits0To9 : Int -> String -> Int
 skip1OrMoreDigits0To9 offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
             skip0OrMoreDigits0To9 (offset + 1) src
 
@@ -2205,7 +2205,7 @@ skip1OrMoreDigits0To9 offset src =
 
 skip0OrMoreDigits0To9 : Int -> String -> Int
 skip0OrMoreDigits0To9 offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
             skip0OrMoreDigits0To9 (offset + 1) src
 
@@ -2242,7 +2242,7 @@ skip0OrMoreDigits0To9 offset src =
 
 convert1OrMoreHexadecimal : Int -> String -> { int : Int, offset : Int }
 convert1OrMoreHexadecimal offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
             convert0OrMoreHexadecimal 0 (offset + 1) src
 
@@ -2315,7 +2315,7 @@ convert1OrMoreHexadecimal offset src =
 
 convert0OrMoreHexadecimal : Int -> Int -> String -> { int : Int, offset : Int }
 convert0OrMoreHexadecimal soFar offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
             convert0OrMoreHexadecimal (soFar * 16) (offset + 1) src
 
@@ -2393,9 +2393,9 @@ type Base
 
 convertIntegerDecimalOrHexadecimal : Int -> String -> { base : Base, offsetAndInt : { int : Int, offset : Int } }
 convertIntegerDecimalOrHexadecimal offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
-            case String.slice (offset + 1) (offset + 2) src of
+            case ByteString.slice (offset + 1) (offset + 2) src of
                 "x" ->
                     let
                         --_ = Debug.todo "not huh"
@@ -2494,9 +2494,9 @@ decimalExactnessProblem state startOffset endOffset value =
     let
         digits : String
         digits =
-            String.slice startOffset endOffset state.src
+            ByteString.slice startOffset endOffset state.src
     in
-    if value <= maxExactInteger && String.fromInt value == digits then
+    if value <= maxExactInteger && ByteString.fromInt value == digits then
         Nothing
 
     else
@@ -2523,7 +2523,7 @@ hexadecimalExactnessProblem state startOffset endOffset value =
     let
         digits : String
         digits =
-            String.slice startOffset endOffset state.src
+            ByteString.slice startOffset endOffset state.src
     in
     if value <= maxExactInteger && hexDigitsAtMostMax digits then
         Nothing
@@ -2544,11 +2544,11 @@ hexDigitsAtMostMax digits =
     let
         significant : String
         significant =
-            stripLeadingZeros (String.toLower digits)
+            stripLeadingZeros (ByteString.toLower digits)
 
         len : Int
         len =
-            String.length significant
+            ByteString.length significant
     in
     if len < 14 then
         True
@@ -2557,12 +2557,12 @@ hexDigitsAtMostMax digits =
         False
 
     else
-        case String.slice 0 1 significant of
+        case ByteString.slice 0 1 significant of
             "1" ->
                 True
 
             "2" ->
-                stripLeadingZeros (String.dropLeft 1 significant) == "0"
+                stripLeadingZeros (ByteString.dropLeft 1 significant) == "0"
 
             _ ->
                 False
@@ -2570,8 +2570,8 @@ hexDigitsAtMostMax digits =
 
 stripLeadingZeros : String -> String
 stripLeadingZeros digits =
-    if String.length digits > 1 && String.startsWith "0" digits then
-        stripLeadingZeros (String.dropLeft 1 digits)
+    if ByteString.length digits > 1 && ByteString.startsWith "0" digits then
+        stripLeadingZeros (ByteString.dropLeft 1 digits)
 
     else
         digits
@@ -2592,17 +2592,17 @@ inexactLiteralMessage literal row col =
     "integer literal `"
         ++ literal
         ++ "` at row "
-        ++ String.fromInt row
+        ++ ByteString.fromInt row
         ++ " column "
-        ++ String.fromInt col
+        ++ ByteString.fromInt col
         ++ " cannot be represented exactly: it is above the largest integer this frontend holds exactly ("
-        ++ String.fromInt maxExactInteger
+        ++ ByteString.fromInt maxExactInteger
         ++ "), and accepting it would silently change the program's value"
 
 
 convertIntegerDecimal : Int -> String -> { int : Int, offset : Int }
 convertIntegerDecimal offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
             { int = 0, offset = offset + 1 }
 
@@ -2644,7 +2644,7 @@ errorAsOffsetAndInt =
 
 convert0OrMore0To9s : Int -> Int -> String -> { int : Int, offset : Int }
 convert0OrMore0To9s soFar offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "0" ->
             convert0OrMore0To9s (soFar * 10) (offset + 1) src
 
@@ -2696,7 +2696,7 @@ symbol str res =
     let
         strLength : Int
         strLength =
-            String.length str
+            ByteString.length str
     in
     Parser
         (\s ->
@@ -2705,7 +2705,7 @@ symbol str res =
                 newOffset =
                     s.offset + strLength
             in
-            if String.slice s.offset newOffset s.src == str ++ "" then
+            if ByteString.slice s.offset newOffset s.src == str ++ "" then
                 Good res
                     { src = s.src
                     , offset = newOffset
@@ -2724,7 +2724,7 @@ followedBySymbol str (Parser parsePrevious) =
     let
         strLength : Int
         strLength =
-            String.length str
+            ByteString.length str
     in
     Parser
         (\s0 ->
@@ -2735,7 +2735,7 @@ followedBySymbol str (Parser parsePrevious) =
                         newOffset =
                             s1.offset + strLength
                     in
-                    if String.slice s1.offset newOffset s1.src == str ++ "" then
+                    if ByteString.slice s1.offset newOffset s1.src == str ++ "" then
                         Good res
                             { src = s1.src
                             , offset = newOffset
@@ -2757,7 +2757,7 @@ symbolWithEndLocation str endLocationToRes =
     let
         strLength : Int
         strLength =
-            String.length str
+            ByteString.length str
     in
     Parser
         (\s ->
@@ -2766,7 +2766,7 @@ symbolWithEndLocation str endLocationToRes =
                 newOffset =
                     s.offset + strLength
             in
-            if String.slice s.offset newOffset s.src == str ++ "" then
+            if ByteString.slice s.offset newOffset s.src == str ++ "" then
                 let
                     newCol : Int
                     newCol =
@@ -2791,7 +2791,7 @@ symbolWithRange str startAndEndLocationToRes =
     let
         strLength : Int
         strLength =
-            String.length str
+            ByteString.length str
     in
     Parser
         (\s ->
@@ -2800,7 +2800,7 @@ symbolWithRange str startAndEndLocationToRes =
                 newOffset =
                     s.offset + strLength
             in
-            if String.slice s.offset newOffset s.src == str ++ "" then
+            if ByteString.slice s.offset newOffset s.src == str ++ "" then
                 let
                     newCol : Int
                     newCol =
@@ -2828,7 +2828,7 @@ symbolFollowedBy str (Parser parseNext) =
     let
         strLength : Int
         strLength =
-            String.length str
+            ByteString.length str
     in
     Parser
         (\s ->
@@ -2837,7 +2837,7 @@ symbolFollowedBy str (Parser parseNext) =
                 newOffset =
                     s.offset + strLength
             in
-            if String.slice s.offset newOffset s.src == str ++ "" then
+            if ByteString.slice s.offset newOffset s.src == str ++ "" then
                 parseNext
                     { src = s.src
                     , offset = newOffset
@@ -2860,7 +2860,7 @@ symbolBacktrackableFollowedBy str (Parser parseNext) =
     let
         strLength : Int
         strLength =
-            String.length str
+            ByteString.length str
     in
     Parser
         (\s ->
@@ -2869,7 +2869,7 @@ symbolBacktrackableFollowedBy str (Parser parseNext) =
                 newOffset =
                     s.offset + strLength
             in
-            if String.slice s.offset newOffset s.src == str ++ "" then
+            if ByteString.slice s.offset newOffset s.src == str ++ "" then
                 parseNext
                     { src = s.src
                     , offset = newOffset
@@ -2912,7 +2912,7 @@ keyword kwd res =
     let
         kwdLength : Int
         kwdLength =
-            String.length kwd
+            ByteString.length kwd
     in
     Parser
         (\s ->
@@ -2922,7 +2922,7 @@ keyword kwd res =
                     s.offset + kwdLength
             in
             if
-                (String.slice s.offset newOffset s.src == kwd ++ "")
+                (ByteString.slice s.offset newOffset s.src == kwd ++ "")
                     && not (isSubCharAlphaNumOrUnderscore newOffset s.src)
             then
                 Good res
@@ -2940,8 +2940,8 @@ keyword kwd res =
 
 isSubCharAlphaNumOrUnderscore : Int -> String -> Bool
 isSubCharAlphaNumOrUnderscore offset string =
-    String.any Char.Extra.isLatinAlphaNumOrUnderscoreFast
-        (String.slice offset (offset + 1) string)
+    ByteString.any Char.Extra.isLatinAlphaNumOrUnderscoreFast
+        (ByteString.slice offset (offset + 1) string)
 
 
 {-| Make sure the given String isn't empty and does not contain \\n
@@ -2952,7 +2952,7 @@ keywordFollowedBy kwd (Parser parseNext) =
     let
         kwdLength : Int
         kwdLength =
-            String.length kwd
+            ByteString.length kwd
     in
     Parser
         (\s ->
@@ -2962,7 +2962,7 @@ keywordFollowedBy kwd (Parser parseNext) =
                     s.offset + kwdLength
             in
             if
-                (String.slice s.offset newOffset s.src == kwd ++ "")
+                (ByteString.slice s.offset newOffset s.src == kwd ++ "")
                     && not (isSubCharAlphaNumOrUnderscore newOffset s.src)
             then
                 parseNext
@@ -3004,7 +3004,7 @@ anyChar =
 
             else
                 -- found
-                case String.toList (String.slice s.offset newOffset s.src) of
+                case ByteString.toList (ByteString.slice s.offset newOffset s.src) of
                     [] ->
                         Bad False (ExpectingAnyChar s.row s.col)
 
@@ -3024,7 +3024,7 @@ charOrEnd offset string =
     let
         actualChar : String
         actualChar =
-            String.slice offset (offset + 1) string
+            ByteString.slice offset (offset + 1) string
     in
     case actualChar of
         "\n" ->
@@ -3043,7 +3043,7 @@ charOrEnd offset string =
 
 charStringIsUtf16HighSurrogate : String -> Bool
 charStringIsUtf16HighSurrogate charString =
-    charString |> String.any Char.Extra.isUtf16Surrogate
+    charString |> ByteString.any Char.Extra.isUtf16Surrogate
 
 
 whileMapWithRange : (Char -> Bool) -> (Range -> String -> res) -> Parser res
@@ -3060,7 +3060,7 @@ whileMapWithRange isGood rangeAndConsumedStringToRes =
                     { start = { row = s0.row, column = s0.col }
                     , end = { row = s1.row, column = s1.col }
                     }
-                    (String.slice s0.offset s1.offset s0.src)
+                    (ByteString.slice s0.offset s1.offset s0.src)
                 )
                 s1
         )
@@ -3071,9 +3071,9 @@ skipWhileHelp isGood offset row col src indent =
     let
         actualChar : String
         actualChar =
-            String.slice offset (offset + 1) src
+            ByteString.slice offset (offset + 1) src
     in
-    if String.any isGood actualChar then
+    if ByteString.any isGood actualChar then
         case actualChar of
             "\n" ->
                 skipWhileHelp isGood (offset + 1) (row + 1) 1 src indent
@@ -3084,7 +3084,7 @@ skipWhileHelp isGood offset row col src indent =
     else if
         charStringIsUtf16HighSurrogate actualChar
             && -- String.any iterates over code points (so here just one Char)
-               String.any isGood (String.slice offset (offset + 2) src)
+               ByteString.any isGood (ByteString.slice offset (offset + 2) src)
     then
         skipWhileHelp isGood (offset + 2) row (col + 1) src indent
 
@@ -3103,15 +3103,15 @@ skipWhileWithoutLinebreakHelp isGood offset row col src indent =
     let
         actualChar : String
         actualChar =
-            String.slice offset (offset + 1) src
+            ByteString.slice offset (offset + 1) src
     in
-    if String.any isGood actualChar then
+    if ByteString.any isGood actualChar then
         skipWhileWithoutLinebreakHelp isGood (offset + 1) row (col + 1) src indent
 
     else if
         charStringIsUtf16HighSurrogate actualChar
             && -- String.any iterates over code points (so here just one Char)
-               String.any isGood (String.slice offset (offset + 2) src)
+               ByteString.any isGood (ByteString.slice offset (offset + 2) src)
     then
         skipWhileWithoutLinebreakHelp isGood (offset + 2) row (col + 1) src indent
 
@@ -3127,7 +3127,7 @@ skipWhileWithoutLinebreakHelp isGood offset row col src indent =
 
 skipWhileWithoutLinebreakAnd2PartUtf16Help : (Char -> Bool) -> Int -> String -> Int
 skipWhileWithoutLinebreakAnd2PartUtf16Help isGood offset src =
-    if String.any isGood (String.slice offset (offset + 1) src) then
+    if ByteString.any isGood (ByteString.slice offset (offset + 1) src) then
         skipWhileWithoutLinebreakAnd2PartUtf16Help isGood (offset + 1) src
 
     else
@@ -3169,7 +3169,7 @@ skipWhileWhitespaceFollowedBy (Parser parseNext) =
 
 skipWhileWhitespaceHelp : Int -> Int -> Int -> String -> Int -> State
 skipWhileWhitespaceHelp offset row col src indent =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         " " ->
             skipWhileWhitespaceHelp (offset + 1) row (col + 1) src indent
 
@@ -3283,7 +3283,7 @@ ifFollowedByWhileValidateWithoutLinebreak firstIsOkay afterFirstIsOkay resultIsO
 
                     name : String
                     name =
-                        String.slice s.offset s1.offset s.src
+                        ByteString.slice s.offset s1.offset s.src
                 in
                 if resultIsOkay name then
                     Good name s1
@@ -3307,7 +3307,7 @@ whileWithoutLinebreakAnd2PartUtf16ToResultAndThen whileCharIsOkay consumedString
 
                 whileContent : String
                 whileContent =
-                    String.slice s0.offset s1Offset s0.src
+                    ByteString.slice s0.offset s1Offset s0.src
             in
             case consumedStringToIntermediateOrErr whileContent of
                 Err problemMessage ->
@@ -3338,7 +3338,7 @@ whileWithoutLinebreakAnd2PartUtf16ValidateMapWithRangeBacktrackableFollowedBySym
     let
         mandatoryFinalSymbolLength : Int
         mandatoryFinalSymbolLength =
-            String.length mandatoryFinalSymbol
+            ByteString.length mandatoryFinalSymbol
     in
     Parser
         (\s0 ->
@@ -3352,10 +3352,10 @@ whileWithoutLinebreakAnd2PartUtf16ValidateMapWithRangeBacktrackableFollowedBySym
 
                 whileContent : String
                 whileContent =
-                    String.slice s0.offset s1Offset s0.src
+                    ByteString.slice s0.offset s1Offset s0.src
             in
             if
-                (String.slice s1Offset (s1Offset + mandatoryFinalSymbolLength) s0.src
+                (ByteString.slice s1Offset (s1Offset + mandatoryFinalSymbolLength) s0.src
                     == (mandatoryFinalSymbol ++ "")
                 )
                     && whileResultIsOkay whileContent
@@ -3409,7 +3409,7 @@ ifFollowedByWhileValidateMapWithRangeWithoutLinebreak toResult firstIsOkay after
 
                     name : String
                     name =
-                        String.slice s0.offset s1.offset s0.src
+                        ByteString.slice s0.offset s1.offset s0.src
                 in
                 if resultIsOkay name then
                     Good (toResult { start = { row = s0.row, column = s0.col }, end = { row = s1.row, column = s1.col } } name) s1
@@ -3440,7 +3440,7 @@ ifFollowedByWhileWithoutLinebreak firstIsOkay afterFirstIsOkay =
                     s1 =
                         skipWhileWithoutLinebreakHelp afterFirstIsOkay firstOffset s.row (s.col + 1) s.src s.indent
                 in
-                Good (String.slice s.offset s1.offset s.src) s1
+                Good (ByteString.slice s.offset s1.offset s.src) s1
         )
 
 
@@ -3471,7 +3471,7 @@ ifFollowedByWhileMapWithRangeWithoutLinebreak rangeAndConsumedStringToRes firstI
                         { start = { row = s0.row, column = s0.col }
                         , end = { row = s1.row, column = s1.col }
                         }
-                        (String.slice s0.offset s1.offset s0.src)
+                        (ByteString.slice s0.offset s1.offset s0.src)
                     )
                     s1
         )
@@ -3500,7 +3500,7 @@ ifFollowedByWhileMapWithoutLinebreak consumedStringToRes firstIsOkay afterFirstI
                         skipWhileWithoutLinebreakHelp afterFirstIsOkay firstOffset s0.row (s0.col + 1) s0.src s0.indent
                 in
                 Good
-                    (consumedStringToRes (String.slice s0.offset s1.offset s0.src))
+                    (consumedStringToRes (ByteString.slice s0.offset s1.offset s0.src))
                     s1
         )
 
@@ -3512,11 +3512,11 @@ nestableMultiCommentMapWithRange rangeContentToRes ( openChar, openTail ) ( clos
     let
         open : String
         open =
-            String.cons openChar openTail
+            ByteString.cons openChar openTail
 
         close : String
         close =
-            String.cons closeChar closeTail
+            ByteString.cons closeChar closeTail
 
         isNotRelevant : Char -> Bool
         isNotRelevant char =
@@ -3572,7 +3572,7 @@ atLeastOneWhile isGood =
 
             else
                 Good
-                    (String.slice s0.offset s1.offset s0.src)
+                    (ByteString.slice s0.offset s1.offset s0.src)
                     s1
         )
 
@@ -3587,7 +3587,7 @@ while isGood =
                     skipWhileHelp isGood s0.offset s0.row s0.col s0.src s0.indent
             in
             Good
-                (String.slice s0.offset s1.offset s0.src)
+                (ByteString.slice s0.offset s1.offset s0.src)
                 s1
         )
 
@@ -3606,7 +3606,7 @@ atLeastOneWhileWithoutLinebreak isGood =
 
             else
                 Good
-                    (String.slice s0.offset s1.offset s0.src)
+                    (ByteString.slice s0.offset s1.offset s0.src)
                     s1
         )
 
@@ -3637,7 +3637,7 @@ anyCharFollowedByWhileMap consumedStringToRes afterFirstIsOkay =
                         else
                             skipWhileHelp afterFirstIsOkay firstOffset s.row (s.col + 1) s.src s.indent
                 in
-                Good (consumedStringToRes (String.slice s.offset s1.offset s.src)) s1
+                Good (consumedStringToRes (ByteString.slice s.offset s1.offset s.src)) s1
         )
 
 
@@ -3747,15 +3747,15 @@ isSubCharWithoutLinebreak predicate offset string =
     let
         actualChar : String
         actualChar =
-            String.slice offset (offset + 1) string
+            ByteString.slice offset (offset + 1) string
     in
-    if String.any predicate actualChar then
+    if ByteString.any predicate actualChar then
         offset + 1
 
     else if
         charStringIsUtf16HighSurrogate actualChar
             && -- String.any iterates over code points (so here just one Char)
-               String.any predicate (String.slice offset (offset + 2) string)
+               ByteString.any predicate (ByteString.slice offset (offset + 2) string)
     then
         offset + 2
 

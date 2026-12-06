@@ -66,7 +66,7 @@ marks `f`.
 -}
 startsGivenDeclaration : Int -> String -> Bool
 startsGivenDeclaration offset src =
-    String.slice offset (offset + 5) src
+    ByteString.slice offset (offset + 5) src
         == "given"
         && not (isNameCharAt (offset + 5) src)
         && startsName (skipMarkerSpace (offset + 5) src) src
@@ -74,7 +74,7 @@ startsGivenDeclaration offset src =
 
 startsName : Int -> String -> Bool
 startsName offset src =
-    case String.uncons (String.slice offset (offset + 2) src) of
+    case ByteString.uncons (ByteString.slice offset (offset + 2) src) of
         Just ( first, _ ) ->
             Char.Extra.unicodeIsLowerFast first
 
@@ -84,7 +84,7 @@ startsName offset src =
 
 isNameCharAt : Int -> String -> Bool
 isNameCharAt offset src =
-    case String.uncons (String.slice offset (offset + 1) src) of
+    case ByteString.uncons (ByteString.slice offset (offset + 1) src) of
         Just ( c, _ ) ->
             Char.isAlphaNum c || c == '_'
 
@@ -94,7 +94,7 @@ isNameCharAt offset src =
 
 skipMarkerSpace : Int -> String -> Int
 skipMarkerSpace offset src =
-    case String.uncons (String.slice offset (offset + 1) src) of
+    case ByteString.uncons (ByteString.slice offset (offset + 1) src) of
         Just ( c, _ ) ->
             if c == ' ' || c == '\n' || c == '\u{000D}' || c == '\t' then
                 skipMarkerSpace (offset + 1) src

@@ -64,7 +64,7 @@ splice code =
 
 quote : List Code -> Code
 quote pieces =
-    Code (String.join "" (List.map unwrap pieces))
+    Code (ByteString.join "" (List.map unwrap pieces))
 
 
 {-| The private view of the payload: what `quote` joins and `render` answers.

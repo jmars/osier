@@ -126,7 +126,7 @@ hexStringToInt string =
     -- Subset-compatibility: `16 ^ exponent` (real Elm's Float exponent) is
     -- unsupported here and is integer arithmetic anyway, so the fold tracks
     -- the running 16^k MULTIPLIER instead of the exponent.
-    String.foldr
+    ByteString.foldr
         (\c soFar ->
             { multiplier = soFar.multiplier * 16
             , result = soFar.result + soFar.multiplier * charToHex c
@@ -261,7 +261,7 @@ singleQuotedStringLiteralAfterDoubleQuote : ParserFast.Parser String
 singleQuotedStringLiteralAfterDoubleQuote =
     ParserFast.loopUntil (ParserFast.symbol "\"" ())
         (ParserFast.oneOf2
-            (ParserFast.symbolFollowedBy "\\" (escapedCharValueMap String.fromChar))
+            (ParserFast.symbolFollowedBy "\\" (escapedCharValueMap ByteString.fromChar))
             (ParserFast.atLeastOneWhileWithoutLinebreak
                 (\c ->
                     case c of
@@ -288,7 +288,7 @@ tripleQuotedStringLiteralOfterTripleDoubleQuote =
     ParserFast.loopUntil (ParserFast.symbol "\"\"\"" ())
         (ParserFast.oneOf3
             (ParserFast.symbol "\"" "\"")
-            (ParserFast.symbolFollowedBy "\\" (escapedCharValueMap String.fromChar))
+            (ParserFast.symbolFollowedBy "\\" (escapedCharValueMap ByteString.fromChar))
             (ParserFast.atLeastOneWhile
                 (\c ->
                     case c of

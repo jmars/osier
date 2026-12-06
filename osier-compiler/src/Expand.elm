@@ -472,18 +472,18 @@ tokenAt src starts loc =
 
         head : String
         head =
-            String.slice offset (offset + 4) src
+            ByteString.slice offset (offset + 4) src
     in
-    if String.startsWith "let*" head then
+    if ByteString.startsWith "let*" head then
         Just "let*"
 
-    else if String.startsWith "let+" head then
+    else if ByteString.startsWith "let+" head then
         Just "let+"
 
-    else if String.startsWith ".<" head then
+    else if ByteString.startsWith ".<" head then
         Just ".<"
 
-    else if String.startsWith ".[" head then
+    else if ByteString.startsWith ".[" head then
         Just ".["
 
     else
@@ -906,7 +906,7 @@ sliceRange env range =
 
 sliceLocations : Env -> Location -> Location -> String
 sliceLocations env from to =
-    String.slice (offsetOf env.starts from) (offsetOf env.starts to) env.src
+    ByteString.slice (offsetOf env.starts from) (offsetOf env.starts to) env.src
 
 
 {-| Move a source chunk from the column it came from to the column it is being
@@ -921,21 +921,21 @@ reindent delta text =
         text
 
     else
-        case String.split "\n" text of
+        case ByteString.split "\n" text of
             [] ->
                 text
 
             first :: rest ->
-                String.join "\n" (first :: List.map (shiftLine delta) rest)
+                ByteString.join "\n" (first :: List.map (shiftLine delta) rest)
 
 
 shiftLine : Int -> String -> String
 shiftLine delta line =
-    if String.isEmpty line then
+    if ByteString.isEmpty line then
         line
 
     else if delta > 0 then
-        String.repeat delta " " ++ line
+        ByteString.repeat delta " " ++ line
 
     else
         dropLeading -delta line
@@ -945,11 +945,11 @@ shiftLine delta line =
 -}
 dropLeading : Int -> String -> String
 dropLeading n line =
-    if n <= 0 || not (String.startsWith " " line) then
+    if n <= 0 || not (ByteString.startsWith " " line) then
         line
 
     else
-        dropLeading (n - 1) (String.dropLeft 1 line)
+        dropLeading (n - 1) (ByteString.dropLeft 1 line)
 
 
 {-| The output column at which the character AFTER `text` sits, given that the
@@ -957,16 +957,16 @@ text started at column `col`.
 -}
 nextCol : Int -> String -> Int
 nextCol col text =
-    if String.contains "\n" text then
+    if ByteString.contains "\n" text then
         lastLineLength text + 1
 
     else
-        col + String.length text
+        col + ByteString.length text
 
 
 lastLineLength : String -> Int
 lastLineLength text =
-    String.length (Maybe.withDefault "" (List.head (List.reverse (String.split "\n" text))))
+    ByteString.length (Maybe.withDefault "" (List.head (List.reverse (ByteString.split "\n" text))))
 
 
 {-| A raw quoted-text chunk as an Elm string literal: the only characters that
@@ -975,7 +975,7 @@ Everything else is written through, so non-ASCII text stays readable source.
 -}
 stringLiteral : String -> String
 stringLiteral text =
-    "\"" ++ String.concat (List.map escapeChar (String.toList text)) ++ "\""
+    "\"" ++ ByteString.concat (List.map escapeChar (ByteString.toList text)) ++ "\""
 
 
 escapeChar : Char -> String
@@ -997,7 +997,7 @@ escapeChar char =
             "\\t"
 
         _ ->
-            String.fromChar char
+            ByteString.fromChar char
 
 
 
@@ -1012,12 +1012,12 @@ lineStarts src =
     let
         step : String -> ( List Int, Int ) -> ( List Int, Int )
         step line ( acc, offset ) =
-            ( offset :: acc, offset + String.length line + 1 )
+            ( offset :: acc, offset + ByteString.length line + 1 )
 
         ( reversed, _ ) =
-            List.foldl step ( [], 0 ) (String.split "\n" src)
+            List.foldl step ( [], 0 ) (ByteString.split "\n" src)
     in
-    Array.fromList (List.reverse (String.length src :: reversed))
+    Array.fromList (List.reverse (ByteString.length src :: reversed))
 
 
 offsetOf : Array Int -> Location -> Int
@@ -1028,7 +1028,7 @@ offsetOf starts loc =
 wholeRange : String -> Range
 wholeRange src =
     { start = { row = 1, column = 1 }
-    , end = { row = List.length (String.split "\n" src) + 1, column = 1 }
+    , end = { row = List.length (ByteString.split "\n" src) + 1, column = 1 }
     }
 
 
@@ -1046,9 +1046,9 @@ renderDeadEnds deadEnds =
     case deadEnds of
         first :: _ ->
             "at row "
-                ++ String.fromInt first.row
+                ++ ByteString.fromInt first.row
                 ++ " column "
-                ++ String.fromInt first.col
+                ++ ByteString.fromInt first.col
                 ++ ": "
                 ++ problemText first.problem
 

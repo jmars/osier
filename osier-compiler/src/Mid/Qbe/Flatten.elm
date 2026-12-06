@@ -1155,7 +1155,7 @@ occursBinder x b =
 
 leak : Int -> String
 leak id =
-    "qbe-flatten: internal error — flattened binder " ++ String.fromInt id ++ " is still referenced"
+    "qbe-flatten: internal error — flattened binder " ++ ByteString.fromInt id ++ " is still referenced"
 
 
 nth : Int -> List a -> Maybe a

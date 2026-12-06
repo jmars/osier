@@ -377,7 +377,7 @@ topoUserHelp remaining placed =
             in
             case ready of
                 [] ->
-                    Err ("import cycle detected among modules: " ++ String.join ", " remainingNames)
+                    Err ("import cycle detected among modules: " ++ ByteString.join ", " remainingNames)
 
                 f :: _ ->
                     topoUserHelp (List.filter (\g -> g /= f) remaining) (f :: placed)
@@ -385,7 +385,7 @@ topoUserHelp remaining placed =
 
 importTargets : File.File -> List String
 importTargets file =
-    List.map (\(Node _ imp) -> String.join "." (Node.value imp.moduleName)) file.imports
+    List.map (\(Node _ imp) -> ByteString.join "." (Node.value imp.moduleName)) file.imports
 
 
 
@@ -394,7 +394,7 @@ importTargets file =
 
 moduleNameStr : File.File -> String
 moduleNameStr file =
-    String.join "." (moduleNameOf file)
+    ByteString.join "." (moduleNameOf file)
 
 
 moduleNameOf : File.File -> List String

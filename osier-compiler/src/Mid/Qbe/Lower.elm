@@ -635,9 +635,9 @@ as 0, which is a measurement — "the population is empty" — not an absent one
 censusSummary : Census -> String
 censusSummary c =
     "lowcensus: "
-        ++ String.join " "
+        ++ ByteString.join " "
             (List.map
-                (\k -> k ++ "=" ++ String.fromInt (Maybe.withDefault 0 (Dict.get k c)))
+                (\k -> k ++ "=" ++ ByteString.fromInt (Maybe.withDefault 0 (Dict.get k c)))
                 censusKeys
             )
 
@@ -932,9 +932,9 @@ rawAbiArityAgree key actual =
                     ("qbe: rawAbi arity mismatch for "
                         ++ key
                         ++ " — Mid.Rt.rawAbiArity says "
-                        ++ String.fromInt arity
+                        ++ ByteString.fromInt arity
                         ++ " but this defun/call site has "
-                        ++ String.fromInt actual
+                        ++ ByteString.fromInt actual
                         ++ " (a param added without updating the record, or a generated call site under-applying)"
                     )
 
@@ -949,12 +949,12 @@ emit inst s =
 
 freshTmp : S -> ( String, S )
 freshTmp s =
-    ( "t" ++ String.fromInt s.tmp, { s | tmp = s.tmp + 1 } )
+    ( "t" ++ ByteString.fromInt s.tmp, { s | tmp = s.tmp + 1 } )
 
 
 freshLbl : String -> S -> ( String, S )
 freshLbl word s =
-    ( word ++ "_" ++ String.fromInt s.lbl, { s | lbl = s.lbl + 1 } )
+    ( word ++ "_" ++ ByteString.fromInt s.lbl, { s | lbl = s.lbl + 1 } )
 
 
 freshSlot : S -> ( Int, S )
@@ -964,7 +964,7 @@ freshSlot s =
 
 slotTmp : Int -> String
 slotTmp i =
-    "s" ++ String.fromInt i
+    "s" ++ ByteString.fromInt i
 
 
 -- E's synthetic binder supply: a NEGATIVE id (FromAst issues positive ids from
@@ -973,7 +973,7 @@ slotTmp i =
 -- once and read through the tag test and its branches).
 freshBinder : S -> ( Binder, S )
 freshBinder s =
-    ( { id = -1 - s.c.binderN, name = "rec" ++ String.fromInt s.c.binderN }
+    ( { id = -1 - s.c.binderN, name = "rec" ++ ByteString.fromInt s.c.binderN }
     , (setBinderN (s.c.binderN + 1 ) s)
     )
 
@@ -1051,7 +1051,7 @@ freshData key mk s =
         Nothing ->
             let
                 name =
-                    "d" ++ String.fromInt s.c.dataN
+                    "d" ++ ByteString.fromInt s.c.dataN
             in
             ( name
             , (setFreshData key name (mk name) s)
@@ -2362,7 +2362,7 @@ word32UnportedList exp =
             -- boxed integer now (Rt.boxInt boxes an i32), so only a literal
             -- with no 32-bit body at all refuses.
             if n < -2147483648 || n >= 2147483648 then
-                [ "the literal " ++ String.fromInt n ++ " (outside i32: a 4-byte word's boxed integer is an i32)" ]
+                [ "the literal " ++ ByteString.fromInt n ++ " (outside i32: a 4-byte word's boxed integer is an i32)" ]
 
             else
                 []
@@ -3308,7 +3308,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                 in
                 case dedupStrings (wordSurfaceUnported defuns surfaceKeys ++ rtUnported) of
                     _ :: _ ->
-                        Err (wordArmUnsupported (String.join "; " (dedupStrings (wordSurfaceUnported defuns surfaceKeys ++ rtUnported))))
+                        Err (wordArmUnsupported (ByteString.join "; " (dedupStrings (wordSurfaceUnported defuns surfaceKeys ++ rtUnported))))
 
                     [] ->
                         case dedupStrings widthRefusals of
@@ -3316,7 +3316,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                                 lowerAllKeys
 
                             whats ->
-                                Err (String.join "; " whats)
+                                Err (ByteString.join "; " whats)
 
             else
                 lowerAllKeys
@@ -3859,7 +3859,7 @@ closureRef key acc =
 -- module named Rt is rejected at collect time by Mid.QbeModule).
 isRtKey : String -> Bool
 isRtKey key =
-    String.startsWith "Rt." key
+    ByteString.startsWith "Rt." key
 
 
 -- ================= THE PAYLOAD-SHAPE FACT (perf payload u2) =================
@@ -4849,7 +4849,7 @@ lowerDefun runtime defun sOuter =
                         RtGeneric
             in
             if List.length lambda.params > sOuter.c.layout.maxArity then
-                Err ("qbe: defun " ++ defun.key ++ " has arity > " ++ String.fromInt sOuter.c.layout.maxArity ++ " (rt_callN table limit)")
+                Err ("qbe: defun " ++ defun.key ++ " has arity > " ++ ByteString.fromInt sOuter.c.layout.maxArity ++ " (rt_callN table limit)")
 
             else if wordArm sOuter then
                 -- perf VR3b2: the per-defun belt to the per-site braces — see
@@ -5236,17 +5236,17 @@ pallocStagedMessage : S -> String -> List ( Liveness.Site, Set Int ) -> String
 pallocStagedMessage s key sites =
     let
         siteText =
-            String.join ", "
+            ByteString.join ", "
                 (List.map
                     (\( site, slots ) ->
                         "slot "
-                            ++ String.join "/" (List.map String.fromInt (Set.toList slots))
+                            ++ ByteString.join "/" (List.map ByteString.fromInt (Set.toList slots))
                             ++ " staged for the call to '"
                             ++ calleeKey s (Maybe.withDefault "" site.callee)
                             ++ "' at "
                             ++ site.block
                             ++ ":"
-                            ++ String.fromInt site.pc
+                            ++ ByteString.fromInt site.pc
                     )
                     sites
                 )
@@ -5274,15 +5274,15 @@ pallocSlotMessage key analysis =
         liveText =
             case analysis.sites of
                 Liveness.Computed sites ->
-                    String.join ", "
+                    ByteString.join ", "
                         (List.map
                             (\site ->
                                 "slot "
-                                    ++ String.join "/" (List.map String.fromInt (Set.toList site.across))
+                                    ++ ByteString.join "/" (List.map ByteString.fromInt (Set.toList site.across))
                                     ++ " live at "
                                     ++ site.block
                                     ++ ":"
-                                    ++ String.fromInt site.pc
+                                    ++ ByteString.fromInt site.pc
                             )
                             (List.filter (\site -> not (Set.isEmpty site.across)) sites)
                         )
@@ -5335,9 +5335,9 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     ("qbe: Rt defun "
                         ++ key
                         ++ " has arity "
-                        ++ String.fromInt nparams
+                        ++ ByteString.fromInt nparams
                         ++ " — the lean ABI passes 1.."
-                        ++ String.fromInt maxDirectArity
+                        ++ ByteString.fromInt maxDirectArity
                         ++ " pointer args (A's direct_arity bound; extend the ABI before adding such a defun)"
                     )
 
@@ -5346,7 +5346,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
         rtCapsErr =
             if ncaps /= 0 then
-                Err ("qbe: Rt defun " ++ key ++ " captures " ++ String.fromInt ncaps ++ " binders — the lean ABI has no env param (an Rt defun is never a closure)")
+                Err ("qbe: Rt defun " ++ key ++ " captures " ++ ByteString.fromInt ncaps ++ " binders — the lean ABI has no env param (an Rt defun is never a closure)")
 
             else
                 Ok ()
@@ -5466,7 +5466,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             Just
                                 ( p.id
                                 , ( if ptrReadD then
-                                        Il.Tmp ("a" ++ String.fromInt i)
+                                        Il.Tmp ("a" ++ ByteString.fromInt i)
 
                                     else
                                         Il.Tmp (slotTmp (i + slotBase))
@@ -5557,7 +5557,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                             pair
                                     in
                                     if base.width == 0 then
-                                        Just ( p.id, Il.Tmp ("a" ++ String.fromInt base.reg) )
+                                        Just ( p.id, Il.Tmp ("a" ++ ByteString.fromInt base.reg) )
 
                                     else
                                         Nothing
@@ -5592,10 +5592,10 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                         Just
                                             ( p.id
                                             , if base.width > 1 then
-                                                Il.Tmp ("bx" ++ String.fromInt base.reg)
+                                                Il.Tmp ("bx" ++ ByteString.fromInt base.reg)
 
                                               else
-                                                Il.Tmp ("a" ++ String.fromInt base.reg)
+                                                Il.Tmp ("a" ++ ByteString.fromInt base.reg)
                                             )
                                 )
                                 (List.map2 (\b p -> ( b, p )) bases lambda.params)
@@ -5606,7 +5606,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 , paramPtr =
                     if ptrReadD then
                         Dict.fromList
-                            (List.indexedMap (\i p -> ( p.id, Il.Tmp ("a" ++ String.fromInt i) )) lambda.params)
+                            (List.indexedMap (\i p -> ( p.id, Il.Tmp ("a" ++ ByteString.fromInt i) )) lambda.params)
 
                     else
                         Dict.empty
@@ -5814,7 +5814,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     -- two ends of the ABI cannot disagree.
                     List.indexedMap
                         (\i _ ->
-                            ( "a" ++ String.fromInt i
+                            ( "a" ++ ByteString.fromInt i
                             , if paramWidthAt i widths == 0 then
                                 Base D
 
@@ -5830,7 +5830,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     -- passed by value on the machine stack, so the old shape
                     -- paid a caller copy + a callee entry copy for every
                     -- argument; `l` passes the address the caller already has.
-                    List.map (\i -> ( "a" ++ String.fromInt i, Base L )) (List.range 0 (nparams - 1))
+                    List.map (\i -> ( "a" ++ ByteString.fromInt i, Base L )) (List.range 0 (nparams - 1))
 
         proKind =
             case rt of
@@ -6603,22 +6603,22 @@ lowerSelfTailWordArgs args i s =
                     (\( a, s1 ) ->
                         case a of
                             Il.Tmp t ->
-                                if t == "a" ++ String.fromInt i then
+                                if t == "a" ++ ByteString.fromInt i then
                                     lowerSelfTailWordArgs rest (i + 1) s1
 
                                 else
                                     Err
                                         ("qbe: raw-abi self-tail arg "
-                                            ++ String.fromInt i
+                                            ++ ByteString.fromInt i
                                             ++ " is not the param register a"
-                                            ++ String.fromInt i
+                                            ++ ByteString.fromInt i
                                             ++ " — the word loop can only recur on its constant params (the mutable state lives in memory)"
                                         )
 
                             _ ->
                                 Err
                                     ("qbe: raw-abi self-tail arg "
-                                        ++ String.fromInt i
+                                        ++ ByteString.fromInt i
                                         ++ " is not a param register — a computed word would need a register copy the word ABI cannot express"
                                     )
                     )
@@ -6779,7 +6779,7 @@ lowerVal exp dest s =
             -- in a value position — reboxing it as, say, a number would be a
             -- silent type confusion.  Loud, like every register-class error.
             if Dict.member id s.c.rawWord then
-                Err ("qbe: raw word binder read in a VALUE position (binder id " ++ String.fromInt id ++ ") — raw binders are legal only inside raw node arguments")
+                Err ("qbe: raw word binder read in a VALUE position (binder id " ++ ByteString.fromInt id ++ ") — raw binders are legal only inside raw node arguments")
 
             else
                 lowerValValue id dest s
@@ -6908,7 +6908,7 @@ lowerValValue id dest s =
                             Ok (emit (Blit src (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes) s)
 
                         Nothing ->
-                            Err ("qbe: unbound binder id " ++ String.fromInt id ++ " (corrupt Mid tree)")
+                            Err ("qbe: unbound binder id " ++ ByteString.fromInt id ++ " (corrupt Mid tree)")
 
 
 
@@ -7249,7 +7249,7 @@ lowerRawVal node dest s =
                                         )
 
                                 else
-                                    Err ("qbe: rawCall to " ++ call.sym ++ " stages arity " ++ String.fromInt (List.length slots) ++ " — the lean ABI passes 1.." ++ String.fromInt maxDirectArity ++ " pointer args")
+                                    Err ("qbe: rawCall to " ++ call.sym ++ " stages arity " ++ ByteString.fromInt (List.length slots) ++ " — the lean ABI passes 1.." ++ ByteString.fromInt maxDirectArity ++ " pointer args")
 
                             else
                                 let
@@ -7547,9 +7547,9 @@ wordCellRefusal code wordCount =
             else
                 Just
                     ("a heap cell with the kind code "
-                        ++ String.fromInt c
+                        ++ ByteString.fromInt c
                         ++ " and "
-                        ++ String.fromInt wordCount
+                        ++ ByteString.fromInt wordCount
                         ++ " payload words - a word-arm heap cell is written by its ALLOCATOR (one word: the body the seat returned), because a body the emitter laid out itself would have to carry the val arm's raw pointers into a body the collector SCANS. Settle the layout in runtime.mid's constructor, not here"
                     )
 
@@ -7665,7 +7665,7 @@ storeWordCellWith assertFits code words dest s0 =
                                                         ++ "`mknum!` asserts an "
                                                         ++ (fixnumWords s0.c.layout).tag
                                                         ++ " fixnum, and this site's constant "
-                                                        ++ String.fromInt n
+                                                        ++ ByteString.fromInt n
                                                         ++ " does not fit it — write `mknum` (which boxes) or fix the constant"
                                                     )
                                                 )
@@ -7682,7 +7682,7 @@ storeWordCellWith assertFits code words dest s0 =
                                                 (wordArmUnsupported
                                                     (wordArea "AREA 4 (THE BOXED INTEGER)"
                                                         ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
-                                                            ++ word32IntRefusal ("the boxed integer for " ++ String.fromInt n)
+                                                            ++ word32IntRefusal ("the boxed integer for " ++ ByteString.fromInt n)
                                                         )
                                                     )
                                                 )
@@ -7742,7 +7742,7 @@ storeWordCellWith assertFits code words dest s0 =
                                             (wordArmUnsupported
                                                 (wordArea "AREA 4 (THE BOXED INTEGER)"
                                                     ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
-                                                        ++ word32IntRefusal ("the boxed integer for " ++ String.fromInt n)
+                                                        ++ word32IntRefusal ("the boxed integer for " ++ ByteString.fromInt n)
                                                     )
                                                 )
                                             )
@@ -7851,10 +7851,10 @@ storeWordCellWith assertFits code words dest s0 =
                             )
 
                     else
-                        Err (wordArmUnsupported (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)" ("a cell with the code " ++ String.fromInt code ++ " and one payload word - that code's word encoding is a bare immediate and has no payload")))
+                        Err (wordArmUnsupported (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)" ("a cell with the code " ++ ByteString.fromInt code ++ " and one payload word - that code's word encoding is a bare immediate and has no payload")))
 
                 _ ->
-                    Err (wordArmUnsupported (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)" ("a cell with the code " ++ String.fromInt code ++ " and " ++ String.fromInt (List.length words) ++ " payload words - that code's word encoding is a single immediate and has no payload")))
+                    Err (wordArmUnsupported (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)" ("a cell with the code " ++ ByteString.fromInt code ++ " and " ++ ByteString.fromInt (List.length words) ++ " payload words - that code's word encoding is a single immediate and has no payload")))
 
         RtLayout.WordHeapCode c ->
             if c == RtLayout.tagString then
@@ -8400,7 +8400,7 @@ emitExactWord n s0 =
         -- a refusal, so a violation shows up as a wrong number, not as .ssa
         -- that will not assemble.
         limbs =
-            case IntegerLiteral.limbsOf (String.fromInt n) of
+            case IntegerLiteral.limbsOf (ByteString.fromInt n) of
                 Just l ->
                     l
 
@@ -9516,7 +9516,7 @@ wordTagIs : Il.Arg -> Int -> S -> Result String ( Il.Arg, S )
 wordTagIs base code s0 =
     case RtLayout.wordTagShape code of
         RtLayout.WordNoForm why ->
-            Err (wordArmUnsupported (wordArea "AREA 2 (TAG TESTS)" ("`tagis(v, " ++ String.fromInt code ++ ")` - " ++ why)))
+            Err (wordArmUnsupported (wordArea "AREA 2 (TAG TESTS)" ("`tagis(v, " ++ ByteString.fromInt code ++ ")` - " ++ why)))
 
         -- AREA 4 (perf word-arm-area4): A NUMBER HAS **TWO** WORD ENCODINGS, so
         -- `tagis(v, 0)` is the one immediate test that is not a tag compare.
@@ -9959,9 +9959,9 @@ zipWidths sym widths exps =
     else
         Err
             ("qbe: cffi U2: the declaration's "
-                ++ String.fromInt (List.length widths)
+                ++ ByteString.fromInt (List.length widths)
                 ++ " argument width(s) and the call's "
-                ++ String.fromInt (List.length exps)
+                ++ ByteString.fromInt (List.length exps)
                 ++ " argument(s) disagree — the checker and the emitter read one table and it drifted"
             )
 
@@ -11260,7 +11260,7 @@ rawWordArg exp s =
                                         Ok ( Il.Tmp pv, emitValueLoad pv addr s3 )
 
                                 Nothing ->
-                                    Err ("qbe: binder id " ++ String.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions [" ++ s.c.defunKey ++ "]")
+                                    Err ("qbe: binder id " ++ ByteString.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions [" ++ s.c.defunKey ++ "]")
 
         Unsafe (RawAllocVector len) ->
             rawWordArg len s
@@ -12080,7 +12080,7 @@ rawWordArg exp s =
                     List.foldl ensure ( [], s ) names
 
                 ( arrName, s2 ) =
-                    freshData ("recnames:" ++ String.join "," names)
+                    freshData ("recnames:" ++ ByteString.join "," names)
                         (\n ->
                             { name = n
                             , align = Just 8
@@ -12944,7 +12944,7 @@ lowerLitWord lit dest s =
                 -- spelling, which is the defect this arm was fixed for.
                 Err
                     ("the literal "
-                        ++ String.fromInt n
+                        ++ ByteString.fromInt n
                         ++ " is a raw `LNumber` above the parser's SmallInteger bound (2^53), where no host's `String.fromInt` is guaranteed to spell the exact integer — a real literal that big reaches the emitter as `LNumberBig` DIGITS, never as a host number, so this is a compiler bug or a probe. Refusing rather than emitting a rounded constant."
                     )
 
@@ -13691,7 +13691,7 @@ rawIntOf exp s =
                                 )
 
                         Nothing ->
-                            Err ("qbe: raw Int operand not in scope: binder " ++ String.fromInt id ++ " (corrupt Mid tree)")
+                            Err ("qbe: raw Int operand not in scope: binder " ++ ByteString.fromInt id ++ " (corrupt Mid tree)")
 
         RecordGet rec field ->
             case closedRecordField s rec field of
@@ -13768,7 +13768,7 @@ rawIntOf exp s =
                                             )
 
                                 Nothing ->
-                                    Err ("qbe: raw Int record base not in scope: binder " ++ String.fromInt id ++ " (corrupt Mid tree)")
+                                    Err ("qbe: raw Int record base not in scope: binder " ++ ByteString.fromInt id ++ " (corrupt Mid tree)")
 
                         _ ->
                             Err "qbe: deny-by-default violation — isIntKnown admitted a RecordGet with no raw Int form"
@@ -13874,7 +13874,7 @@ rawIntOfW exp s =
                             Ok (rawIntWordOf base s)
 
                         Nothing ->
-                            Err ("qbe: raw Int operand not in scope: binder " ++ String.fromInt id ++ " (corrupt Mid tree)")
+                            Err ("qbe: raw Int operand not in scope: binder " ++ ByteString.fromInt id ++ " (corrupt Mid tree)")
 
         RecordGet _ _ ->
             Err "qbe: deny-by-default violation — the word arm has no raw Int form for a RecordGet operand"
@@ -14083,7 +14083,7 @@ rawCmpW op args dest s0 =
                     )
 
         _ ->
-            Err ("qbe: the word arm's raw Int compare needs exactly two operands, got " ++ String.fromInt (List.length args))
+            Err ("qbe: the word arm's raw Int compare needs exactly two operands, got " ++ ByteString.fromInt (List.length args))
 
 
 
@@ -14314,7 +14314,7 @@ rawFloatOf exp s =
                     Ok ( raw, s )
 
                 Nothing ->
-                    Err ("qbe: raw Float operand not in scope: binder " ++ String.fromInt id ++ " (corrupt Mid tree)")
+                    Err ("qbe: raw Float operand not in scope: binder " ++ ByteString.fromInt id ++ " (corrupt Mid tree)")
 
         PrimApp app ->
             case ( app.prim, app.args ) of
@@ -14600,15 +14600,15 @@ applySiteKey siteId key shape callee calleeArity n isTail =
     -- shape/n/tail (MEASURED: the first draft put the key second and 683 rows
     -- were unparseable for exactly this reason).
     applySitePrefix
-        ++ String.fromInt siteId
+        ++ ByteString.fromInt siteId
         ++ " "
         ++ shape
         ++ " "
-        ++ String.fromInt n
+        ++ ByteString.fromInt n
         ++ " "
         ++ (case calleeArity of
                 Just k ->
-                    String.fromInt k
+                    ByteString.fromInt k
 
                 Nothing ->
                     "-"
@@ -14638,8 +14638,8 @@ when the census never ran, which is what makes `QbeModule` prepend NOTHING then
 applySiteLines : Census -> List String
 applySiteLines c =
     Dict.keys c
-        |> List.filter (\k -> String.startsWith applySitePrefix k)
-        |> List.map (\k -> String.dropLeft (String.length applySitePrefix) k)
+        |> List.filter (\k -> ByteString.startsWith applySitePrefix k)
+        |> List.map (\k -> ByteString.dropLeft (ByteString.length applySitePrefix) k)
 
 
 {-| Assign this site its id and record its note entry.  The tick's id space is
@@ -14807,13 +14807,13 @@ stageSlots slots s =
         base =
             slotTmp cbase
     in
-    ( List.map (\i -> base ++ "_" ++ String.fromInt i) (List.range 0 (n - 1))
+    ( List.map (\i -> base ++ "_" ++ ByteString.fromInt i) (List.range 0 (n - 1))
     , cbase
     , List.foldl
         (\( slot, i ) acc ->
             let
                 ptmp =
-                    base ++ "_" ++ String.fromInt i
+                    base ++ "_" ++ ByteString.fromInt i
             in
             acc
                 |> emit (Bin (Just ptmp) L Add (Il.Tmp base) (Il.Con (s.c.layout.valSizeBytes * i)))
@@ -14974,7 +14974,7 @@ directCall key args dest isTail s =
                                 freshTmp s2
 
                             argPtrs =
-                                List.map (\i -> ( bp ++ "_" ++ String.fromInt i, i )) (List.range 0 (nargs - 1))
+                                List.map (\i -> ( bp ++ "_" ++ ByteString.fromInt i, i )) (List.range 0 (nargs - 1))
                         in
                         rawAbiArityAgree "Rt.stage-tail" 2
                             |> Result.andThen
@@ -15202,7 +15202,7 @@ rtApply shape siteCallee siteCalleeArity fslotTmp args dest isTail s =
                                         freshTmp s1
 
                                     argPtrs =
-                                        List.map (\i -> ( bp ++ "_" ++ String.fromInt i, i )) (List.range 0 1)
+                                        List.map (\i -> ( bp ++ "_" ++ ByteString.fromInt i, i )) (List.range 0 1)
                                 in
                                 rawAbiArityAgree "Rt.stage-apply" 3
                                     |> Result.andThen
@@ -17325,7 +17325,7 @@ compareCharLists xs ys =
 
 compareStrings : String -> String -> Order
 compareStrings a b =
-    compareCharLists (String.toList a) (String.toList b)
+    compareCharLists (ByteString.toList a) (ByteString.toList b)
 
 
 insertString : String -> List String -> List String
@@ -19244,7 +19244,7 @@ rtPrimSlots prim slots dest s =
                         )
 
                 else
-                    Err ("qbe: prim " ++ prim ++ " stages arity " ++ String.fromInt (List.length slots) ++ " — the lean ABI passes 1.." ++ String.fromInt maxDirectArity ++ " pointer args (A's direct_arity bound)")
+                    Err ("qbe: prim " ++ prim ++ " stages arity " ++ ByteString.fromInt (List.length slots) ++ " — the lean ABI passes 1.." ++ ByteString.fromInt maxDirectArity ++ " pointer args (A's direct_arity bound)")
 
             else
                 let
@@ -19428,7 +19428,7 @@ lowerClosure lambda dest s =
             freshSlots k s
 
         qname =
-            "clo" ++ String.fromInt s.c.cloN ++ "_" ++ mangle s.c.defunKey
+            "clo" ++ ByteString.fromInt s.c.cloN ++ "_" ++ mangle s.c.defunKey
 
         ( descName, s2 ) =
             freshData ("desc:" ++ qname)
@@ -19447,7 +19447,7 @@ lowerClosure lambda dest s =
                 s1
     in
     if List.length lambda.params > s.c.layout.maxArity then
-        Err ("qbe: closure has arity > " ++ String.fromInt s.c.layout.maxArity ++ " (rt_callN table limit)")
+        Err ("qbe: closure has arity > " ++ ByteString.fromInt s.c.layout.maxArity ++ " (rt_callN table limit)")
 
     else
         lowerFunBody False s1.c.defunKey qname lambda captures RtGeneric s2
@@ -19551,7 +19551,7 @@ captureBlits captures cbase s =
                                                 Ok (emit (Blit src (Il.Tmp (slotTmp (cbase + i))) s.c.layout.valSizeBytes) s1)
 
                                             Nothing ->
-                                                Err ("qbe: capture not in scope (corrupt Mid tree): binder " ++ String.fromInt cid)
+                                                Err ("qbe: capture not in scope (corrupt Mid tree): binder " ++ ByteString.fromInt cid)
                     )
         )
         (Ok s)
@@ -21688,12 +21688,12 @@ withPrologue layout pending0 =
             List.concatMap
                 (\b ->
                     if b.width > 1 then
-                        (Alloc ("bx" ++ String.fromInt b.reg) (8 * b.width)
+                        (Alloc ("bx" ++ ByteString.fromInt b.reg) (8 * b.width)
                             :: List.concatMap
                                 (\k ->
                                     let
                                         sfx =
-                                            String.fromInt b.reg ++ "_" ++ String.fromInt k
+                                            ByteString.fromInt b.reg ++ "_" ++ ByteString.fromInt k
                                     in
                                     -- SOURCE: the incoming address register (`%a<reg>`)
                                     -- plus the field's byte offset; DESTINATION: the
@@ -21704,9 +21704,9 @@ withPrologue layout pending0 =
                                     -- a RUN of the example to see it (the .ssa looked
                                     -- plausible; the .s showed `movq 0(%rsp), %rax` /
                                     -- `movq %rax, 0(%rsp)`).
-                                    [ Bin (Just ("ca" ++ sfx)) L Add (Il.Tmp ("a" ++ String.fromInt b.reg)) (Il.Con (8 * k))
+                                    [ Bin (Just ("ca" ++ sfx)) L Add (Il.Tmp ("a" ++ ByteString.fromInt b.reg)) (Il.Con (8 * k))
                                     , Load (Just ("cv" ++ sfx)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp ("ca" ++ sfx))
-                                    , Bin (Just ("ba" ++ sfx)) L Add (Il.Tmp ("bx" ++ String.fromInt b.reg)) (Il.Con (8 * k))
+                                    , Bin (Just ("ba" ++ sfx)) L Add (Il.Tmp ("bx" ++ ByteString.fromInt b.reg)) (Il.Con (8 * k))
                                     , Store (valueStoreOf layout) (Il.Tmp ("cv" ++ sfx)) (Il.Tmp ("ba" ++ sfx))
                                     ]
                                 )
@@ -21753,9 +21753,9 @@ withPrologue layout pending0 =
                             (\k ->
                                 let
                                     sfx =
-                                        String.fromInt i ++ "_" ++ String.fromInt k
+                                        ByteString.fromInt i ++ "_" ++ ByteString.fromInt k
                                 in
-                                [ Bin (Just ("rsa" ++ sfx)) L Add (Il.Tmp ("bx" ++ String.fromInt i)) (Il.Con (8 * k))
+                                [ Bin (Just ("rsa" ++ sfx)) L Add (Il.Tmp ("bx" ++ ByteString.fromInt i)) (Il.Con (8 * k))
                                 , Call (Just ("rsp" ++ sfx)) (Base L) (Il.Sym "q_Rt_x2erootPushValue") [ ArgVal (Base L) (Il.Tmp ("rsa" ++ sfx)) ]
                                 ]
                             )
@@ -21798,19 +21798,19 @@ withPrologue layout pending0 =
 
             else if pending.paramWords then
                 List.map
-                    (\i -> Store (valueStoreOf layout) (Il.Tmp ("a" ++ String.fromInt i)) (Il.Tmp (slotTmp (i + resultSlotBase layout))))
+                    (\i -> Store (valueStoreOf layout) (Il.Tmp ("a" ++ ByteString.fromInt i)) (Il.Tmp (slotTmp (i + resultSlotBase layout))))
                     (List.range 0 (pending.nparams - 1))
 
             else
                 List.map
-                    (\i -> Blit (Il.Tmp ("a" ++ String.fromInt i)) (Il.Tmp (slotTmp (i + resultSlotBase layout))) layout.valSizeBytes)
+                    (\i -> Blit (Il.Tmp ("a" ++ ByteString.fromInt i)) (Il.Tmp (slotTmp (i + resultSlotBase layout))) layout.valSizeBytes)
                     (List.range 0 (pending.nparams - 1))
 
         capBlitsPro =
             List.concatMap
                 (\j ->
-                    [ Bin (Just ("e" ++ String.fromInt j)) L Add (Il.Tmp "env") (Il.Con (layout.valSizeBytes * j))
-                    , Blit (Il.Tmp ("e" ++ String.fromInt j)) (Il.Tmp (slotTmp (pending.nparams + resultSlotBase layout + j))) layout.valSizeBytes
+                    [ Bin (Just ("e" ++ ByteString.fromInt j)) L Add (Il.Tmp "env") (Il.Con (layout.valSizeBytes * j))
+                    , Blit (Il.Tmp ("e" ++ ByteString.fromInt j)) (Il.Tmp (slotTmp (pending.nparams + resultSlotBase layout + j))) layout.valSizeBytes
                     ]
                 )
                 (List.range 0 (pending.ncaps - 1))
@@ -22907,7 +22907,7 @@ rtCallFuncs layout =
         (\n ->
             let
                 argNames =
-                    List.map (\i -> "a" ++ String.fromInt i) (List.range 0 (n - 1))
+                    List.map (\i -> "a" ++ ByteString.fromInt i) (List.range 0 (n - 1))
 
                 params =
                     ( "fn", Base L ) :: ( "e", Base L ) :: List.map (\a -> ( a, Base L )) argNames
@@ -22963,7 +22963,7 @@ rtCallFuncs layout =
                     else
                         ArgEnv (Il.Tmp "e") :: List.map (\a -> ArgVal (Base L) (Il.Tmp a)) argNames
             in
-            { name = "rt_call" ++ String.fromInt n
+            { name = "rt_call" ++ ByteString.fromInt n
             , export_ = True
             -- U3a: the closure ABI returns the finished Value, so this bridge
             -- FORWARDS it — Value in, Value out, one copy — and there is
@@ -23019,7 +23019,7 @@ rtCallwFuncs layout =
         (\n ->
             let
                 argNames =
-                    List.map (\i -> "a" ++ String.fromInt i) (List.range 0 (n - 1))
+                    List.map (\i -> "a" ++ ByteString.fromInt i) (List.range 0 (n - 1))
 
                 params =
                     ( "fn", Base L )
@@ -23027,7 +23027,7 @@ rtCallwFuncs layout =
                         :: ( "out", Base L )
                         :: List.map (\a -> ( a, Base L )) argNames
             in
-            { name = "rt_callw" ++ String.fromInt n
+            { name = "rt_callw" ++ ByteString.fromInt n
             , export_ = True
             -- The class is the VALUE-WORD class of this instance (FM-1's one
             -- statement): the callee IS a word-ABI defun on the arm this family
@@ -23099,11 +23099,11 @@ rtCallTwoRange s =
         --   p = (args - napp*40) + (i<napp)*(caps + napp*40 - args) + i*40
         paramPtr : Int -> List Inst
         paramPtr i =
-            [ Cmp (Just ("ci" ++ String.fromInt i)) L Cslt (Il.Con i) (Il.Tmp "napp")
-            , Unary (Just ("cl" ++ String.fromInt i)) L Extuw (Il.Tmp ("ci" ++ String.fromInt i))
-            , Bin (Just ("sel" ++ String.fromInt i)) L Mul (Il.Tmp ("cl" ++ String.fromInt i)) (Il.Tmp "diff")
-            , Bin (Just ("pa" ++ String.fromInt i)) L Add (Il.Tmp "base") (Il.Tmp ("sel" ++ String.fromInt i))
-            , Bin (Just ("p" ++ String.fromInt i)) L Add (Il.Tmp ("pa" ++ String.fromInt i)) (Il.Con (i * layout.valSizeBytes))
+            [ Cmp (Just ("ci" ++ ByteString.fromInt i)) L Cslt (Il.Con i) (Il.Tmp "napp")
+            , Unary (Just ("cl" ++ ByteString.fromInt i)) L Extuw (Il.Tmp ("ci" ++ ByteString.fromInt i))
+            , Bin (Just ("sel" ++ ByteString.fromInt i)) L Mul (Il.Tmp ("cl" ++ ByteString.fromInt i)) (Il.Tmp "diff")
+            , Bin (Just ("pa" ++ ByteString.fromInt i)) L Add (Il.Tmp "base") (Il.Tmp ("sel" ++ ByteString.fromInt i))
+            , Bin (Just ("p" ++ ByteString.fromInt i)) L Add (Il.Tmp ("pa" ++ ByteString.fromInt i)) (Il.Con (i * layout.valSizeBytes))
             ]
 
         -- THE WORD ARM'S ARGUMENT LOAD — and WHY IT IS NOT IN THE ARITY BLOCK.
@@ -23127,7 +23127,7 @@ rtCallTwoRange s =
         argLoad : Int -> List Inst
         argLoad i =
             paramPtr i
-                ++ [ Load (Just ("pv" ++ String.fromInt i)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp ("p" ++ String.fromInt i)) ]
+                ++ [ Load (Just ("pv" ++ ByteString.fromInt i)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp ("p" ++ ByteString.fromInt i)) ]
                 ++ (if valueTyOf layout == W then
                         -- THE PARAMETER REGISTER IS `l` (VAL-REMOVAL V1/U1c-2a):
                         -- a 4-byte value word is widened before it crosses, the
@@ -23135,7 +23135,7 @@ rtCallTwoRange s =
                         -- MEASURED at QBE_WORDWIDTH=32: "invalid type for first
                         -- operand %pv0 in arg".  At 8 bytes no instruction and
                         -- the same name crosses (byte-identical).
-                        [ Unary (Just ("wv" ++ String.fromInt i)) L Extsw (Il.Tmp ("pv" ++ String.fromInt i)) ]
+                        [ Unary (Just ("wv" ++ ByteString.fromInt i)) L Extsw (Il.Tmp ("pv" ++ ByteString.fromInt i)) ]
 
                     else
                         []
@@ -23152,14 +23152,14 @@ rtCallTwoRange s =
                                     (Il.Tmp
                                         (if wordArmLayout layout then
                                             (if valueTyOf layout == W then
-                                                "wv" ++ String.fromInt i
+                                                "wv" ++ ByteString.fromInt i
 
                                              else
-                                                "pv" ++ String.fromInt i
+                                                "pv" ++ ByteString.fromInt i
                                             )
 
                                          else
-                                            "p" ++ String.fromInt i
+                                            "p" ++ ByteString.fromInt i
                                         )
                                     )
                             )
@@ -23218,7 +23218,7 @@ rtCallTwoRange s =
                 canTail =
                     n <= maxTailCallArgs
             in
-            { label = "arity" ++ String.fromInt n
+            { label = "arity" ++ ByteString.fromInt n
             , body =
                 (if wordArmLayout layout then
                     -- the last arity has no `@c{maxArity}` to have loaded its
@@ -23253,7 +23253,7 @@ rtCallTwoRange s =
         -- the closure arity check, so the chain is total).
         dispatchBlock : Int -> Block
         dispatchBlock k =
-            { label = "c" ++ String.fromInt k
+            { label = "c" ++ ByteString.fromInt k
             , body =
                 (if wordArmLayout layout then
                     argLoad (k - 1)
@@ -23261,15 +23261,15 @@ rtCallTwoRange s =
                  else
                     []
                 )
-                    ++ [ Cmp (Just ("d" ++ String.fromInt k)) L Ceq (Il.Tmp "arity") (Il.Con k) ]
+                    ++ [ Cmp (Just ("d" ++ ByteString.fromInt k)) L Ceq (Il.Tmp "arity") (Il.Con k) ]
             , jump =
-                Jnz (Il.Tmp ("d" ++ String.fromInt k))
-                    ("arity" ++ String.fromInt k)
+                Jnz (Il.Tmp ("d" ++ ByteString.fromInt k))
+                    ("arity" ++ ByteString.fromInt k)
                     (if k < layout.maxArity - 1 then
-                        "c" ++ String.fromInt (k + 1)
+                        "c" ++ ByteString.fromInt (k + 1)
 
                      else
-                        "arity" ++ String.fromInt layout.maxArity
+                        "arity" ++ ByteString.fromInt layout.maxArity
                     )
             }
 
@@ -23403,7 +23403,7 @@ metaTable pendings =
         nameDatas =
             List.indexedMap
                 (\i ( _, key ) ->
-                    { name = "mname" ++ String.fromInt i
+                    { name = "mname" ++ ByteString.fromInt i
                     , align = Just 8
                     , items = [ DStr key, DByte 0 ]
                     , export_ = False
@@ -23425,7 +23425,7 @@ metaTable pendings =
         metaRowsItems =
             List.concatMap
                 (\( i, ( p, _ ) ) ->
-                    [ DRef ("mname" ++ String.fromInt i)
+                    [ DRef ("mname" ++ ByteString.fromInt i)
                     , DRef p.func.name
                     , DWord p.nparams
                     , DWord (entryAbiClass p)
@@ -23462,7 +23462,7 @@ metaTable pendings =
 -- collision-free, and never parsed back.
 mangle : String -> String
 mangle str =
-    String.join "" (List.map mangleChar (String.toList str))
+    ByteString.join "" (List.map mangleChar (ByteString.toList str))
 
 
 mangleChar : Char -> String
@@ -23472,7 +23472,7 @@ mangleChar c =
             Char.toCode c
     in
     if (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) then
-        String.fromChar c
+        ByteString.fromChar c
 
     else if code < 256 then
         "_x" ++ hex2 code
@@ -23483,7 +23483,7 @@ mangleChar c =
 
 hex2 : Int -> String
 hex2 code =
-    String.fromChar (hexDigit (code // 16)) ++ String.fromChar (hexDigit (modBy 16 code))
+    ByteString.fromChar (hexDigit (code // 16)) ++ ByteString.fromChar (hexDigit (modBy 16 code))
 
 
 -- 0x10FFFF (the largest codepoint) fits exactly: top pair <= 0x10.

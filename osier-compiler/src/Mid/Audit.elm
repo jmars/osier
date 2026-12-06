@@ -92,7 +92,7 @@ auditDefun defun =
 
 isRuntimeKey : String -> Bool
 isRuntimeKey key =
-    String.startsWith "Rt." key
+    ByteString.startsWith "Rt." key
 
 
 auditExp : Exp -> Result String ()
@@ -291,10 +291,10 @@ describe node =
         -- reader must be able to tell `u16` from `i16` without the struct
         -- declaration (the same reason RawCallExtern names its widths).
         RawMemLoad m ->
-            "rawMemLoad " ++ memWidthName m.width ++ (if m.signed then " signed" else " unsigned") ++ " +" ++ String.fromInt m.off
+            "rawMemLoad " ++ memWidthName m.width ++ (if m.signed then " signed" else " unsigned") ++ " +" ++ ByteString.fromInt m.off
 
         RawMemStore m ->
-            "rawMemStore " ++ memWidthName m.width ++ " +" ++ String.fromInt m.off
+            "rawMemStore " ++ memWidthName m.width ++ " +" ++ ByteString.fromInt m.off
 
         RawCallRaw call ->
             "raw call word seat " ++ call.sym
@@ -309,7 +309,7 @@ describe node =
             "raw call C extern "
                 ++ call.sym
                 ++ " ("
-                ++ String.join "," (ffiArgNames call.varargs call.fixedArgs call.argWidths)
+                ++ ByteString.join "," (ffiArgNames call.varargs call.fixedArgs call.argWidths)
                 ++ ") -> "
                 ++ ffiWidthName call.result
 

@@ -470,14 +470,14 @@ spliceArm width source =
         -- alone).
         startsAt : String -> String -> Bool
         startsAt marker line =
-            if String.startsWith " " line then
-                startsAt marker (String.dropLeft 1 line)
+            if ByteString.startsWith " " line then
+                startsAt marker (ByteString.dropLeft 1 line)
 
-            else if String.startsWith "\t" line then
-                startsAt marker (String.dropLeft 1 line)
+            else if ByteString.startsWith "\t" line then
+                startsAt marker (ByteString.dropLeft 1 line)
 
             else
-                String.startsWith marker line
+                ByteString.startsWith marker line
 
     in
     case
@@ -494,7 +494,7 @@ spliceArm width source =
             Err msg
 
         Ok lines ->
-            Ok (String.join "\n" lines)
+            Ok (ByteString.join "\n" lines)
 
 
 {-| (perf VR3c; VAL-REMOVAL 0.4) THE WIDTH SPLICE — `loadArm width text`
@@ -907,19 +907,19 @@ namePayload : String -> String -> String
 namePayload file rendered =
     case RtAst.splitLines rendered of
         banner :: rest ->
-            if String.startsWith "-- " banner then
+            if ByteString.startsWith "-- " banner then
                 let
                     cut =
                         lastSpaceIndex banner
 
                     renamed =
-                        String.slice 0 cut banner
+                        ByteString.slice 0 cut banner
                             ++ " "
                             ++ file
                             ++ ":"
-                            ++ String.slice (cut + 1) (String.length banner) banner
+                            ++ ByteString.slice (cut + 1) (ByteString.length banner) banner
                 in
-                String.join "\n" (renamed :: rest)
+                ByteString.join "\n" (renamed :: rest)
 
             else
                 rendered
@@ -941,13 +941,13 @@ lastSpaceIndex s =
             if i <= 0 then
                 0
 
-            else if String.slice i (i + 1) s == " " then
+            else if ByteString.slice i (i + 1) s == " " then
                 i
 
             else
                 go (i - 1)
     in
-    go (String.length s - 1)
+    go (ByteString.length s - 1)
 
 
 {-| The USER lane's file name: `<HeaderName>.mid` — plan-b's spelling, and
@@ -1018,7 +1018,7 @@ startsTopLevel line =
             dropLeadingSpace line
 
         kw word =
-            String.startsWith (word ++ " ") body || String.startsWith (word ++ "\t") body
+            ByteString.startsWith (word ++ " ") body || ByteString.startsWith (word ++ "\t") body
     in
     kw "defun" || kw "export" || kw "struct" || kw "enum" || kw "extern"
 
@@ -1029,10 +1029,10 @@ headerNameIn line =
         body =
             dropLeadingSpace line
     in
-    if String.startsWith "module " body || String.startsWith "module\t" body then
+    if ByteString.startsWith "module " body || ByteString.startsWith "module\t" body then
         let
             name =
-                firstWord (String.dropLeft 7 body)
+                firstWord (ByteString.dropLeft 7 body)
         in
         if name == "" then
             Nothing
@@ -1046,8 +1046,8 @@ headerNameIn line =
 
 dropLeadingSpace : String -> String
 dropLeadingSpace s =
-    if String.startsWith " " s || String.startsWith "\t" s then
-        dropLeadingSpace (String.dropLeft 1 s)
+    if ByteString.startsWith " " s || ByteString.startsWith "\t" s then
+        dropLeadingSpace (ByteString.dropLeft 1 s)
 
     else
         s
@@ -1061,16 +1061,16 @@ firstWord s =
     let
         go : Int -> Int
         go i =
-            if i >= String.length s then
+            if i >= ByteString.length s then
                 i
 
-            else if String.slice i (i + 1) s == " " || String.slice i (i + 1) s == "\t" then
+            else if ByteString.slice i (i + 1) s == " " || ByteString.slice i (i + 1) s == "\t" then
                 i
 
             else
                 go (i + 1)
     in
-    String.slice 0 (go 0) s
+    ByteString.slice 0 (go 0) s
 
 
 -- ============================ USER .mid modules (M3) ============================
@@ -1334,7 +1334,7 @@ firstKeyNotPrefixed name keys =
             Nothing
 
         k :: rest ->
-            if String.startsWith (name ++ ".") k then
+            if ByteString.startsWith (name ++ ".") k then
                 firstKeyNotPrefixed name rest
 
             else
@@ -1621,6 +1621,11 @@ impls =
         , ( "cons?", { key = "Rt.cons?", arity = 1 } )
         , ( "empty?", { key = "Rt.empty?", arity = 1 } )
         , ( "c-strlen", { key = "Rt.c-strlen", arity = 1 } )
+          -- DUAL STRING: the code-point seats (runtime.mid's block).  The
+          -- arity is the defun's parameter count, in its own call order.
+        , ( "cp-length", { key = "Rt.cp-length", arity = 1 } )
+        , ( "cp-index", { key = "Rt.cp-index", arity = 2 } )
+        , ( "cp-slice", { key = "Rt.cp-slice", arity = 3 } )
         , ( "char-code", { key = "Rt.char-code", arity = 2 } )
         , ( "substring", { key = "Rt.substring", arity = 3 } )
         , ( "cn", { key = "Rt.cn", arity = 2 } )
@@ -1791,6 +1796,15 @@ rtDeps =
         , ( "Rt.assoc", [ "Rt.assocGo" ] )
         , ( "Rt.assocGo", [ "Rt.assocGo", "Rt.deepEq" ] )
         , ( "Rt.substring", [ "Rt.byteCopyGo" ] )
+
+        -- DUAL STRING: the code-point seats.  cp-length/cp-index only walk
+        -- bytes (no safepoint, correctly non-collecting).  cp-slice CALLS
+        -- substring, which allocates directly, so the edge is what puts
+        -- cp-slice in `allocating` — without it a caller could keep a value
+        -- live in a register across a String.slice and lose it to a GC move.
+        , ( "Rt.cp-length", [] )
+        , ( "Rt.cp-index", [] )
+        , ( "Rt.cp-slice", [ "Rt.cp-index", "Rt.substring" ] )
         , ( "Rt.repeat", [ "Rt.repGo" ] )
         , ( "Rt.repGo", [ "Rt.repGo", "Rt.cn2" ] )
         , ( "Rt.shen.str->bytes", [ "Rt.bytesBuild" ] )

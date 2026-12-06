@@ -371,7 +371,7 @@ emitProgramWasm layout bridge floats defuns entryKey =
         Ok bodies ->
             Result.map
                 (\driver ->
-                    String.join "\n"
+                    ByteString.join "\n"
                         (List.concat [ header defuns entryKey, shim layout, wasmHost layout bridge floats.entry, bodies, [ driver, "" ] ])
                 )
                 (entryDriver ctx entryKey)
@@ -454,7 +454,7 @@ backend's message.
 wasmStackDiagnostic : String
 wasmStackDiagnostic =
     "wasm: stack depth exceeded: a non-tail call ran past the "
-        ++ String.fromInt WasmEmit.stackLimit
+        ++ ByteString.fromInt WasmEmit.stackLimit
         ++ "-frame wasm budget pinned by this program - rewrite the recursion as "
         ++ "tail-recursive (a saturated self-tail becomes a loop: node has no wasm "
         ++ "PTC) or raise the pinned bound at the top of this file"
@@ -466,7 +466,7 @@ as one.
 -}
 wasmTrapDiagnostic : String
 wasmTrapDiagnostic =
-    "wasm: the boot trapped in wasm (" ++ String.fromInt WasmEmit.stackLimit ++ "-frame pinned bound, or a trap this lane does not name): "
+    "wasm: the boot trapped in wasm (" ++ ByteString.fromInt WasmEmit.stackLimit ++ "-frame pinned bound, or a trap this lane does not name): "
 
 
 {-| A `RangeError` out of the wasm half: node reports an ENGINE stack overflow the
@@ -476,7 +476,7 @@ message names both budgets rather than claiming the JS one.
 engineStackDiagnostic : String
 engineStackDiagnostic =
     "js/wasm: stack depth exceeded: the recursion exhausted node's stack (the "
-        ++ String.fromInt stackKib
+        ++ ByteString.fromInt stackKib
         ++ " KiB JS budget THIS program pins, or the wasm stack, which node reports "
         ++ "with the same RangeError) - rewrite it tail-recursively (a saturated "
         ++ "self-tail becomes a loop) or raise the budget at the top of this file"
@@ -528,7 +528,7 @@ the native arm is.
 wasmOutOfMemoryDiagnostic : String
 wasmOutOfMemoryDiagnostic =
     "wasm: out of memory: the bump heap reached the "
-        ++ String.fromInt (WasmEmit.pinnedMaxPages * 64)
+        ++ ByteString.fromInt (WasmEmit.pinnedMaxPages * 64)
         ++ " KiB ceiling this program is compiled with, and this arm never "
         ++ "reclaims (there is no collector: Rt.collect is a documented no-op), so "
         ++ "the ceiling is a whole-run budget rather than a live-set bound — this "
@@ -558,7 +558,7 @@ entryDriverBoot arities entryKey =
 
         Just 0 ->
             Ok
-                (String.join "\n"
+                (ByteString.join "\n"
                     (List.concat
                         [ [ "// THE BOOT (W4): the WASM module drives the run.  Its `__boot` export"
                           , "// calls the entry through the __osier_entry import (the JS half below"
@@ -570,7 +570,7 @@ entryDriverBoot arities entryKey =
                         , [ "if (process.env.OSIER_JS_STACK_DONE !== '1') {"
                           , "  var $r = require('child_process').spawnSync(process.execPath,"
                           , "    ['--stack-size="
-                                ++ String.fromInt stackKib
+                                ++ ByteString.fromInt stackKib
                                 ++ "', __filename].concat(process.argv.slice(2)),"
                           , "    { stdio: 'inherit', env: Object.assign({}, process.env, { OSIER_JS_STACK_DONE: '1', OSIER_NO_WASM: $hasWasm === 1 ? '0' : '1' }) });"
                           , "  process.exit($r.status === null ? 1 : $r.status);"
@@ -605,7 +605,7 @@ entryDriverBoot arities entryKey =
                 ("js: the driver calls only a 0-arity entry; "
                     ++ entryKey
                     ++ " has arity "
-                    ++ String.fromInt n
+                    ++ ByteString.fromInt n
                     ++ " so its arguments have no source in the emitted artifact (argv staging is Rt.main's, which this backend does not emit)"
                 )
 
@@ -626,13 +626,13 @@ emitDefun arities d =
                     "function "
                         ++ jsName d.key
                         ++ "("
-                        ++ String.join ", " (List.map paramName l.params)
+                        ++ ByteString.join ", " (List.map paramName l.params)
                         ++ ") {\n  while (true) {\n"
                         ++ body
                         ++ "\n  }\n}\n"
                         ++ jsName d.key
                         ++ ".a = "
-                        ++ String.fromInt (List.length l.params)
+                        ++ ByteString.fromInt (List.length l.params)
                         ++ ";"
                 )
                 (emitTail { arities | binderShapes = floatParams arities d.key l.params } d.key l.params [] l.body)
@@ -860,7 +860,7 @@ shapeText shape =
 
 paramName : Binder -> String
 paramName b =
-    "v" ++ String.fromInt b.id
+    "v" ++ ByteString.fromInt b.id
 
 
 -- ============================ TAIL POSITION ============================
@@ -911,7 +911,7 @@ emitTail arities self params path exp =
 
                 Ok lines ->
                     Result.map
-                        (\b -> String.join "" lines ++ b)
+                        (\b -> ByteString.join "" lines ++ b)
                         (emitTail arities self params path block.body)
 
         Case branch ->
@@ -955,14 +955,14 @@ emitSelfTail arities params args =
         Ok pairs ->
             Ok
                 ("{ "
-                    ++ String.join ""
+                    ++ ByteString.join ""
                         (List.map
-                            (\( i, a ) -> "var $t" ++ String.fromInt i ++ " = " ++ a ++ "; ")
+                            (\( i, a ) -> "var $t" ++ ByteString.fromInt i ++ " = " ++ a ++ "; ")
                             pairs
                         )
-                    ++ String.join ""
+                    ++ ByteString.join ""
                         (List.map2
-                            (\b ( i, _ ) -> paramName b ++ " = $t" ++ String.fromInt i ++ "; ")
+                            (\b ( i, _ ) -> paramName b ++ " = $t" ++ ByteString.fromInt i ++ "; ")
                             params
                             pairs
                         )
@@ -1006,7 +1006,7 @@ emitTailAlts :
     -> List ( Int, Alt )
     -> Result String String
 emitTailAlts arities scrutId self params path alts =
-    Result.map (String.join " ")
+    Result.map (ByteString.join " ")
         (sequence (List.map (\( i, alt ) -> emitTailAlt arities scrutId self params (path ++ [ i ]) alt) alts))
 
 
@@ -1014,7 +1014,7 @@ emitTailAlt : Ctx -> Binder -> String -> List Binder -> List Int -> Alt -> Resul
 emitTailAlt arities scrutId self params labelPath alt =
     let
         label =
-            "$c" ++ String.join "_" (List.map String.fromInt labelPath)
+            "$c" ++ ByteString.join "_" (List.map ByteString.fromInt labelPath)
     in
     Result.map3
         (\tests binds body -> label ++ ": { " ++ tests ++ binds ++ body ++ " }")
@@ -1041,7 +1041,7 @@ emitExp arities exp =
             emitLit arities.layout lit
 
         Var id ->
-            Ok ("v" ++ String.fromInt id)
+            Ok ("v" ++ ByteString.fromInt id)
 
         GRef ref ->
             -- A `force`d GRef is a 0-arity THUNK: `Mid.FromAst.globalRefByKey`
@@ -1208,7 +1208,7 @@ emitExp arities exp =
                 ("js: StreamRef ("
                     ++ varName
                     ++ ") names the runtime's code-"
-                    ++ String.fromInt RtLayout.tagStream
+                    ++ ByteString.fromInt RtLayout.tagStream
                     ++ " stream cell [fd, flags], which this half does not lower: the value is only ever consumed by the stream prims through the effect loop, and the effect loop is refused by name here (__osier_no_effect_loop) — port the two together"
                 )
 
@@ -1225,7 +1225,7 @@ emitExp arities exp =
 
 emitArgs : Ctx -> List Exp -> Result String String
 emitArgs arities args =
-    Result.map (String.join ", ") (sequence (List.map (emitExp arities) args))
+    Result.map (ByteString.join ", ") (sequence (List.map (emitExp arities) args))
 
 
 {-| The argument list of a BOUNDARY CALL: the arguments themselves, plus one
@@ -1256,12 +1256,12 @@ emitBndArgs ctx args =
                 shapes =
                     List.map Tuple.second pairs
             in
-            ( String.join ", " (List.map Tuple.first pairs)
+            ( ByteString.join ", " (List.map Tuple.first pairs)
             , if List.all (\s -> s == "0") shapes then
                 ""
 
               else
-                String.join ", " shapes
+                ByteString.join ", " shapes
             )
         )
         (sequence
@@ -1281,11 +1281,11 @@ emitLam arities l =
     Result.map
         (\body ->
             "(function() { var g = function("
-                ++ String.join ", " (List.map paramName l.params)
+                ++ ByteString.join ", " (List.map paramName l.params)
                 ++ ") { return "
                 ++ body
                 ++ "; }; g.a = "
-                ++ String.fromInt (List.length l.params)
+                ++ ByteString.fromInt (List.length l.params)
                 ++ "; return g; })()"
         )
         (emitExp arities l.body)
@@ -1299,7 +1299,7 @@ emitLet arities binders body =
 
         Ok lines ->
             Result.map
-                (\b -> "(function() { " ++ String.join "" lines ++ "return " ++ b ++ "; })()")
+                (\b -> "(function() { " ++ ByteString.join "" lines ++ "return " ++ b ++ "; })()")
                 (emitExp arities body)
 
 
@@ -1383,7 +1383,7 @@ emitCase arities branch =
 
 emitAlts : Ctx -> Binder -> List ( Int, Alt ) -> Result String String
 emitAlts arities scrutId alts =
-    Result.map (String.join " ")
+    Result.map (ByteString.join " ")
         (sequence (List.map (emitAlt arities scrutId) alts))
 
 
@@ -1391,7 +1391,7 @@ emitAlt : Ctx -> Binder -> ( Int, Alt ) -> Result String String
 emitAlt arities scrutId ( index, alt ) =
     let
         label =
-            "$c" ++ String.fromInt index
+            "$c" ++ ByteString.fromInt index
     in
     Result.map3
         (\tests binds body ->
@@ -1416,7 +1416,7 @@ emitGuardedTests : Ctx -> Binder -> List Match -> String -> Result String String
 emitGuardedTests arities scrutId matches label =
     Result.map
         (\tests ->
-            String.join ""
+            ByteString.join ""
                 (List.map (\t -> "if (!(" ++ t ++ ")) { break " ++ label ++ "; } ") tests)
         )
         (sequence (List.map (emitMatch arities scrutId) matches))
@@ -1430,7 +1430,7 @@ emitTests arities scrutId matches =
         Ok "true"
 
     else
-        Result.map (String.join " && ") (sequence (List.map (emitMatch arities scrutId) matches))
+        Result.map (ByteString.join " && ") (sequence (List.map (emitMatch arities scrutId) matches))
 
 
 {-| One `Match`, as a JS boolean EXPRESSION — `Mid.Qbe.Lower.lowerMatch`:
@@ -1479,7 +1479,7 @@ emitMatch arities scrutId match =
 
 emitBinds : Ctx -> Binder -> List ( Binder, ValuePath ) -> Result String String
 emitBinds arities scrutId binds =
-    Result.map (String.join "")
+    Result.map (ByteString.join "")
         (sequence
             (List.map
                 (\( binder, path ) ->
@@ -1543,7 +1543,7 @@ stepText step soFar =
             "$snd(" ++ soFar ++ ")"
 
         IdxStep j ->
-            "$idx(" ++ soFar ++ ", " ++ String.fromInt j ++ ")"
+            "$idx(" ++ soFar ++ ", " ++ ByteString.fromInt j ++ ")"
 
 
 
@@ -1684,9 +1684,9 @@ emitPrim arities prim args =
                     ("js: PrimApp '"
                         ++ prim
                         ++ "' takes "
-                        ++ String.fromInt arity
+                        ++ ByteString.fromInt arity
                         ++ " args, the tree has "
-                        ++ String.fromInt (List.length args)
+                        ++ ByteString.fromInt (List.length args)
                     )
 
             else
@@ -1721,9 +1721,9 @@ emitPrimShim arities prim args =
                     ("js: PrimApp '"
                         ++ prim
                         ++ "' takes "
-                        ++ String.fromInt arity
+                        ++ ByteString.fromInt arity
                         ++ " args, the tree has "
-                        ++ String.fromInt (List.length args)
+                        ++ ByteString.fromInt (List.length args)
                     )
 
             else
@@ -1783,7 +1783,7 @@ emitLit layout lit =
                 -- The 2^28 edge is `wordFixnumLimit`'s own (the record's, never
                 -- a constant), and anything outside i32 is REFUSED BY NAME.
                 if n >= 0 - (2 ^ 28) && n < 2 ^ 28 then
-                    Ok (String.fromInt (n * 8))
+                    Ok (ByteString.fromInt (n * 8))
 
                 else if n >= 0 - (2 ^ 31) && n < 2 ^ 31 then
                     -- THE BOXED INT (w32 P2b): outside the fixnum band the word
@@ -1793,17 +1793,17 @@ emitLit layout lit =
                     -- its argument ("the host builds the word"), so the raw
                     -- integer crossed as a value word and came back as the
                     -- fixnum n/8 (or as a heap pointer, a kind-0 trap).
-                    Ok ("$boxedInt(" ++ String.fromInt n ++ ")")
+                    Ok ("$boxedInt(" ++ ByteString.fromInt n ++ ")")
 
                 else
                     Err
                         ("js: int literal "
-                            ++ String.fromInt n
+                            ++ ByteString.fromInt n
                             ++ " does not fit the 4-byte word — at QBE_WORDWIDTH=32 an Int is an i29 fixnum or ONE boxed i32, so a literal outside [-2^31, 2^31) is refused by name (the val arm's 2^53 cap is unchanged)"
                         )
 
             else
-                Ok (String.fromInt n)
+                Ok (ByteString.fromInt n)
 
         LNumberBig digits ->
             Err
@@ -1842,7 +1842,7 @@ emitLit layout lit =
                     -- (`tagTrue`/`tagFalse`), so the JS half's value for it is
                     -- the WORD — the JS `true` would be a tag-1 heap-shaped
                     -- number and `$cond` would read it as "not true".
-                    String.fromInt
+                    ByteString.fromInt
                         (if b then
                             layout.tagTrue
 
@@ -1869,12 +1869,12 @@ floatText : Float -> String
 floatText f =
     let
         shown =
-            String.fromFloat f
+            ByteString.fromFloat f
 
         -- SUBSET: `String.contains` is not in the surface's String rows, so a
         -- one-character needle is a membership test over the characters.
         has c =
-            List.member c (String.toList shown)
+            List.member c (ByteString.toList shown)
     in
     if has 'e' || has '.' then
         shown
@@ -1892,24 +1892,24 @@ floatText f =
 
 jsName : String -> String
 jsName key =
-    "$" ++ String.join "" (List.map jsNameChar (String.toList key))
+    "$" ++ ByteString.join "" (List.map jsNameChar (ByteString.toList key))
 
 
 jsNameChar : Char -> String
 jsNameChar c =
     if Char.isAlphaNum c then
-        String.fromChar c
+        ByteString.fromChar c
 
     else if c == '.' then
         "_"
 
     else
-        "_x" ++ String.fromInt (Char.toCode c) ++ "_"
+        "_x" ++ ByteString.fromInt (Char.toCode c) ++ "_"
 
 
 jsString : String -> String
 jsString s =
-    "\"" ++ String.join "" (List.map jsStringChar (String.toList s)) ++ "\""
+    "\"" ++ ByteString.join "" (List.map jsStringChar (ByteString.toList s)) ++ "\""
 
 
 jsStringChar : Char -> String
@@ -1935,12 +1935,12 @@ jsStringChar c =
                 "\\u" ++ hex4 (Char.toCode c)
 
             else
-                String.fromChar c
+                ByteString.fromChar c
 
 
 hex4 : Int -> String
 hex4 n =
-    String.fromList
+    ByteString.fromList
         [ hexDigit (n // 4096)
         , hexDigit (modBy 4096 n // 256)
         , hexDigit (modBy 256 n // 16)
@@ -2062,7 +2062,7 @@ header defuns entryKey =
     , "// entry: "
         ++ entryKey
         ++ " · "
-        ++ String.fromInt (List.length defuns)
+        ++ ByteString.fromInt (List.length defuns)
         ++ " defuns reached from it"
     , "//"
     , "// Value model (the val arm's tags over JS values): Int and Float are JS"
@@ -2120,7 +2120,7 @@ emitting a whole program at w32 (the program path is wave 2's).
 -}
 valueModelText : RtLayout.ValLayout -> String
 valueModelText layout =
-    String.join "\n"
+    ByteString.join "\n"
         (if RtLayout.isWord32Layout layout then
             shimWord32 layout
 
@@ -2138,10 +2138,10 @@ shimValues layout =
     , "// builds its own literals and destructures its own binders with these; every"
     , "// runtime RULE (arithmetic, equality, the text path, aggregates, predicates,"
     , "// the printer) is the wasm module's, reached by $bnd or by the boot."
-    , "var $NIL = { t: " ++ String.fromInt layout.tagNil ++ ", e: [] };"
-    , "function $mkstr(b) { return { t: " ++ String.fromInt layout.tagString ++ ", b: b }; }"
-    , "function $sym(name) { return { t: " ++ String.fromInt layout.tagSymbol ++ ", e: [name] }; }"
-    , "function $con(tag, args) { return { t: " ++ String.fromInt layout.tagVector ++ ", e: [$sym(tag)].concat(args) }; }"
+    , "var $NIL = { t: " ++ ByteString.fromInt layout.tagNil ++ ", e: [] };"
+    , "function $mkstr(b) { return { t: " ++ ByteString.fromInt layout.tagString ++ ", b: b }; }"
+    , "function $sym(name) { return { t: " ++ ByteString.fromInt layout.tagSymbol ++ ", e: [name] }; }"
+    , "function $con(tag, args) { return { t: " ++ ByteString.fromInt layout.tagVector ++ ", e: [$sym(tag)].concat(args) }; }"
     , "function $isTag(v, t) { return v !== null && typeof v === 'object' && v.t === t; }"
     , "// THE CONDITION TEST, one name per value model (J4b): this arm's boolean IS"
     , "// the JS boolean, the word arm's is an immediate word, so the four `if`/`&&`/"
@@ -2185,35 +2185,35 @@ shimWord32 : RtLayout.ValLayout -> List String
 shimWord32 layout =
     [ "// ============ values (the 4-byte WORD over JS numbers) ============"
     , "// A value is ONE 32-bit word in a JS number: an i29 fixnum (word & "
-        ++ String.fromInt layout.tagMask
+        ++ ByteString.fromInt layout.tagMask
         ++ " == 0, payload = word >> "
-        ++ String.fromInt layout.tagBits
+        ++ ByteString.fromInt layout.tagBits
         ++ "), or a heap body address | "
-        ++ String.fromInt layout.tagMask
+        ++ ByteString.fromInt layout.tagMask
         ++ " (body = word & "
-        ++ String.fromInt (0 - (layout.tagMask + 1))
+        ++ ByteString.fromInt (0 - (layout.tagMask + 1))
         ++ "), or an immediate (nil "
-        ++ String.fromInt layout.tagNil
+        ++ ByteString.fromInt layout.tagNil
         ++ ", true "
-        ++ String.fromInt layout.tagTrue
+        ++ ByteString.fromInt layout.tagTrue
         ++ ", false "
-        ++ String.fromInt layout.tagFalse
+        ++ ByteString.fromInt layout.tagFalse
         ++ ", error "
-        ++ String.fromInt layout.tagError
+        ++ ByteString.fromInt layout.tagError
         ++ ")."
-    , "var $TAGMASK = " ++ String.fromInt layout.tagMask ++ ";"
-    , "var $TAGBITS = " ++ String.fromInt layout.tagBits ++ ";"
-    , "var $NIL = " ++ String.fromInt layout.tagNil ++ ";"
+    , "var $TAGMASK = " ++ ByteString.fromInt layout.tagMask ++ ";"
+    , "var $TAGBITS = " ++ ByteString.fromInt layout.tagBits ++ ";"
+    , "var $NIL = " ++ ByteString.fromInt layout.tagNil ++ ";"
     , "function $isFixnum(w) { return (w & $TAGMASK) === 0; }"
     , "function $fixnum(w) { return w >> $TAGBITS; }"
-    , "function $body(w) { return w & " ++ String.fromInt (0 - (layout.tagMask + 1)) ++ "; }"
-    , "function $mkfixnum(n) { return n * " ++ String.fromInt (2 ^ layout.tagBits) ++ "; }"
+    , "function $body(w) { return w & " ++ ByteString.fromInt (0 - (layout.tagMask + 1)) ++ "; }"
+    , "function $mkfixnum(n) { return n * " ++ ByteString.fromInt (2 ^ layout.tagBits) ++ "; }"
     , "// A fixnum's box IS its word (`__box_int` is the identity at w32), so this is"
     , "// the SCALE and the i29 bound (RtLayout's fixnum range: the low "
-        ++ String.fromInt layout.tagBits
+        ++ ByteString.fromInt layout.tagBits
         ++ " bits are the tag)."
     , "// OUTSIDE IT an Int is the OTHER word encoding: a code-"
-        ++ String.fromInt RtLayout.tagBigInt
+        ++ ByteString.fromInt RtLayout.tagBigInt
         ++ " cell whose body unit 0 is the raw i32 (RtLayout's AREA 4; the shape"
     , "// the boundary probe builds by hand and `__unbox_int` already reads).  The"
     , "// cell is built HERE because the host owns the arena: `__alloc` gives the"
@@ -2221,13 +2221,13 @@ shimWord32 layout =
     , "// code at `heapKindShift`, the scan bit from `heapKindScanned`, class 0),"
     , "// the count word is 1 and the word is `body | heapPtrTag`."
     , "function $boxedInt(n) {"
-    , "  if (n >= " ++ String.fromInt (0 - (2 ^ (31 - layout.tagBits))) ++ " && n <= " ++ String.fromInt ((2 ^ (31 - layout.tagBits)) - 1) ++ ") { return $mkfixnum(n); }"
+    , "  if (n >= " ++ ByteString.fromInt (0 - (2 ^ (31 - layout.tagBits))) ++ " && n <= " ++ ByteString.fromInt ((2 ^ (31 - layout.tagBits)) - 1) ++ ") { return $mkfixnum(n); }"
     , "  var p = Number($wasmEx.__alloc(BigInt("
-        ++ String.fromInt (3 * layout.wordBytes)
+        ++ ByteString.fromInt (3 * layout.wordBytes)
         ++ ")));"
     , "  var v = $wasmMem();"
     , "  v.setInt32(p, "
-        ++ String.fromInt
+        ++ ByteString.fromInt
             ((if RtLayout.heapKindScanned RtLayout.tagBigInt then
                 2
 
@@ -2237,9 +2237,9 @@ shimWord32 layout =
                 + RtLayout.tagBigInt * (2 ^ layout.heapKindShift)
             )
         ++ ", true);"
-    , "  v.setInt32(p + " ++ String.fromInt layout.wordBytes ++ ", 1, true);"
-    , "  v.setInt32(p + " ++ String.fromInt (2 * layout.wordBytes) ++ ", n, true);"
-    , "  return (p + " ++ String.fromInt (2 * layout.wordBytes + RtLayout.heapPtrTag layout) ++ ") | 0;"
+    , "  v.setInt32(p + " ++ ByteString.fromInt layout.wordBytes ++ ", 1, true);"
+    , "  v.setInt32(p + " ++ ByteString.fromInt (2 * layout.wordBytes) ++ ", n, true);"
+    , "  return (p + " ++ ByteString.fromInt (2 * layout.wordBytes + RtLayout.heapPtrTag layout) ++ ") | 0;"
     , "}"
     , "// THE BOUNDARY'S STAGING: the module owns the heap, so a host-built block's"
     , "// words are written into the arena through `__alloc` and the module's own"
@@ -2279,49 +2279,49 @@ shimWord32 layout =
     , "// through the body address.  Kind 0 is refused BY NAME here - the JS half"
     , "// can say why, so it does (the in-wasm seat traps for want of a message)."
     , "// The immediate row is `RtLayout.wordTagShape`'s: number 0, true "
-        ++ String.fromInt (RtLayout.word32Layout.tagTrue)
+        ++ ByteString.fromInt (RtLayout.word32Layout.tagTrue)
         ++ ", false "
-        ++ String.fromInt (RtLayout.word32Layout.tagFalse)
+        ++ ByteString.fromInt (RtLayout.word32Layout.tagFalse)
         ++ ", nil "
-        ++ String.fromInt (RtLayout.word32Layout.tagNil)
+        ++ ByteString.fromInt (RtLayout.word32Layout.tagNil)
         ++ ", error "
-        ++ String.fromInt (RtLayout.word32Layout.tagError)
+        ++ ByteString.fromInt (RtLayout.word32Layout.tagError)
         ++ "."
     , "function $kind(w) {"
     , "  var v = $wasmMem();"
-    , "  return (v.getInt32($body(w) + " ++ String.fromInt (RtLayout.heapHeaderOffset layout) ++ ", true) >>> "
-        ++ String.fromInt layout.heapKindShift
+    , "  return (v.getInt32($body(w) + " ++ ByteString.fromInt (RtLayout.heapHeaderOffset layout) ++ ", true) >>> "
+        ++ ByteString.fromInt layout.heapKindShift
         ++ ") & "
-        ++ String.fromInt layout.heapKindMask
+        ++ ByteString.fromInt layout.heapKindMask
         ++ ";"
     , "}"
     , "function $isTag(w, t) {"
     , "  var k = w & $TAGMASK;"
-    , "  if (k === " ++ String.fromInt (RtLayout.heapPtrTag layout) ++ ") {"
+    , "  if (k === " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") {"
     , "    var c = $kind(w);"
     , "    if (c === 0) { $die(\"js: word arm: a heap value word whose header KIND code is 0 - a val-arm header or uninitialised memory, not a word-arm object\"); }"
-    , "    if (t === " ++ String.fromInt RtLayout.tagNumber ++ ") { return c === " ++ String.fromInt RtLayout.tagBigInt ++ "; }"
+    , "    if (t === " ++ ByteString.fromInt RtLayout.tagNumber ++ ") { return c === " ++ ByteString.fromInt RtLayout.tagBigInt ++ "; }"
     , "    return c === t;"
     , "  }"
-    , "  if (t === " ++ String.fromInt RtLayout.tagNumber ++ ") { return k === " ++ String.fromInt RtLayout.tagNumber ++ "; }"
-    , "  if (t === " ++ String.fromInt RtLayout.tagBoolean ++ ") { return k === " ++ String.fromInt layout.tagTrue ++ " || k === " ++ String.fromInt layout.tagFalse ++ "; }"
-    , "  if (t === " ++ String.fromInt RtLayout.tagNil ++ ") { return k === " ++ String.fromInt layout.tagNil ++ "; }"
-    , "  if (t === " ++ String.fromInt RtLayout.tagError ++ ") { return k === " ++ String.fromInt layout.tagError ++ "; }"
+    , "  if (t === " ++ ByteString.fromInt RtLayout.tagNumber ++ ") { return k === " ++ ByteString.fromInt RtLayout.tagNumber ++ "; }"
+    , "  if (t === " ++ ByteString.fromInt RtLayout.tagBoolean ++ ") { return k === " ++ ByteString.fromInt layout.tagTrue ++ " || k === " ++ ByteString.fromInt layout.tagFalse ++ "; }"
+    , "  if (t === " ++ ByteString.fromInt RtLayout.tagNil ++ ") { return k === " ++ ByteString.fromInt layout.tagNil ++ "; }"
+    , "  if (t === " ++ ByteString.fromInt RtLayout.tagError ++ ") { return k === " ++ ByteString.fromInt layout.tagError ++ "; }"
     , "  return false;"
     , "}"
     , "// THE CONDITION TEST at this width: TRUE is the `tagTrue` immediate, so the"
     , "// four emission sites ask $cond instead of comparing to the JS `true`."
-    , "function $cond(w) { return (w & $TAGMASK) === " ++ String.fromInt layout.tagTrue ++ "; }"
+    , "function $cond(w) { return (w & $TAGMASK) === " ++ ByteString.fromInt layout.tagTrue ++ "; }"
     , "// `&&`/`||`: the JS ternary decides LAZILY, but its answer must be a VALUE"
     , "// word — the two booleans are IMMEDIATES here (`mkbool`'s shape: true = the"
     , "// tagTrue tag, false = tagFalse), never the JS `true`/`false`.  MEASURED:"
     , "// without this, `if True || False then 1 else 3` answered 3 (the ternary's"
     , "// JS `true` reached $cond, and `true & 7` is 1, not the tag)."
-    , "function $bool(b) { return b ? " ++ String.fromInt layout.tagTrue ++ " : " ++ String.fromInt layout.tagFalse ++ "; }"
+    , "function $bool(b) { return b ? " ++ ByteString.fromInt layout.tagTrue ++ " : " ++ ByteString.fromInt layout.tagFalse ++ "; }"
     , "// `!` on a VALUE is the canonical OTHER immediate, not a JS boolean: the"
     , "// runtime's own `mkbool` writes `tagTrue + (w == 0)` and this is its"
     , "// complement (true -> false, false -> true)."
-    , "function $not(w) { return $cond(w) ? " ++ String.fromInt layout.tagFalse ++ " : " ++ String.fromInt layout.tagTrue ++ "; }"
+    , "function $not(w) { return $cond(w) ? " ++ ByteString.fromInt layout.tagFalse ++ " : " ++ ByteString.fromInt layout.tagTrue ++ "; }"
     , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
     , ""
     ]
@@ -2433,7 +2433,7 @@ boundaryBoxText layout =
         , "  // `Platform.program` continuation usable on this side again.  Every other"
         , "  // word is itself."
         , "  var x = Number(w);"
-        , "  if ($isTag(x, " ++ String.fromInt RtLayout.tagLambda ++ ")) {"
+        , "  if ($isTag(x, " ++ ByteString.fromInt RtLayout.tagLambda ++ ")) {"
         , "    var hid = Number($wasmEx.__unbox_lambda(BigInt(x)));"
         , "    var hfn = $fnTab[hid];"
         , "    if (typeof hfn !== \"function\") { $die(\"js: wasm boundary: a closure cell carries handle \" + hid + \", which is not in this host's table (a tag-6 cell built in wasm)\"); }"
@@ -2486,9 +2486,9 @@ boundaryBoxText layout =
     , "    return $wasmEx.__box_lambda($fnIdOf(v), BigInt(typeof v.a === \"number\" ? v.a : 0));"
     , "  }"
     , "  if (v === null || typeof v !== \"object\") { $die(\"js: wasm boundary: cannot box a \" + typeof v); }"
-    , "  if (v.t === " ++ String.fromInt layout.tagString ++ ") { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
-    , "  if (v.t === " ++ String.fromInt layout.tagSymbol ++ ") { var nb = $enc(v.e[0]); return $wasmEx.__box_symbol($wasmStage(nb), BigInt(nb.length)); }"
-    , "  if (v.t === " ++ String.fromInt layout.tagCons ++ ") {"
+    , "  if (v.t === " ++ ByteString.fromInt layout.tagString ++ ") { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
+    , "  if (v.t === " ++ ByteString.fromInt layout.tagSymbol ++ ") { var nb = $enc(v.e[0]); return $wasmEx.__box_symbol($wasmStage(nb), BigInt(nb.length)); }"
+    , "  if (v.t === " ++ ByteString.fromInt layout.tagCons ++ ") {"
     , "    // R1: a cons CHAIN is boxed with its element shapes, not untyped.  The"
     , "    // head takes `h`; the tail takes `t` — and `t === \"s\"` is resolved"
     , "    // HERE, against the descriptor this cell was boxed with, which is what"
@@ -2498,15 +2498,15 @@ boundaryBoxText layout =
     , "    var ft = fc === null ? 0 : (fc[1] === \"s\" ? fl : fc[1]);"
     , "    return $wasmEx.__box_cons($boxVal(v.e[0], fh), $boxVal(v.e[1], ft));"
     , "  }"
-    , "  if (v.t === " ++ String.fromInt layout.tagNil ++ ") { return $wasmEx.__box_nil(); }"
-    , "  if (v.t === " ++ String.fromInt layout.tagStream ++ ") {"
+    , "  if (v.t === " ++ ByteString.fromInt layout.tagNil ++ ") { return $wasmEx.__box_nil(); }"
+    , "  if (v.t === " ++ ByteString.fromInt layout.tagStream ++ ") {"
     , "    // W7c: a STREAM (`open`'s result, `readByte`'s argument).  Its payload"
     , "    // words are RAW (fd, flags), not pointers, so the cell carries the two"
     , "    // words and the host keeps the pair opaquely — no JS code inspects a"
     , "    // stream, because every stream prim is a served seat."
     , "    return $wasmEx.__box_stream(BigInt(v.e[0]), BigInt(v.e[1]));"
     , "  }"
-    , "  if (v.t === " ++ String.fromInt layout.tagVector ++ ") {"
+    , "  if (v.t === " ++ ByteString.fromInt layout.tagVector ++ ") {"
     , "    var n = v.e.length;"
     , "    var ps = [];"
     , "    var fe = (fl !== null && typeof fl === \"object\" && fl.e !== undefined) ? fl.e : 0;"
@@ -2521,11 +2521,11 @@ boundaryBoxText layout =
     , "// UNBOXING: a :val cell -> the JS-native osier value, dispatched on its TAG."
     , "function $unboxVal(p) {"
     , "  var tag = Number($wasmEx.__unbox_tag(p));"
-    , "  if (tag === " ++ String.fromInt layout.tagNumber ++ ") { return Number($wasmEx.__unbox_int(p)); }"
-    , "  if (tag === " ++ String.fromInt layout.tagFloat ++ ") { return $wasmBitsF64($wasmEx.__unbox_float(p)); }"
-    , "  if (tag === " ++ String.fromInt layout.tagBoolean ++ ") { return Number($wasmEx.__unbox_bool(p)) !== 0; }"
-    , "  if (tag === " ++ String.fromInt layout.tagString ++ ") { return { t: " ++ String.fromInt layout.tagString ++ ", b: $wasmRead($wasmEx.__unbox_data(p), $wasmEx.__unbox_len(p)) }; }"
-    , "  if (tag === " ++ String.fromInt layout.tagSymbol ++ ") {"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagNumber ++ ") { return Number($wasmEx.__unbox_int(p)); }"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagFloat ++ ") { return $wasmBitsF64($wasmEx.__unbox_float(p)); }"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagBoolean ++ ") { return Number($wasmEx.__unbox_bool(p)) !== 0; }"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagString ++ ") { return { t: " ++ ByteString.fromInt layout.tagString ++ ", b: $wasmRead($wasmEx.__unbox_data(p), $wasmEx.__unbox_len(p)) }; }"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagSymbol ++ ") {"
     , "    // W7c: A SYMBOL'S BODY IS A C STRING, NOT A (pointer, length) PAIR.  The"
     , "    // val arm's `Rt.intern` builds `mkval(2, cstrPointer)` — payload word 0"
     , "    // is the NUL-terminated name and word 1 is UNWRITTEN — so the length"
@@ -2536,9 +2536,9 @@ boundaryBoxText layout =
     , "    // of `$boxVal`'s `$enc(v.e[0])`."
     , "    return { t: 2, e: [$cstr($wasmEx.__unbox_data(p))] };"
     , "  }"
-    , "  if (tag === " ++ String.fromInt layout.tagCons ++ ") { return { t: " ++ String.fromInt layout.tagCons ++ ", e: [$unboxVal($wasmEx.__vec_get(p, 0n)), $unboxVal($wasmEx.__vec_get(p, 1n))] }; }"
-    , "  if (tag === " ++ String.fromInt layout.tagNil ++ ") { return $NIL; }"
-    , "  if (tag === " ++ String.fromInt layout.tagStream ++ ") {"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagCons ++ ") { return { t: " ++ ByteString.fromInt layout.tagCons ++ ", e: [$unboxVal($wasmEx.__vec_get(p, 0n)), $unboxVal($wasmEx.__vec_get(p, 1n))] }; }"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagNil ++ ") { return $NIL; }"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagStream ++ ") {"
     , "    // W7c: the STREAM arm (see `$boxVal`'s).  Payload word 0 is the fd (or"
     , "    // the string-stream index) and word 1 the packed flags word the runtime"
     , "    // tests with `payload(stream, 1) > 1`.  BOTH are RAW words, so they are"
@@ -2547,13 +2547,13 @@ boundaryBoxText layout =
     , "    // fd is not (MEASURED: it answered the fd plus the stride)."
     , "    return { t: 11, e: [Number($wasmEx.__unbox_data(p)), Number($wasmEx.__unbox_len(p))] };"
     , "  }"
-    , "  if (tag === " ++ String.fromInt layout.tagVector ++ ") {"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagVector ++ ") {"
     , "    var n = Number($wasmEx.__unbox_len(p));"
     , "    var out = [];"
     , "    for (var i = 0; i < n; i = i + 1) { out.push($unboxVal($wasmEx.__vec_get(p, BigInt(i)))); }"
     , "    return { t: 10, e: out };"
     , "  }"
-    , "  if (tag === " ++ String.fromInt layout.tagLambda ++ ") {"
+    , "  if (tag === " ++ ByteString.fromInt layout.tagLambda ++ ") {"
     , "    // W7d: THE CLOSURE HANDLE.  The cell names a function this host put in"
     , "    // the table, so the value that comes back is that same function —"
     , "    // callable on this side (`$app`), and identical to the one that went"
@@ -3269,7 +3269,7 @@ wasmHost layout bridge entryShape =
     , "  // THE NO-WASM PATH (W5): the sidecar, or ONE named line and exit 1."
     , "  $wasmEx = $wasmFallback();"
     , "}"
-    , "[" ++ String.join "," (List.map jsString bridge.exports) ++ "].forEach(function ($k) {"
+    , "[" ++ ByteString.join "," (List.map jsString bridge.exports) ++ "].forEach(function ($k) {"
     , "  if (typeof $wasmEx[$k] !== \"function\") {"
     , "    process.stderr.write(\"wasm: the emitted module does not export \" + $k + String.fromCharCode(10));"
     , "    process.exit(1);"

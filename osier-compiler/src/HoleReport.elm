@@ -48,19 +48,19 @@ json holes =
             "[]"
 
         _ ->
-            "[\n" ++ String.join ",\n" (List.map holeText holes) ++ "\n]"
+            "[\n" ++ ByteString.join ",\n" (List.map holeText holes) ++ "\n]"
 
 
 -- One entry at the array's indent (two spaces); `range` is the one nested
 -- array, so its elements and its closing bracket carry the next indent.
 holeText : ( String, Range, Type ) -> String
 holeText ( name, range, ty ) =
-    String.join "\n"
+    ByteString.join "\n"
         [ "  {"
         , "    \"name\": " ++ jsonString name ++ ","
         , "    \"range\": ["
-        , "      " ++ String.fromInt range.start.row ++ ","
-        , "      " ++ String.fromInt range.start.column
+        , "      " ++ ByteString.fromInt range.start.row ++ ","
+        , "      " ++ ByteString.fromInt range.start.column
         , "    ],"
         , "    \"type\": " ++ jsonString (Synth.renderType ty)
         , "  }"
@@ -69,7 +69,7 @@ holeText ( name, range, ty ) =
 
 jsonString : String -> String
 jsonString s =
-    "\"" ++ String.join "" (List.map jsonChar (String.toList s)) ++ "\""
+    "\"" ++ ByteString.join "" (List.map jsonChar (ByteString.toList s)) ++ "\""
 
 
 -- `Json.Encode.string`'s escaping, which for a JSON string is the set every
@@ -102,7 +102,7 @@ jsonChar c =
         "\\u" ++ hex4 (Char.toCode c)
 
     else
-        String.fromChar c
+        ByteString.fromChar c
 
 
 -- `\u00XX` with LOWERCASE digits, which is what `JSON.stringify` (and so
@@ -113,7 +113,7 @@ hex4 n =
         m =
             modBy 65536 n
     in
-    String.fromList
+    ByteString.fromList
         [ hexDigit (m // 4096)
         , hexDigit (modBy 16 (m // 256))
         , hexDigit (modBy 16 (m // 16))

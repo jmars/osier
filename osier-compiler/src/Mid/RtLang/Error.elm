@@ -285,7 +285,7 @@ path is reachable on purpose (see `MidcError.span`) and a test pins it.
 -}
 render : { source : String, path : String } -> MidcError -> String
 render ctx e =
-    String.join "\n"
+    ByteString.join "\n"
         (List.concat
             [ [ banner e.title ctx.path, "" ]
             , wrap lineWidth e.rule
@@ -359,7 +359,7 @@ banner : String -> String -> String
 banner title path =
     let
         dashes =
-            max 1 (lineWidth - (4 + String.length title + 1 + String.length path))
+            max 1 (lineWidth - (4 + ByteString.length title + 1 + ByteString.length path))
     in
     "-- " ++ title ++ " " ++ repeatText dashes "-" ++ " " ++ path
 
@@ -434,8 +434,8 @@ snippet source span =
             [ ( at.row, at.line ) ]
 
         width =
-            String.length
-                (String.fromInt
+            ByteString.length
+                (ByteString.fromInt
                     (Maybe.withDefault 1
                         (List.head (List.reverse (List.map Tuple.first shown)))
                     )
@@ -444,9 +444,9 @@ snippet source span =
         gutter number =
             let
                 digits =
-                    String.fromInt number
+                    ByteString.fromInt number
             in
-            repeatText (width - String.length digits) " " ++ digits ++ "|"
+            repeatText (width - ByteString.length digits) " " ++ digits ++ "|"
 
         margin =
             if at.multiline then
@@ -489,7 +489,7 @@ wrap width text =
             if line == "" then
                 ( word, earlier )
 
-            else if String.length line + 1 + String.length word <= width then
+            else if ByteString.length line + 1 + ByteString.length word <= width then
                 ( line ++ " " ++ word, earlier )
 
             else
@@ -542,10 +542,10 @@ words text =
                     ( "", current :: earlier )
 
             else
-                ( current ++ String.fromChar c, earlier )
+                ( current ++ ByteString.fromChar c, earlier )
 
         ( pending, earlierWords ) =
-            List.foldl step ( "", [] ) (String.toList text)
+            List.foldl step ( "", [] ) (ByteString.toList text)
     in
     if pending == "" then
         List.reverse earlierWords

@@ -458,7 +458,7 @@ labelName l =
             s
 
         LVar v ->
-            "$" ++ String.fromInt v.id
+            "$" ++ ByteString.fromInt v.id
 
 
 -- Touch tests for the zonk short-circuit: does the substitution bind ANY
@@ -644,14 +644,14 @@ freeName : Dict Int String -> Int -> Int -> Int -> String
 freeName taken base bound i =
     let
         letter =
-            String.fromChar (Char.fromCode (base + modBy bound i))
+            ByteString.fromChar (Char.fromCode (base + modBy bound i))
 
         candidate =
             if i < bound then
                 letter
 
             else
-                letter ++ String.fromInt (i // bound)
+                letter ++ ByteString.fromInt (i // bound)
     in
     if List.member candidate (Dict.values taken) then
         freeName taken base bound (i + 1)
@@ -671,16 +671,16 @@ render names t =
                 name
 
             else
-                name ++ " " ++ String.join " " (List.map (renderAtomic names) args)
+                name ++ " " ++ ByteString.join " " (List.map (renderAtomic names) args)
 
         TApp head args ->
-            renderAtomic names head ++ " " ++ String.join " " (List.map (renderAtomic names) args)
+            renderAtomic names head ++ " " ++ ByteString.join " " (List.map (renderAtomic names) args)
 
         TFun a b ->
             renderAtomic names a ++ " -> " ++ render names b
 
         TTuple ts ->
-            "(" ++ String.join ", " (List.map (render names) ts) ++ ")"
+            "(" ++ ByteString.join ", " (List.map (render names) ts) ++ ")"
 
         TRecord row ->
             renderRow names row
@@ -690,7 +690,7 @@ render names t =
 
         TForall qs body ->
             "(type "
-                ++ String.join " " (List.map (varName names) qs)
+                ++ ByteString.join " " (List.map (varName names) qs)
                 ++ ". "
                 ++ render names body
                 ++ ")"
@@ -703,7 +703,7 @@ renderRow names row =
             List.map (\( l, t ) -> renderLabel names l ++ ":" ++ render names t) row.fields
 
         body =
-            String.join ", " fieldStrs
+            ByteString.join ", " fieldStrs
 
         tailStr =
             case row.tail of
@@ -754,7 +754,7 @@ varName names v =
             "appendable"
 
         FNone ->
-            Maybe.withDefault ("t" ++ String.fromInt v.id) (Dict.get v.id names)
+            Maybe.withDefault ("t" ++ ByteString.fromInt v.id) (Dict.get v.id names)
 
 
 collectVars : Type -> List VarId -> List VarId

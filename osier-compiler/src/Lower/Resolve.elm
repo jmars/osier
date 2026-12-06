@@ -236,28 +236,46 @@ preludeTable =
             , ( "map3", "listMap3" )
             ]
         ++ dottedRows ""
-            -- `String.concat` used to resolve to the LIST `concat`, so a
-            -- String program was refused `cannot unify List a with String`
-            -- (MEASURED at Expand.elm:978).  elm/core's own definition is
-            -- `String.join ""`.
-            [ ( "String.concat", "stringConcat" )
+            -- ================= DUAL STRING (ledger #1423/#1424) =================
+            -- String.* is elm/core's CODE-POINT surface: `length`, `slice`,
+            -- `drop*`, `left`/`right` and `indexes` count code points, and
+            -- `toList`/`any`/`all`/`filter`/`foldr`/`cons`/`uncons` hand out
+            -- one Char per code point (a Char is its UTF-8 sequence, so
+            -- `Char.toCode` is the code point and `String.fromChar` encodes).
+            --
+            -- ByteString.* is OUR byte layer: the same spellings over the byte
+            -- prims and the byte bodies (the old String bodies, unchanged).  It
+            -- is what the compiler itself uses, so no compiler-internal text
+            -- handling pays a UTF-8 walk (owner's rule, chat #673).
+            --
+            -- The two namespaces share ONE body wherever the answer does not
+            -- depend on the model: append, concat/join, repeat, trim*,
+            -- words, lines, contains, startsWith/endsWith, fromInt/fromFloat,
+            -- toInt/toFloat, fromList, cons, isEmpty.  The split is:
+            -- length, slice, dropLeft/Right, left/right, toList, uncons,
+            -- split, indexes/indices, replace, any/all/filter/foldr,
+            -- toLower/toUpper.  (No String.reverse exists in elm/core and
+            -- none is added here; List.reverse is a different function.)
+            [ -- ---- String.* : elm/core's code-point surface -------------------
+              ( "String.concat", "stringConcat" )
+            , ( "String.length", "stringCpLength" )
             , ( "String.join", "join" )
             , ( "String.fromInt", "fromInt" )
             , ( "String.fromChar", "stringFromChar" )
-            , ( "String.toList", "stringToList" )
+            , ( "String.toList", "stringCpToList" )
             , ( "String.fromList", "stringFromList" )
-            , ( "String.slice", "stringSlice" )
-            , ( "String.dropLeft", "stringDropLeft" )
-            , ( "String.dropRight", "stringDropRight" )
+            , ( "String.slice", "stringCpSlice" )
+            , ( "String.dropLeft", "stringCpDropLeft" )
+            , ( "String.dropRight", "stringCpDropRight" )
             , ( "String.startsWith", "stringStartsWith" )
             , ( "String.endsWith", "stringEndsWith" )
             , ( "String.fromFloat", "stringFromFloat" )
             , ( "String.toFloat", "stringToFloat" )
-            , ( "String.toLower", "stringToLower" )
-            , ( "String.toUpper", "stringToUpper" )
-            , ( "String.any", "stringAny" )
+            , ( "String.toLower", "stringCpToLower" )
+            , ( "String.toUpper", "stringCpToUpper" )
+            , ( "String.any", "stringCpAny" )
             , ( "String.cons", "stringCons" )
-            , ( "String.foldr", "stringFoldr" )
+            , ( "String.foldr", "stringCpFoldr" )
             , ( "Char.toCode", "charToCode" )
             , ( "Char.fromCode", "charFromCode" )
             , ( "Char.isLower", "charIsLower" )
@@ -271,32 +289,74 @@ preludeTable =
             -- elm/core String members the elm/parser slice needed (the bare
             -- `isEmpty` in scope is the LIST one, so the dotted form is a row).
             , ( "String.isEmpty", "stringIsEmpty" )
-            , ( "String.uncons", "stringUncons" )
+            , ( "String.uncons", "stringCpUncons" )
 
             -- S5: THE REST OF elm/core's String, for the sources outside the
             -- selfhost manifest (TestMain 799 sites, Expand 7, Main 1 —
             -- MEASURED).  The bodies are Prelude.string* and are elm/core
-            -- 1.0.5's own definitions on the byte model; the seat is HERE and
-            -- not a core-libs/String.elm because a qualified `String.x` is
-            -- resolved by this table first (Mid/FromAst.elm:900-924) and a
-            -- core-libs module would not be in any compile's source set
-            -- (run.js's CORPUS, NativeMain's coreLibs).
+            -- 1.0.5's own definitions; the seat is HERE and not a
+            -- core-libs/String.elm because a qualified `String.x` is resolved
+            -- by this table first (Mid/FromAst.elm:900-924) and a core-libs
+            -- module would not be in any compile's source set (run.js's
+            -- CORPUS, NativeMain's coreLibs).
             , ( "String.contains", "stringContains" )
-            , ( "String.split", "stringSplit" )
+            , ( "String.split", "stringCpSplit" )
             , ( "String.lines", "stringLines" )
             , ( "String.words", "stringWords" )
-            , ( "String.indexes", "stringIndexes" )
-            , ( "String.indices", "stringIndexes" )
+            , ( "String.indexes", "stringCpIndexes" )
+            , ( "String.indices", "stringCpIndexes" )
             , ( "String.trim", "stringTrim" )
             , ( "String.trimLeft", "stringTrimLeft" )
             , ( "String.trimRight", "stringTrimRight" )
-            , ( "String.replace", "stringReplace" )
+            , ( "String.replace", "stringCpReplace" )
             , ( "String.repeat", "stringRepeat" )
-            , ( "String.left", "stringLeft" )
-            , ( "String.right", "stringRight" )
+            , ( "String.left", "stringCpLeft" )
+            , ( "String.right", "stringCpRight" )
             , ( "String.toInt", "stringToInt" )
-            , ( "String.all", "stringAll" )
-            , ( "String.filter", "stringFilter" )
+            , ( "String.all", "stringCpAll" )
+            , ( "String.filter", "stringCpFilter" )
+
+            -- ---- ByteString.* : OUR byte layer ------------------------------
+            -- Names parallel to String where the elm/core spelling has a byte
+            -- reading.  `length`, `append` and `sliceLen` are primDotAliases
+            -- below (their bodies ARE the prims); everything else names the
+            -- byte body the String rows used before this unit.
+            , ( "ByteString.concat", "stringConcat" )
+            , ( "ByteString.join", "join" )
+            , ( "ByteString.fromInt", "fromInt" )
+            , ( "ByteString.fromChar", "stringFromChar" )
+            , ( "ByteString.toList", "stringToList" )
+            , ( "ByteString.fromList", "stringFromList" )
+            , ( "ByteString.slice", "stringByteSlice" )
+            , ( "ByteString.dropLeft", "stringDropLeft" )
+            , ( "ByteString.dropRight", "stringDropRight" )
+            , ( "ByteString.startsWith", "stringStartsWith" )
+            , ( "ByteString.endsWith", "stringEndsWith" )
+            , ( "ByteString.fromFloat", "stringFromFloat" )
+            , ( "ByteString.toFloat", "stringToFloat" )
+            , ( "ByteString.toLower", "stringToLower" )
+            , ( "ByteString.toUpper", "stringToUpper" )
+            , ( "ByteString.any", "stringAny" )
+            , ( "ByteString.cons", "stringCons" )
+            , ( "ByteString.foldr", "stringFoldr" )
+            , ( "ByteString.isEmpty", "stringIsEmpty" )
+            , ( "ByteString.uncons", "stringUncons" )
+            , ( "ByteString.contains", "stringContains" )
+            , ( "ByteString.split", "stringSplit" )
+            , ( "ByteString.lines", "stringLines" )
+            , ( "ByteString.words", "stringWords" )
+            , ( "ByteString.indexes", "stringIndexes" )
+            , ( "ByteString.indices", "stringIndexes" )
+            , ( "ByteString.trim", "stringTrim" )
+            , ( "ByteString.trimLeft", "stringTrimLeft" )
+            , ( "ByteString.trimRight", "stringTrimRight" )
+            , ( "ByteString.replace", "stringReplace" )
+            , ( "ByteString.repeat", "stringRepeat" )
+            , ( "ByteString.left", "stringLeft" )
+            , ( "ByteString.right", "stringRight" )
+            , ( "ByteString.toInt", "stringToInt" )
+            , ( "ByteString.all", "stringAll" )
+            , ( "ByteString.filter", "stringFilter" )
 
             -- THE KERNEL SEAT: `import Elm.Kernel.Parser` in a package source is
             -- an import this compiler never validates (there is no Elm.Kernel
@@ -359,13 +419,20 @@ dottedRows prefix rows =
 -- Lower.Module.wrapperEntry): these beat indirection through Prelude functions.
 primDotAliases : List ( String, String )
 primDotAliases =
-    [ ( "String.append", Expr.wrapperGlobalName "cn" )
-    , ( "String.length", Expr.wrapperGlobalName "c-strlen" )
+    [ -- DUAL STRING: `String.append` is model-neutral (UTF-8 concatenation is
+      -- code-point concatenation), so the core spelling keeps the prim.  The
+      -- BYTE namespace gets its own rows over the SAME seats — no second body.
+      ( "String.append", Expr.wrapperGlobalName "cn" )
+    , ( "ByteString.append", Expr.wrapperGlobalName "cn" )
+    , ( "ByteString.length", Expr.wrapperGlobalName "c-strlen" )
     , ( "Str.repeat", Expr.wrapperGlobalName "repeat" )
     -- NOTE: this is NOT real Elm's String.slice (start end str) — fx-ui's
-    -- substring prim is LENGTH-based, so the dotted spelling is sliceLen
-    -- (start len str) to keep real-Elm ports from silently mis-slicing.
+    -- substring prim is LENGTH-based, so the byte spelling is sliceLen
+    -- (start len str) to keep real-Elm ports from silently mis-slicing.  It is
+    -- deliberately NOT an elm/core spelling: the byte layer keeps it, and
+    -- `String.slice` is the code-point (start, end) function.
     , ( "String.sliceLen", Expr.wrapperGlobalName "substring" )
+    , ( "ByteString.sliceLen", Expr.wrapperGlobalName "substring" )
 
     -- elm/core Bitwise (Array port support): dotted spellings rewrite to the
     -- curried prim wrappers minted from Expr.primWrappers/unaryPrims.
@@ -455,6 +522,16 @@ streamPrimAliases =
     -- trusted body — one length walk, ONE buffer, one copy per piece).
     , ( "joinPrim", Expr.wrapperGlobalName "joinPrim" )
 
+    -- DUAL STRING: the bare aliases the Prelude's own bodies call.  The BYTE
+    -- side is the c-strlen/substring pair ByteString.* exposes under its
+    -- spellings; the CODE-POINT side is the three runtime.mid seats.  Only the
+    -- Prelude uses these names.
+    , ( "byteLengthPrim", Expr.wrapperGlobalName "c-strlen" )
+    , ( "byteSlicePrim", Expr.wrapperGlobalName "substring" )
+    , ( "cpLengthPrim", Expr.wrapperGlobalName "cp-length" )
+    , ( "cpIndexPrim", Expr.wrapperGlobalName "cp-index" )
+    , ( "cpSlicePrim", Expr.wrapperGlobalName "cp-slice" )
+
     -- String.toFloat's conversion seat: the bare alias Prelude.stringToFloat's
     -- validated body calls (libc strtod, correctly rounded).
     , ( "strToFloatPrim", Expr.wrapperGlobalName "strToFloat" )
@@ -542,7 +619,7 @@ importAlias (Node _ imp) =
             Node.value imp.moduleName
 
         qualified n =
-            String.join "." (target ++ [ n ])
+            ByteString.join "." (target ++ [ n ])
     in
     -- Plain `import X` / `import X as Y` need NO rows: qualified references
     -- (X.f / Y.f — Y the alias spelling) resolve via globals-membership,
@@ -597,7 +674,7 @@ checkImportShadowing defined imports =
         bareNames =
             List.concatMap
                 (\((Node _ imp) as node) ->
-                    List.map (\( bare, _ ) -> ( bare, String.join "." (Node.value imp.moduleName) ))
+                    List.map (\( bare, _ ) -> ( bare, ByteString.join "." (Node.value imp.moduleName) ))
                         (importAlias node)
                 )
                 imports
@@ -638,7 +715,7 @@ checkAmbiguousImports imports =
         bareNames =
             List.concatMap
                 (\((Node _ imp) as node) ->
-                    List.map (\( bare, _ ) -> ( bare, String.join "." (Node.value imp.moduleName) ))
+                    List.map (\( bare, _ ) -> ( bare, ByteString.join "." (Node.value imp.moduleName) ))
                         (importAlias node)
                 )
                 imports
@@ -703,7 +780,7 @@ exportedNames (Node _ modDef) defined =
 
 qualify : List String -> String -> String
 qualify modName name =
-    String.join "." (modName ++ [ name ])
+    ByteString.join "." (modName ++ [ name ])
 
 
 -- import X as Y: qualified VALUE references `Y.f` resolve to `X.f`.  Returns
@@ -726,7 +803,7 @@ moduleAliasHelp imports acc =
             case imp.moduleAlias of
                 Just (Node _ aliasSegs) ->
                     moduleAliasHelp rest
-                        (( String.join "." aliasSegs, String.join "." (Node.value imp.moduleName) ) :: acc)
+                        (( ByteString.join "." aliasSegs, ByteString.join "." (Node.value imp.moduleName) ) :: acc)
 
                 Nothing ->
                     moduleAliasHelp rest acc

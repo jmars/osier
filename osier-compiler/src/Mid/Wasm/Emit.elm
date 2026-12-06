@@ -1019,7 +1019,7 @@ makes them addressable.
 -}
 dispatchers : List ( String, Int )
 dispatchers =
-    List.map (\n -> ( "rt_call" ++ String.fromInt n, n + 2 )) (List.range 0 maxDispatchArity)
+    List.map (\n -> ( "rt_call" ++ ByteString.fromInt n, n + 2 )) (List.range 0 maxDispatchArity)
         ++ [ ( "rt_call2r", 5 ) ]
 
 
@@ -1267,9 +1267,9 @@ typeAt fx k =
         Nothing ->
             Err
                 ("wasm: the function type "
-                    ++ String.fromInt (k // 2)
+                    ++ ByteString.fromInt (k // 2)
                     ++ "i64 -> "
-                    ++ String.fromInt (modBy 2 k)
+                    ++ ByteString.fromInt (modBy 2 k)
                     ++ "i64 is not in this module's type table, so an indirect call would name a type index that does not exist"
                 )
 
@@ -1292,9 +1292,9 @@ checkTable { entries, codeSection } =
     if List.length entries /= List.length codeSection then
         Err
             ("wasm: the function table has "
-                ++ String.fromInt (List.length entries)
+                ++ ByteString.fromInt (List.length entries)
                 ++ " slots where the code section has "
-                ++ String.fromInt (List.length codeSection)
+                ++ ByteString.fromInt (List.length codeSection)
                 ++ " functions — every slot must name exactly one of them"
             )
 
@@ -1348,11 +1348,11 @@ checkTableRow slot actual expected =
             if aName /= eName then
                 Err
                     ("wasm: the function table's slot "
-                        ++ String.fromInt slot
+                        ++ ByteString.fromInt slot
                         ++ " is \""
                         ++ aName
                         ++ "\" but the code section's slot "
-                        ++ String.fromInt slot
+                        ++ ByteString.fromInt slot
                         ++ " is \""
                         ++ eName
                         ++ "\""
@@ -1363,11 +1363,11 @@ checkTableRow slot actual expected =
                     ("wasm: the function table puts \""
                         ++ aName
                         ++ "\" in slot "
-                        ++ String.fromInt slot
+                        ++ ByteString.fromInt slot
                         ++ " pointing at function "
-                        ++ String.fromInt aIdx
+                        ++ ByteString.fromInt aIdx
                         ++ ", but the code section puts it at function "
-                        ++ String.fromInt eIdx
+                        ++ ByteString.fromInt eIdx
                         ++ " — rawsym would bake in a slot that runs a DIFFERENT function"
                     )
 
@@ -1968,7 +1968,7 @@ checkImports pairs =
                     ("wasm: the import "
                         ++ sym
                         ++ " is called at two different arities "
-                        ++ String.join "/" (List.map String.fromInt arities)
+                        ++ ByteString.join "/" (List.map ByteString.fromInt arities)
                         ++ " — one wasm import has one type"
                     )
 
@@ -3879,7 +3879,7 @@ emitExp st exp =
                 Nothing ->
                     Err
                         ("wasm: unbound binder id "
-                            ++ String.fromInt id
+                            ++ ByteString.fromInt id
                             ++ " (a Var with no local — a tree this emitter did not build)"
                         )
 
@@ -5081,16 +5081,16 @@ wordMkValueBytes fx tag allocIdx words st =
                                         else
                                             Err
                                                 ("RawMkValue — a cell with the code "
-                                                    ++ String.fromInt tag
+                                                    ++ ByteString.fromInt tag
                                                     ++ " and one payload word (that code's word encoding is a bare immediate)"
                                                 )
 
                                     _ ->
                                         Err
                                             ("RawMkValue — a cell with the code "
-                                                ++ String.fromInt tag
+                                                ++ ByteString.fromInt tag
                                                 ++ " and "
-                                                ++ String.fromInt (List.length ws)
+                                                ++ ByteString.fromInt (List.length ws)
                                                 ++ " payload words (that code's word encoding is a single immediate)"
                                             )
 
@@ -5158,9 +5158,9 @@ wordMkValueBytes fx tag allocIdx words st =
                                         _ ->
                                             Err
                                                 ("RawMkValue — a heap cell with the kind code "
-                                                    ++ String.fromInt code
+                                                    ++ ByteString.fromInt code
                                                     ++ " and "
-                                                    ++ String.fromInt (List.length ws)
+                                                    ++ ByteString.fromInt (List.length ws)
                                                     ++ " payload words (a word-arm heap cell is written by its ALLOCATOR: one word, the body the seat returned)"
                                                 )
                 in
@@ -5342,7 +5342,7 @@ emitUnsafe st node =
             if st.fx.word32 then
                 case RtLayout.wordTagShape r.tag of
                     RtLayout.WordNoForm why ->
-                        refuse ("RawTagIs(v, " ++ String.fromInt r.tag ++ ") — " ++ why)
+                        refuse ("RawTagIs(v, " ++ ByteString.fromInt r.tag ++ ") — " ++ why)
 
                     shape ->
                         emitExp st r.value
@@ -5618,9 +5618,9 @@ emitUnsafe st node =
             else if List.length r.args > maxDispatchArity + 2 then
                 refuse
                     ("an aggregate call with "
-                        ++ String.fromInt (List.length r.args)
+                        ++ ByteString.fromInt (List.length r.args)
                         ++ " arguments (the type table covers 0.."
-                        ++ String.fromInt (maxDispatchArity + 2)
+                        ++ ByteString.fromInt (maxDispatchArity + 2)
                         ++ ", the dispatchers' own signatures)"
                     )
 

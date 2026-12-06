@@ -393,7 +393,7 @@ describeCandidates tried =
         "(none)"
 
     else
-        String.join ", " tried
+        ByteString.join ", " tried
 
 
 {-| The search: a term of the target type at most `depth` levels deep, with the
@@ -520,7 +520,7 @@ tryConstructorList sb depth zt ctors =
 
 ctorLabel : Exhaustive.Ctor -> String
 ctorLabel ctor =
-    ctor.name ++ "/" ++ String.fromInt (List.length ctor.args)
+    ctor.name ++ "/" ++ ByteString.fromInt (List.length ctor.args)
 
 
 {-| One constructor candidate: pruned by the refutation rule (its result type
@@ -599,7 +599,7 @@ parameterName : Sandbox -> Int -> String
 parameterName sb n =
     let
         candidate =
-            "holeArg" ++ String.fromInt n
+            "holeArg" ++ ByteString.fromInt n
     in
     if List.member candidate sb.localNames || List.member candidate (List.map Tuple.first sb.values) then
         parameterName sb (n + 1)

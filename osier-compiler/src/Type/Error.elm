@@ -44,9 +44,9 @@ detail (when non-empty) on following lines.
 render : TypeError -> String
 render { range, summary, detail } =
     "type error at "
-        ++ String.fromInt range.start.row
+        ++ ByteString.fromInt range.start.row
         ++ ":"
-        ++ String.fromInt range.start.column
+        ++ ByteString.fromInt range.start.column
         ++ ": "
         ++ summary
         ++ (if detail == "" then

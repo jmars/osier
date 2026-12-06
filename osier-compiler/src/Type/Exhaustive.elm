@@ -85,7 +85,7 @@ fromPattern pat =
             PUnit
 
         CharPattern c ->
-            PLit (String.fromChar c)
+            PLit (ByteString.fromChar c)
 
         StringPattern s ->
             PLit s
@@ -97,7 +97,7 @@ fromPattern pat =
             PLit (IntegerLiteral.decimalText lit)
 
         FloatPattern f ->
-            PLit (String.fromFloat f)
+            PLit (ByteString.fromFloat f)
 
         TuplePattern ps ->
             PTuple (List.map (\n -> fromPattern (Node.value n)) ps)
@@ -319,7 +319,7 @@ describeCtor cname ctorArgs =
         cname
 
     else
-        cname ++ " " ++ String.join " " (List.map (\_ -> "_") ctorArgs)
+        cname ++ " " ++ ByteString.join " " (List.map (\_ -> "_") ctorArgs)
 
 
 
@@ -874,7 +874,7 @@ argTypes t =
 
 bareName : String -> String
 bareName qname =
-    String.fromList (List.reverse (takeUntilDot (List.reverse (String.toList qname))))
+    ByteString.fromList (List.reverse (takeUntilDot (List.reverse (ByteString.toList qname))))
 
 
 takeUntilDot : List Char -> List Char

@@ -92,7 +92,7 @@ decimalText : IntegerLiteral -> String
 decimalText lit =
     case lit of
         SmallInteger n ->
-            String.fromInt n
+            ByteString.fromInt n
 
         BigInteger digits ->
             digits
@@ -137,7 +137,7 @@ fromHexDigits digits =
     let
         magnitude : String
         magnitude =
-            stripLeadingZeros (String.toLower digits)
+            stripLeadingZeros (ByteString.toLower digits)
     in
     case compareMagnitude magnitude hexInt64MaxText of
         GT ->
@@ -171,9 +171,9 @@ limbsOf digits =
 
 splitSign : String -> ( Bool, String )
 splitSign digits =
-    case String.toList digits of
+    case ByteString.toList digits of
         '-' :: rest ->
-            ( True, String.fromList rest )
+            ( True, ByteString.fromList rest )
 
         _ ->
             ( False, digits )
@@ -208,11 +208,11 @@ compareMagnitude a b =
     let
         la : Int
         la =
-            String.length a
+            ByteString.length a
 
         lb : Int
         lb =
-            String.length b
+            ByteString.length b
     in
     if la < lb then
         LT
@@ -226,8 +226,8 @@ compareMagnitude a b =
 
 stripLeadingZeros : String -> String
 stripLeadingZeros digits =
-    if String.length digits > 1 && String.startsWith "0" digits then
-        stripLeadingZeros (String.dropLeft 1 digits)
+    if ByteString.length digits > 1 && ByteString.startsWith "0" digits then
+        stripLeadingZeros (ByteString.dropLeft 1 digits)
 
     else
         digits
@@ -240,7 +240,7 @@ already decided lexically.
 -}
 accumulate : Int -> String -> Maybe ( Int, Int, Int )
 accumulate base digits =
-    accumulateHelp base (String.toList digits) 0 0 0
+    accumulateHelp base (ByteString.toList digits) 0 0 0
 
 
 accumulateHelp : Int -> List Char -> Int -> Int -> Int -> Maybe ( Int, Int, Int )
@@ -350,7 +350,7 @@ decimalTextFromLimbs limbs =
 decimalTextHelp : ( Int, Int, Int ) -> List Char -> String
 decimalTextHelp ( l0, l1, l2 ) acc =
     if l0 == 0 && l1 == 0 && l2 == 0 then
-        String.fromList acc
+        ByteString.fromList acc
 
     else
         let

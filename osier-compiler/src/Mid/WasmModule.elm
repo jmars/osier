@@ -160,7 +160,7 @@ layoutOf wordWidth =
 
     else
         Err ("wasm: the js lane has no "
-                ++ String.fromInt wordWidth
+                ++ ByteString.fromInt wordWidth
                 ++ "-bit word — a 64-bit word does not fit a JS number (BigInt is parked, plan F1); set QBE_WORDWIDTH=32"
             )
 
@@ -389,6 +389,14 @@ servedPrims =
     -- string and vector readers / builders
     , "char-code"
     , "substring"
+    -- DUAL STRING: the code-point seats (runtime.mid).  They are ordinary
+    -- runtime defuns, so the wasm module can serve them exactly like the
+    -- byte seats above; without the rows every js/wasm program that calls
+    -- String.length/slice/... is refused "not served by this compile's
+    -- wasm module".
+    , "cp-length"
+    , "cp-index"
+    , "cp-slice"
     , "cn"
     , "repeat"
     , "joinPrim"
@@ -670,11 +678,11 @@ emitWasm layout program entryKey keys =
             if arity /= List.length probeArgs then
                 Err
                     ("wasm: W1's host stages exactly "
-                        ++ String.fromInt (List.length probeArgs)
+                        ++ ByteString.fromInt (List.length probeArgs)
                         ++ " word arguments (the chosen seat's input); "
                         ++ entryKey
                         ++ " has arity "
-                        ++ String.fromInt arity
+                        ++ ByteString.fromInt arity
                         ++ " — the general argument marshalling is W2"
                     )
 
@@ -758,7 +766,7 @@ hostText b64 entryKey =
         newlineJs =
             " + String.fromCharCode(10)"
     in
-    String.join "\n"
+    ByteString.join "\n"
         [ "// ==================== THE WASM HALF (plan §2 D1, W1) ===================="
         , "// The compiler emitted the WebAssembly BINARY below: Mid.Wasm.Emit lowered"
         , "// the ONE reached mid defun (" ++ entryKey ++ ") and Mid.Wasm.Bin wrote"
@@ -782,16 +790,16 @@ hostText b64 entryKey =
         , "    process.exit(1);"
         , "  }"
         , "  var $m = new DataView($e.memory.buffer);"
-        , "  var $src = " ++ String.fromInt probeSrc ++ ";"
-        , "  var $words = [" ++ String.join ", " (List.map String.fromInt probeWords) ++ "];"
+        , "  var $src = " ++ ByteString.fromInt probeSrc ++ ";"
+        , "  var $words = [" ++ ByteString.join ", " (List.map ByteString.fromInt probeWords) ++ "];"
         , "  var $k;"
-        , "  for ($k = 0; $k < " ++ String.fromInt (List.length probeWords) ++ "; $k++) {"
+        , "  for ($k = 0; $k < " ++ ByteString.fromInt (List.length probeWords) ++ "; $k++) {"
         , "    $m.setBigInt64($src + 8 * $k, BigInt($words[$k]), true);"
         , "  }"
-        , "  var $ret = $e[" ++ keyJs ++ "](" ++ String.join ", " (List.map (\n -> String.fromInt n ++ "n") probeArgs) ++ ");"
-        , "  var $at = " ++ String.fromInt probeElem ++ ";"
+        , "  var $ret = $e[" ++ keyJs ++ "](" ++ ByteString.join ", " (List.map (\n -> ByteString.fromInt n ++ "n") probeArgs) ++ ");"
+        , "  var $at = " ++ ByteString.fromInt probeElem ++ ";"
         , "  var $got = [];"
-        , "  for ($k = 0; $k < " ++ String.fromInt (List.length probeWords) ++ "; $k++) {"
+        , "  for ($k = 0; $k < " ++ ByteString.fromInt (List.length probeWords) ++ "; $k++) {"
         , "    $got.push(String($m.getBigInt64($at + 8 * $k, true)));"
         , "  }"
         , "  process.stdout.write(\"wasm: " ++ entryKey ++ " ret=\" + String($ret) + \" elem=\" + $at + \" words=\" + $got.join(\",\")" ++ newlineJs ++ ");"
@@ -807,7 +815,7 @@ escapes, but the escaping is written out rather than assumed away.
 -}
 jsStr : String -> String
 jsStr s =
-    "\"" ++ String.join "" (List.map jsStrChar (String.toList s)) ++ "\""
+    "\"" ++ ByteString.join "" (List.map jsStrChar (ByteString.toList s)) ++ "\""
 
 
 jsStrChar : Char -> String
@@ -826,7 +834,7 @@ jsStrChar c =
             "\\r"
 
         _ ->
-            String.fromChar c
+            ByteString.fromChar c
 
 
 -- ============================ THE FRONT END ============================
@@ -949,7 +957,7 @@ lowerUnits rt globals nodeTypesByModule floatFacts typeCtlLit userModules units 
             Dict.map (\_ entries -> QbeTypes.nodeTypeMapCensus entries) nodeTypesByModule
 
         unitTypes modName =
-            Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
+            Maybe.map Tuple.first (Dict.get (ByteString.join "." modName) typeMaps)
 
         aliasCtors =
             MidModule.aliasCtorTable units

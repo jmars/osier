@@ -410,6 +410,13 @@ primWrapperSchemes =
         , ( "isNaN", mono (func [ tFloat ] tBool) )
         , ( "isInfinite", mono (func [ tFloat ] tBool) )
         , ( "c-strlen", mono (func [ tString ] tInt) )
+
+        -- DUAL STRING: the code-point seats (runtime.mid's cp-length /
+        -- cp-index / cp-slice).  The Elm level spells them through the
+        -- Prelude's String.* bodies; these schemes type those bodies.
+        , ( "cp-length", mono (func [ tString ] tInt) )
+        , ( "cp-index", mono (func [ tString, tInt ] tInt) )
+        , ( "cp-slice", mono (func [ tInt, tInt, tString ] tString) )
         , ( "bitwise-and", mono (func [ tInt, tInt ] tInt) )
         , ( "bitwise-or", mono (func [ tInt, tInt ] tInt) )
         , ( "bitwise-xor", mono (func [ tInt, tInt ] tInt) )
@@ -491,14 +498,14 @@ uncoveredPrimRows =
     List.concat primAliasTables
         |> List.filter
             (\( _, target ) ->
-                String.endsWith ".curried" target && primSchemeOf target == Nothing
+                ByteString.endsWith ".curried" target && primSchemeOf target == Nothing
             )
 
 
 primSchemeOf : String -> Maybe Scheme
 primSchemeOf target =
-    if String.endsWith ".curried" target then
-        Dict.get (String.dropRight 8 target) primWrapperSchemes
+    if ByteString.endsWith ".curried" target then
+        Dict.get (ByteString.dropRight 8 target) primWrapperSchemes
 
     else
         Nothing
@@ -600,6 +607,17 @@ trustedBodies =
     , "Prelude.stringFromChar"
     , "Prelude.charToCode"
     , "Prelude.charFromCode"
+
+    -- DUAL STRING: the byte-model Char and the code-point Chars built by
+    -- slicing are STRINGS at runtime (the checker keeps Char and String
+    -- distinct; the VM does not — the same trusted lie as Char.fromCode).
+    , "Prelude.byteCharFromCode"
+    , "Prelude.stringCpToListGo"
+    , "Prelude.stringCpUncons"
+
+    -- `String.split ""` is elm's `List.map (\c -> fromChar c) (toList s)`; at
+    -- runtime a Char IS a String, but the checker keeps them distinct.
+    , "Prelude.stringCpSplit"
     , "Prelude.stringFromFloat"
     , "Prelude.basicsToFloat"
     , "Str.fromFloat"

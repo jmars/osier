@@ -93,7 +93,7 @@ the defun's slot count instead.  An address the body derives off one of them
 -}
 slotTmp : Int -> String
 slotTmp i =
-    "s" ++ String.fromInt i
+    "s" ++ ByteString.fromInt i
 
 
 -- ======================= TIER 1: THE LINEAR CLASSIFICATION =======================

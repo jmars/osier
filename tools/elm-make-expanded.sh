@@ -128,7 +128,24 @@ mkdir -p "$WORK"
 # The expander is rebuilt every call: `elm make` is incremental (~0.3 s when
 # nothing moved), and a stale expand.js would silently expand yesterday's
 # grammar into today's tree.
-if ! ( cd "$CDIR" && "$ELM_BIN" make src/ExpandMain.elm --output="$EXPAND_JS" ) \
+#
+# THE EXPANDER IS ITSELF BUILT FROM A REWRITTEN COPY: it imports the vendored
+# Elm.Parser sources in src/, which use the same ByteString.* spellings as the
+# rest of the compiler (see the make arm's note).  The copy lives at a STABLE
+# path ($WORK/expander) so its elm-stuff stays incremental, `cp -a` preserves
+# source mtimes, and the rewriter preserves the mtime it finds — so a seam call
+# with nothing changed rebuilds nothing.
+EXP="$WORK/expander"
+rm -rf "$EXP/src"
+mkdir -p "$EXP"
+cp "$CDIR/elm.json" "$EXP/elm.json"
+cp -a "$CDIR/src" "$EXP/src"
+command -v python3 >/dev/null 2>&1 || {
+  echo "elm-make-expanded: python3 is required for the ByteString->String rewrite of the real-elm copy" >&2
+  exit 1
+}
+python3 "$ROOT/tools/byte-namespace-rewrite.py" "$EXP/src" >/dev/null
+if ! ( cd "$EXP" && "$ELM_BIN" make src/ExpandMain.elm --output="$EXPAND_JS" ) \
     > "$WORK/build.log" 2>&1; then
   echo "elm-make-expanded: building the expander failed (log: $WORK/build.log)" >&2
   tail -n 20 "$WORK/build.log" >&2
@@ -149,6 +166,18 @@ case "$MODE" in
     esac
     rm -rf "$WORK/src"
     node "$ROOT/tools/elm-expand.js" tree "$EXPAND_JS" "$CDIR/src" "$WORK/src"
+    # THE DUAL-STRING HALF (ledger #1423/#1424): src/ spells the byte layer
+    # `ByteString.*` for the Osier resolver (Lower/Resolve.elm's alias table),
+    # and real elm has no such module.  In THIS COPY — never the tracked tree —
+    # every qualified ByteString.<name> becomes String.<name>, i.e. exactly the
+    # source compiler.js was built from before the split.  Token-aware: prose
+    # and literals are untouched.  The skip list is Prelude.elm (never imported
+    # by src/Main.elm) and TestMain.elm (the suite still uses real elm's String).
+    command -v python3 >/dev/null 2>&1 || {
+      echo "elm-make-expanded: python3 is required for the ByteString->String rewrite of the real-elm copy" >&2
+      exit 1
+    }
+    python3 "$ROOT/tools/byte-namespace-rewrite.py" "$WORK/src"
     cp "$CDIR/elm.json" "$WORK/elm.json"
     # --optimize IS THE DEFAULT (2026-11-25).  compiler.js was built in DEV
     # mode, which keeps Elm's curried-call wrappers (A2/F2) and the per-call

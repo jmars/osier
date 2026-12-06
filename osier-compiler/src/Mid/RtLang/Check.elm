@@ -874,9 +874,9 @@ checkExportsMidc exports decls =
                                             ("key '"
                                                 ++ e.key
                                                 ++ "' declares arity "
-                                                ++ String.fromInt (List.length declaredParams)
+                                                ++ ByteString.fromInt (List.length declaredParams)
                                                 ++ " but the defun has arity "
-                                                ++ String.fromInt decl.arity
+                                                ++ ByteString.fromInt decl.arity
                                             )
                                             |> withHint "make the export's arrow list match the defun's parameters"
                                         )
@@ -1014,7 +1014,7 @@ exportMismatch key declaredParams declaredResult actualParams actualResult =
                     ++ "` but the defun's signature is `"
                     ++ arrowStr actualParams actualResult
                     ++ "`: "
-                    ++ String.join "; " notes
+                    ++ ByteString.join "; " notes
                 )
 
 
@@ -1029,7 +1029,7 @@ paramMismatches i declared actual =
 
                     else
                         [ "parameter "
-                            ++ String.fromInt i
+                            ++ ByteString.fromInt i
                             ++ " is `"
                             ++ typeStr a
                             ++ "` where the export declares `"
@@ -1046,7 +1046,7 @@ paramMismatches i declared actual =
 
 arrowStr : List Type -> Type -> String
 arrowStr params result =
-    String.join " -> " (List.map typeStr params ++ [ typeStr result ])
+    ByteString.join " -> " (List.map typeStr params ++ [ typeStr result ])
 
 
 {-| The register-class consequence appended to a mismatch note: a `float` is the
@@ -1079,11 +1079,11 @@ keyPrefix key =
 
 keyPrefixFrom : Int -> String -> String
 keyPrefixFrom i key =
-    if i >= String.length key then
+    if i >= ByteString.length key then
         key
 
-    else if String.slice i (i + 1) key == "." then
-        String.slice 0 i key
+    else if ByteString.slice i (i + 1) key == "." then
+        ByteString.slice 0 i key
 
     else
         keyPrefixFrom (i + 1) key
@@ -1099,8 +1099,8 @@ dequalifyPtr : String -> Type -> Type
 dequalifyPtr prefix ty =
     case ty of
         TPtr (PStruct sname) ->
-            if String.startsWith (prefix ++ ".") sname then
-                TPtr (PStruct (String.slice (String.length prefix + 1) (String.length sname) sname))
+            if ByteString.startsWith (prefix ++ ".") sname then
+                TPtr (PStruct (ByteString.slice (ByteString.length prefix + 1) (ByteString.length sname) sname))
 
             else
                 ty
@@ -1116,7 +1116,7 @@ firstForeignPtr : String -> OTy -> Maybe String
 firstForeignPtr prefix ty =
     case ty of
         OPtr sname ->
-            if String.startsWith (prefix ++ ".") sname then
+            if ByteString.startsWith (prefix ++ ".") sname then
                 Nothing
 
             else
@@ -1194,7 +1194,7 @@ by ITS module name (M3).  `String.toList` + `List.any` rather than
 -}
 isQualifiedKey : String -> Bool
 isQualifiedKey key =
-    List.any (\c -> c == '.') (String.toList key)
+    List.any (\c -> c == '.') (ByteString.toList key)
 
 
 {-| J8 — the `@flag` guard exclusivity walk: every key must have EXACTLY
@@ -1257,7 +1257,7 @@ guardWalk flags whole program =
                         -- what collided: two unguarded same-key defuns reach
                         -- this arm with no flag-guard between them.
                         (rejectDefun d "J8"
-                            (String.fromInt n
+                            (ByteString.fromInt n
                                 ++ " defuns are active at once for key '"
                                 ++ d.key
                                 ++ "'"
@@ -1508,7 +1508,7 @@ firstSymbolProblem decls sym =
                 |> withHint "the declaration is authoritative — delete the table row"
             )
 
-    else if String.startsWith "rt_" sym || String.startsWith "q_Rt_" sym then
+    else if ByteString.startsWith "rt_" sym || ByteString.startsWith "q_Rt_" sym then
         Just
             (bare "J15"
                 ("extern symbol '" ++ sym ++ "' names a MID RUNTIME seat (the 'rt_'/'q_Rt_' prefix)")
@@ -1803,7 +1803,7 @@ layoutOf decls structName members =
                                 ("struct '"
                                     ++ structName
                                     ++ "' is "
-                                    ++ String.fromInt size
+                                    ++ ByteString.fromInt size
                                     ++ " bytes, which is not a whole number of 8-byte words"
                                 )
                                 |> withHint "add a `_pad` field (or widen the tail) so the size is a multiple of 8"
@@ -1835,7 +1835,7 @@ layoutOf decls structName members =
                                             ++ "' places field '"
                                             ++ bad.name
                                             ++ "' at byte "
-                                            ++ String.fromInt bad.offset
+                                            ++ ByteString.fromInt bad.offset
                                             ++ ", which is not word-aligned"
                                         )
                                         |> withHint "give the field an explicit sub-word width (i8/u8/i16/u16/i32/u32), or pad before it with a `_pad` field so it lands on an 8-byte boundary"
@@ -2166,7 +2166,7 @@ fieldTySize decls seen structName ty =
                         ("struct '"
                             ++ structName
                             ++ "' has an array field of length "
-                            ++ String.fromInt n
+                            ++ ByteString.fromInt n
                         )
                         |> withHint "a fixed array's length is at least 1 — a zero-length array has no storage and no address"
                     )
@@ -2206,7 +2206,7 @@ structSizeOf decls seen sname =
                 ("struct '"
                     ++ sname
                     ++ "' contains itself BY VALUE ("
-                    ++ String.join " -> " (List.reverse (sname :: seen))
+                    ++ ByteString.join " -> " (List.reverse (sname :: seen))
                     ++ ")"
                 )
                 |> withHint ("infinite size — a recursive struct must recurse through a pointer (`next : *" ++ sname ++ "`)")
@@ -3335,11 +3335,11 @@ dottedParts sname =
 
 dottedPartsFrom : Int -> String -> Maybe ( String, String )
 dottedPartsFrom i sname =
-    if i >= String.length sname then
+    if i >= ByteString.length sname then
         Nothing
 
-    else if String.slice i (i + 1) sname == "." then
-        Just ( String.slice 0 i sname, String.slice (i + 1) (String.length sname) sname )
+    else if ByteString.slice i (i + 1) sname == "." then
+        Just ( ByteString.slice 0 i sname, ByteString.slice (i + 1) (ByteString.length sname) sname )
 
     else
         dottedPartsFrom (i + 1) sname
@@ -4004,7 +4004,7 @@ checkArrayBind ctx aty name init =
                                                 ++ "' is a "
                                                 ++ typeStr aty
                                                 ++ " but the initialiser has "
-                                                ++ String.fromInt (List.length es)
+                                                ++ ByteString.fromInt (List.length es)
                                                 ++ " element(s)"
                                             ) |> withTitle "TYPE MISMATCH"
                                             |> withHint
@@ -4079,7 +4079,7 @@ arrayElemWalk ctx elem name es i =
                 Err
                     (reject ctx "J1"
                         ("element "
-                            ++ String.fromInt i
+                            ++ ByteString.fromInt i
                             ++ " of '"
                             ++ name
                             ++ "' is a float, which has no raw-memory seat"
@@ -4091,7 +4091,7 @@ arrayElemWalk ctx elem name es i =
                 Err
                     (reject ctx "J11"
                         ("element "
-                            ++ String.fromInt i
+                            ++ ByteString.fromInt i
                             ++ " of '"
                             ++ name
                             ++ "' cannot be initialised from a value ("
@@ -4114,7 +4114,7 @@ arrayElemWalk ctx elem name es i =
                             Err
                                 (reject ctx "J1"
                                     ("element "
-                                        ++ String.fromInt i
+                                        ++ ByteString.fromInt i
                                         ++ " of '"
                                         ++ name
                                         ++ "' needs "
@@ -4362,7 +4362,7 @@ checkAddrOfField ctx sname f sf =
                         ++ "' — a narrow field ("
                         ++ ffiFieldWidthName width
                         ++ ", "
-                        ++ String.fromInt (Maybe.withDefault 4 (Maybe.map Tuple.first (widthSizeAlign width)))
+                        ++ ByteString.fromInt (Maybe.withDefault 4 (Maybe.map Tuple.first (widthSizeAlign width)))
                         ++ " bytes) has no address"
                     ) |> withTitle "NOT ADDRESSABLE"
                     |> withHint
@@ -5010,9 +5010,9 @@ checkTailCall ctx target shape args =
         Err
             (reject ctx "J16" <|
                     "'tailcall' takes at most "
-                ++ String.fromInt tailCallWordBudget
+                ++ ByteString.fromInt tailCallWordBudget
                 ++ " raw word arguments and this one passes "
-                ++ String.fromInt (List.length args)
+                ++ ByteString.fromInt (List.length args)
                 ++ " — the ABI spends rdi on the hidden sret pointer and rax on a closure's env, leaving five integer argument registers.  More arguments are REFUSED, not packed into a staged block"
             )
 
@@ -5060,9 +5060,9 @@ checkTailCall ctx target shape args =
                                     "tailcall to '"
                                         ++ key
                                         ++ "' passes "
-                                        ++ String.fromInt (List.length args)
+                                        ++ ByteString.fromInt (List.length args)
                                         ++ " argument(s) but it declares "
-                                        ++ String.fromInt (List.length paramTys)
+                                        ++ ByteString.fromInt (List.length paramTys)
                                         ++ " parameter(s)"
                                 )
 
@@ -5396,7 +5396,7 @@ exprText e =
             exprText base ++ "[" ++ exprText i ++ "]"
 
         EInt n ->
-            String.fromInt n
+            ByteString.fromInt n
 
         EAddrOf inner ->
             addrOfText inner
@@ -5451,11 +5451,11 @@ checkRecur ctx args =
         Err
             (reject ctx "J4"
                 ("recur passes "
-                    ++ String.fromInt (List.length args)
+                    ++ ByteString.fromInt (List.length args)
                     ++ " argument(s) but '"
                     ++ ctx.key
                     ++ "' declares "
-                    ++ String.fromInt (List.length ctx.params)
+                    ++ ByteString.fromInt (List.length ctx.params)
                     ++ " parameter(s)"
                 )
                 |> withHint "pass exactly the parameters: a recur of the wrong arity is demoted to a plain call, so the loop stops being a loop"
@@ -6911,9 +6911,9 @@ checkRawCallTable ctx sym args =
                         ("rawcall '"
                             ++ sym
                             ++ "' takes "
-                            ++ String.fromInt n
+                            ++ ByteString.fromInt n
                             ++ " word argument(s), got "
-                            ++ String.fromInt (List.length args)
+                            ++ ByteString.fromInt (List.length args)
                         ) |> withTitle "BAD ARITY"
                         |> withHint "pass exactly the arguments the table row declares"
                     )
@@ -6959,9 +6959,9 @@ checkExternCall ctx sym sig args =
                 ("rawcall '"
                     ++ sym
                     ++ "' is declared extern with "
-                    ++ String.fromInt fixed
+                    ++ ByteString.fromInt fixed
                     ++ " fixed parameter(s), got "
-                    ++ String.fromInt got
+                    ++ ByteString.fromInt got
                 ) |> withTitle "BAD ARITY"
                 |> withHint "pass every declared parameter — `...` does not make the fixed half optional"
             )
@@ -6974,9 +6974,9 @@ checkExternCall ctx sym sig args =
                 ("rawcall '"
                     ++ sym
                     ++ "' is declared extern with "
-                    ++ String.fromInt fixed
+                    ++ ByteString.fromInt fixed
                     ++ " parameter(s) and no '...', got "
-                    ++ String.fromInt got
+                    ++ ByteString.fromInt got
                 ) |> withTitle "BAD ARITY"
                 |> withHint "drop the extra arguments, or declare the extern with `...`"
             )
@@ -7220,7 +7220,7 @@ mkValWords ctx i args =
                     Err
                         (reject ctx "J1"
                             ("builtin 'mkval' payload argument "
-                                ++ String.fromInt i
+                                ++ ByteString.fromInt i
                                 ++ " is val"
                             )
                             |> withHint "the payload words are raw — pass word/int/float, or unbox with `payload(..)`"
@@ -7280,9 +7280,9 @@ checkArgsAt ok ctx jn what counts i tys args =
             reject ctx jn
                 (what
                     ++ " takes "
-                    ++ String.fromInt counts.declared
+                    ++ ByteString.fromInt counts.declared
                     ++ " argument(s), got "
-                    ++ String.fromInt counts.given
+                    ++ ByteString.fromInt counts.given
                 )
                 |> withTitle "BAD ARITY"
     in
@@ -7310,7 +7310,7 @@ checkArgsAt ok ctx jn what counts i tys args =
                             (reject ctx jn
                                 (what
                                     ++ " argument "
-                                    ++ String.fromInt i
+                                    ++ ByteString.fromInt i
                                     ++ " needs "
                                     ++ typeStr t
                                     ++ ", got "
@@ -7694,7 +7694,7 @@ the name after that `f` — sliced from a 2-char constant, never a
 -}
 wordSpellingOf : String -> String
 wordSpellingOf fltName =
-    String.slice 1 (String.length fltName) fltName
+    ByteString.slice 1 (ByteString.length fltName) fltName
 
 
 
@@ -7733,7 +7733,7 @@ typeStr t =
                     "*val"
 
         TArray elem n ->
-            typeStr elem ++ "[" ++ String.fromInt n ++ "]"
+            typeStr elem ++ "[" ++ ByteString.fromInt n ++ "]"
 
 
 {-| Operator spellings for the J1 messages (checker-owned message text —

@@ -39,8 +39,8 @@ resolveModuleAlias aliases token =
             if token == alias then
                 real
 
-            else if String.startsWith (alias ++ ".") token then
-                real ++ String.dropLeft (String.length alias) token
+            else if ByteString.startsWith (alias ++ ".") token then
+                real ++ ByteString.dropLeft (ByteString.length alias) token
 
             else
                 resolveModuleAlias rest token
@@ -106,6 +106,11 @@ primWrappers =
            , ( "", "logBase" )
            , ( "", "atan2" )
 
+           -- DUAL STRING: the code-point walk (s, i) -> byte offset.  The
+           -- generic 2-arg wrapper's pop order IS the call order
+           -- `cpIndexPrim s i`, which is the defun's own signature.
+           , ( "", "cp-index" )
+
            -- Vector read (JsArray substitute): `<-address` is 2-ARG (vec,
            -- idx), so a 2-arg wrapper is the right shape.
            , ( "", "<-address" )
@@ -151,6 +156,9 @@ unaryPrims =
     -- lowerer — the Elm side reaches them through Prelude.basics*.
     , "sqrt", "log", "sin", "cos", "tan", "asin", "acos", "atan"
     , "round", "floor", "ceiling", "truncate", "isNaN", "isInfinite"
+
+    -- DUAL STRING: the code-point count that `String.length` is defined over.
+    , "cp-length"
     ]
 
 
@@ -158,4 +166,10 @@ unaryPrims =
 -- lands ON TOP — `address->` pops (vec, idx, val) in that order.
 ternaryPrims : List String
 ternaryPrims =
-    [ "address->" ]
+    [ "address->"
+
+    -- DUAL STRING: the code-point slice (start, len, str).  The generic
+    -- 3-arg wrapper pops in call order, which is the defun's own signature
+    -- `Rt.cp-slice(st, ln, s)` — no permutation like substring's.
+    , "cp-slice"
+    ]

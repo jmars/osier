@@ -27,7 +27,7 @@ import Mid.Qbe.Il exposing (Module, Func, Block, Inst(..), Jump(..), Arg(..), Ty
 
 print : Module -> String
 print m =
-    String.join "\n"
+    ByteString.join "\n"
         (List.map printType (valType m.layout :: m.types ++ [ descType ])
             ++ [ "" ]
             ++ List.map printData m.datas
@@ -42,12 +42,12 @@ printType t =
         ++ t.name
         ++ (case t.align of
                 Just a ->
-                    " = align " ++ String.fromInt a ++ " { "
+                    " = align " ++ ByteString.fromInt a ++ " { "
 
                 Nothing ->
                     " = { "
            )
-        ++ String.join ", " t.fields
+        ++ ByteString.join ", " t.fields
         ++ " }"
 
 
@@ -63,12 +63,12 @@ printData d =
         ++ d.name
         ++ (case d.align of
                 Just a ->
-                    " = align " ++ String.fromInt a ++ " { "
+                    " = align " ++ ByteString.fromInt a ++ " { "
 
                 Nothing ->
                     " = { "
            )
-        ++ String.join ", " (List.map printItem d.items)
+        ++ ByteString.join ", " (List.map printItem d.items)
         ++ " }"
 
 
@@ -76,13 +76,13 @@ printItem : DataItem -> String
 printItem item =
     case item of
         DByte n ->
-            "b " ++ String.fromInt n
+            "b " ++ ByteString.fromInt n
 
         DWord n ->
-            "w " ++ String.fromInt n
+            "w " ++ ByteString.fromInt n
 
         DLong n ->
-            "l " ++ String.fromInt n
+            "l " ++ ByteString.fromInt n
 
         DDouble f ->
             -- `d` here is the DATAITEM's extended type (8 bytes); the CONST
@@ -96,7 +96,7 @@ printItem item =
             "b \"" ++ escapeStr s ++ "\""
 
         DZero n ->
-            "z " ++ String.fromInt n
+            "z " ++ ByteString.fromInt n
 
         DRef name ->
             "l $" ++ name
@@ -127,12 +127,12 @@ printFloat : Float -> String
 printFloat f =
     let
         s =
-            String.fromFloat f
+            ByteString.fromFloat f
     in
     if f == 0 && 1 / f < 0 then
         "-0.0"
 
-    else if String.any (\c -> c == '.' || c == 'e' || c == 'E') s then
+    else if ByteString.any (\c -> c == '.' || c == 'e' || c == 'E') s then
         s
 
     else if s == "Infinity" || s == "-Infinity" || s == "NaN" then
@@ -144,7 +144,7 @@ printFloat f =
 
 escapeStr : String -> String
 escapeStr s =
-    String.join "" (List.map escapeChar (String.toList s))
+    ByteString.join "" (List.map escapeChar (ByteString.toList s))
 
 
 escapeChar : Char -> String
@@ -156,7 +156,7 @@ escapeChar c =
         "\\\\"
 
     else if isPrintableAscii c then
-        String.fromChar c
+        ByteString.fromChar c
 
     else if stringIsByteIndexed then
         -- BYTE-indexed runtime (the self-host compiler): `String.toList` yields
@@ -169,14 +169,14 @@ escapeChar c =
     else
         -- CODE-POINT-indexed runtime (stock elm on node): `String.toList` yields
         -- one Char per Unicode scalar; decode each scalar to its UTF-8 bytes.
-        String.join "" (List.map octalByte (utf8Bytes c))
+        ByteString.join "" (List.map octalByte (utf8Bytes c))
 
 
 -- Probe which string semantics the runtime has, exactly like Zinc.Csexp:
 -- byte-indexed (`String.length "é" == 2`) or code-point-indexed (`== 1`).
 stringIsByteIndexed : Bool
 stringIsByteIndexed =
-    String.length "é" == 2
+    ByteString.length "é" == 2
 
 
 isPrintableAscii : Char -> Bool
@@ -217,16 +217,16 @@ utf8Bytes c =
 
 pad3 : String -> String
 pad3 s =
-    String.join "" (List.repeat (3 - String.length s) "0") ++ s
+    ByteString.join "" (List.repeat (3 - ByteString.length s) "0") ++ s
 
 
 toOctal : Int -> String
 toOctal n =
     if n < 8 then
-        String.fromInt n
+        ByteString.fromInt n
 
     else
-        toOctal (n // 8) ++ String.fromInt (modBy 8 n)
+        toOctal (n // 8) ++ ByteString.fromInt (modBy 8 n)
 
 
 printFunc : Func -> String
@@ -242,7 +242,7 @@ printFunc f =
         ++ " $"
         ++ f.name
         ++ "("
-        ++ String.join ", "
+        ++ ByteString.join ", "
             ((if f.envParam then
                 [ "env %env" ]
 
@@ -252,7 +252,7 @@ printFunc f =
                 ++ List.map (\( n, t ) -> printAbi t ++ " %" ++ n) f.params
             )
         ++ ") {\n"
-        ++ String.join "\n" (List.map printBlock f.blocks)
+        ++ ByteString.join "\n" (List.map printBlock f.blocks)
         ++ "\n}"
 
 
@@ -264,7 +264,7 @@ printBlock b =
                 ""
 
             else
-                "\n" ++ String.join "\n" (List.map printInst b.body)
+                "\n" ++ ByteString.join "\n" (List.map printInst b.body)
            )
         ++ "\n\t"
         ++ printJump b.jump
@@ -314,7 +314,7 @@ printInst inst =
             "\t" ++ storeName st ++ " " ++ printArg v ++ ", " ++ printArg addr
 
         Blit src dst n ->
-            "\tblit " ++ printArg src ++ ", " ++ printArg dst ++ ", " ++ String.fromInt n
+            "\tblit " ++ printArg src ++ ", " ++ printArg dst ++ ", " ++ ByteString.fromInt n
 
         Call dst ty target args ->
             (case dst of
@@ -327,7 +327,7 @@ printInst inst =
                 ++ "call "
                 ++ printArg target
                 ++ "("
-                ++ String.join ", " (List.map printCallArg args)
+                ++ ByteString.join ", " (List.map printCallArg args)
                 ++ ")"
 
         TailCall ty target args ->
@@ -339,11 +339,11 @@ printInst inst =
                 ++ " "
                 ++ printArg target
                 ++ "("
-                ++ String.join ", " (List.map printCallArg args)
+                ++ ByteString.join ", " (List.map printCallArg args)
                 ++ ")"
 
         Alloc r n ->
-            "\t%" ++ r ++ " =l alloc8 " ++ String.fromInt n
+            "\t%" ++ r ++ " =l alloc8 " ++ ByteString.fromInt n
 
 
 tab : Maybe String -> Ty -> String -> String
@@ -403,7 +403,7 @@ printArg : Arg -> String
 printArg arg =
     case arg of
         Con n ->
-            String.fromInt n
+            ByteString.fromInt n
 
         Tmp t ->
             "%" ++ t

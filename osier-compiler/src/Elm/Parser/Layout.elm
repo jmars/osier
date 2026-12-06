@@ -32,7 +32,7 @@ whitespaceAndCommentsOrEmpty =
         -- but expensive to check for, we allow shortcutting
         (ParserFast.offsetSourceAndThenOrSucceed
             (\offset source ->
-                case source |> String.slice offset (offset + 2) of
+                case source |> ByteString.slice offset (offset + 2) of
                     "--" ->
                         -- this will always succeed from here, so no need to fall back to Rope.empty
                         Just fromSingleLineCommentNode

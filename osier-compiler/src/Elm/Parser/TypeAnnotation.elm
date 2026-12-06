@@ -455,13 +455,13 @@ sameLineArgumentStart offset source =
     in
     afterSpaces
         > offset
-        && case String.uncons (String.slice afterSpaces (afterSpaces + 2) source) of
+        && case ByteString.uncons (ByteString.slice afterSpaces (afterSpaces + 2) source) of
             Nothing ->
                 False
 
             Just ( c, rest ) ->
                 if c == '{' then
-                    not (String.startsWith "-" rest)
+                    not (ByteString.startsWith "-" rest)
 
                 else
                     c == '(' || c == '_' || Char.isAlpha c
@@ -469,7 +469,7 @@ sameLineArgumentStart offset source =
 
 skipSameLineSpaces : Int -> String -> Int
 skipSameLineSpaces offset source =
-    case String.uncons (String.slice offset (offset + 1) source) of
+    case ByteString.uncons (ByteString.slice offset (offset + 1) source) of
         Just ( ' ', _ ) ->
             skipSameLineSpaces (offset + 1) source
 
@@ -521,7 +521,7 @@ and `_x` cannot drift from what a name would have consumed.
 -}
 startsHoleName : Int -> String -> Bool
 startsHoleName offset source =
-    String.any Char.Extra.unicodeIsAlphaNumOrUnderscoreFast (String.slice (offset + 1) (offset + 2) source)
+    ByteString.any Char.Extra.unicodeIsAlphaNumOrUnderscoreFast (ByteString.slice (offset + 1) (offset + 2) source)
 
 
 recordTypeAnnotation : Parser (WithComments (Node TypeAnnotation))

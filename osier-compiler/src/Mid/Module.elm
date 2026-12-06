@@ -84,9 +84,9 @@ parseErrorText deadEnds =
     case deadEnds of
         de :: _ ->
             "parse error at row "
-                ++ String.fromInt de.row
+                ++ ByteString.fromInt de.row
                 ++ " column "
-                ++ String.fromInt de.col
+                ++ ByteString.fromInt de.col
                 ++ ": "
                 ++ parseProblemText de.problem
 
@@ -198,7 +198,7 @@ mergeStep unit accResult =
                 Just dup ->
                     Err
                         ("duplicate top-level definition in "
-                            ++ String.join "." unit.moduleName
+                            ++ ByteString.join "." unit.moduleName
                             ++ ": "
                             ++ dup
                         )
@@ -683,7 +683,7 @@ ctorDefun modName ( name, n ) =
                         }
                 }
         )
-        (FromAst.freshBinders (List.map (\i -> "$arg" ++ String.fromInt i) (List.range 1 n)))
+        (FromAst.freshBinders (List.map (\i -> "$arg" ++ ByteString.fromInt i) (List.range 1 n)))
 
 
 {-| One defun per record type alias: bind one param per field and build the
@@ -704,7 +704,7 @@ aliasCtorDefun modName ( name, fields ) =
                         }
                 }
         )
-        (FromAst.freshBinders (List.map (\i -> "$field" ++ String.fromInt i) (List.range 1 (List.length fields))))
+        (FromAst.freshBinders (List.map (\i -> "$field" ++ ByteString.fromInt i) (List.range 1 (List.length fields))))
 
 
 -- 2-arg curried wrapper: the body's args are in the prim's POP order, so the
