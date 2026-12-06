@@ -373,12 +373,13 @@ records), and this module IS compiled by that front end.
 
 WHY THE RECURSION AND NOT THE TWO OBVIOUS SHORTER SPELLINGS (both MEASURED by
 the audit, both rejected by this lane):
-`String.concat (List.repeat n s)` is a type error — MEASURED `cannot unify
-List a with String` — because the alias table maps `String.concat` to
-`Prelude.concat`, which is the LIST concat (`List (List a) -> List a`,
-Resolve.elm:150); that is a latent alias-table bug this unit cannot fix
-(Resolve.elm is outside its write scope), and the reason the spelling is not
-used rather than a reason to work around it. A recursive `acc ++ s` accumulator
+`String.concat (List.repeat n s)` WAS a type error — MEASURED `cannot unify
+List a with String` — because the alias table mapped `String.concat` to
+`Prelude.concat`, the LIST concat (`List (List a) -> List a`, then at
+Resolve.elm:150); that latent alias-table bug is FIXED (S5 residue: the row
+repoints to `Prelude.stringConcat`, and the spelling compiles today), so this
+pass's recursive spelling is history rather than a live constraint. A recursive
+`acc ++ s` accumulator
 inside a let-bound `go : Int -> String -> String` is MEASURED to be rejected as
 `ambiguous (++)`; INTERPRETATION: the appendable var is only ever unified with
 `go`'s annotation, which this checker does not zonk the appendable through. The
