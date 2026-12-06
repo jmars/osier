@@ -36,12 +36,13 @@
 #   tools/osier-corpus-ssa.sh --freeze    # (re)write tools/osier-corpus-baseline.ssa.sha256
 #
 # THE FAST PATH (opt-in): OSIER_CORPUS_VIA_RUNNER=1 runs the same 197 checks
-# through tools/test-runner/runner.js, against the same content-keyed artifact
-# cache the gate's compiles fill — so a warm cache turns the whole check into
-# seconds instead of one node process per group.  It prints the same verdict
-# line, LAST, so `| tail -1` is unchanged.  A --freeze through the runner needs
-# OSIER_CORPUS_REASON (the reason is recorded).  Without the env var this script
-# behaves byte for byte as before.
+# through tools/test-runner/runner.js against the runner's OWN content-keyed
+# artifact cache, which nothing but runner.js fills — the fixture gate writes
+# its artifacts into a fresh mktemp dir per run and has no cache at all — so a
+# warm cache turns the whole check into seconds instead of one node process per
+# group.  It prints the same verdict line, LAST, so `| tail -1` is unchanged.  A
+# --freeze through the runner needs OSIER_CORPUS_REASON (the reason is
+# recorded).  Without the env var this script behaves byte for byte as before.
 #
 # Exit: 0 = byte-identical (or frozen); 1 = DIFFERS (or a compile produced no
 # output at all — that is a failure, not a hash); 2 = tooling/prerequisite.
