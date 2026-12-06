@@ -3854,10 +3854,26 @@ checks rt rawMidText =
     -- collector declared through one of the three, or the glob store losing its
     -- `i32.wrap_i64`.  NOT pinned here: the emitted BYTES' behaviour — that is
     -- the wave-2 sweep's job, and a word32 program still refuses by name.
+    --
+    -- RE-PINNED FOR W686's BOOT CONTRACT (w700, MEASURED, not guessed).  The
+    -- JS-ARGV landing made `__boot` run `Rt.main`'s prologue, which moved the
+    -- audit module's shape in two ways and left the PROPERTY untouched: (1) the
+    -- boundary gained two unconditional seats, `__osier_argc` / `__osier_argv`,
+    -- so the import section is EIGHT (decoded names, in index order:
+    -- __osier_entry, osier_stack_overflow, __osier_no_effect_loop,
+    -- osier_out_of_memory, __host_call, __osier_spawn, then the argv pair) with
+    -- nothing from the runtime — the row's subject, still holding; (2) the boot
+    -- now needs `Rt.boot`/`Rt.argvInstall` in the module, so the instrument's
+    -- stub set carries them too, and the glob seat's collected index moved
+    -- 6 -> 8 (`rt_glob_addr` is the NINTH import of the probe module; the
+    -- wrapped run is `10 08 A7 42 01`).  Both were measured on the emitted bytes
+    -- before the rows were touched, and the behaviour behind them is the js lane's
+    -- own gates: the ten jsrun rows and the jsfallback canary
+    -- (`run-elm-gate.sh --only '^(nested|w32vunit|...)$'`, 21 rows PASS).
     , check "WASM SAFEPOINT (1/3): THE COLLECT DOORS ARE SYNTHESIZED BY NAME — `Rt.gcAlloc`, `Rt.collect` and `Rt.gcInit` are the WHOLE set `Mid.Wasm.Emit` replaces, and each has a body (`synthesizedBody`), so the runtime's region collector — its mmap, its mark/sweep — can never enter a module. That is ledger #952's answer for this emitter: a collect seat EXISTS here only as this bump-only replacement, which is why a Value held in a wasm local cannot be invalidated by one. WOULD FAIL: a collect door added to the seed/reach walk with no synthesized body (a real collector's tree would be lowered and could scan a cell another frame holds), or a name respelled in one place only"
     (\() ->
         (WasmEmit.synthesizedKeys == wasmSynthKeys))
-    , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the printer/predicate/effect-loop keys `__boot` requires), and the module's IMPORT SECTION COUNT is 6 in both: the boundary's own six seats and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's six, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
+    , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the five keys `__boot` requires: the printer, the Program predicate, the effect loop and, since w686, the boot contract's `Rt.boot`/`Rt.argvInstall`), and the module's IMPORT SECTION COUNT is 8 in both: the boundary's own eight seats — the six of W4/W8f plus w686's `__osier_argc`/`__osier_argv` argv pair — and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's eight, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
     (\() ->
         (case
             ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
@@ -3865,20 +3881,20 @@ checks rt rawMidText =
             )
          of
             ( Ok valBytes, Ok w32Bytes ) ->
-                wasmImportCount valBytes == 6 && wasmImportCount w32Bytes == 6
+                wasmImportCount valBytes == 8 && wasmImportCount w32Bytes == 8
 
             _ ->
                 False
         ))
-    , check "WASM SAFEPOINT (3/3): `Rt.gcInit`'S GLOB STORE WRAPS ITS ADDRESS — THE w32 INSTRUCTION SHAPE. A boundary import answers an i64 WORD (`() -> i64`), so the store that publishes the region marker needs the address as an i32: `call`, `i32.wrap_i64`, `i64.const 1`, `i64.store`. Emitting `Rt.gcInit` with a stub whose body is `rawcall rt_glob_addr()` (so the seat is import 6, after the boundary's six) must answer Ok with the run `10 06 A7 42 01` and WITHOUT the unwrapped `10 06 42 01`. MEASURED at word32Layout with the program refusal lifted: the module failed to compile with `Compiling function #109 <Rt.gcInit> failed: i64.store[0] expected type i32, found call of type i64`, and every val-arm artifact escapes it only because the val reach never takes `Rt.gcInit`. WOULD FAIL: dropping the `w32` from the glob store (the run reverts to the unwrapped shape), or an import order/arity change that moves the seat's index"
+    , check "WASM SAFEPOINT (3/3): `Rt.gcInit`'S GLOB STORE WRAPS ITS ADDRESS — THE w32 INSTRUCTION SHAPE. A boundary import answers an i64 WORD (`() -> i64`), so the store that publishes the region marker needs the address as an i32: `call`, `i32.wrap_i64`, `i64.const 1`, `i64.store`. Emitting `Rt.gcInit` with a stub whose body is `rawcall rt_glob_addr()` (so the seat is import 8: the boundary's eight seats, w686's argv pair included, are declared before the collected ones) must answer Ok with the run `10 08 A7 42 01` and WITHOUT the unwrapped `10 08 42 01`. MEASURED at word32Layout with the program refusal lifted: the module failed to compile with `Compiling function #109 <Rt.gcInit> failed: i64.store[0] expected type i32, found call of type i64`, and every val-arm artifact escapes it only because the val reach never takes `Rt.gcInit`. WOULD FAIL: dropping the `w32` from the glob store (the run reverts to the unwrapped shape), or an import order/arity change that moves the seat's index"
     (\() ->
         (case wasmGlobProbe rawMidText of
             Err _ ->
                 False
 
             Ok bytes ->
-                hasRun [ 0x10, 0x06, 0xA7, 0x42, 0x01 ] bytes
-                    && not (hasRun [ 0x10, 0x06, 0x42, 0x01 ] bytes)
+                hasRun [ 0x10, 0x08, 0xA7, 0x42, 0x01 ] bytes
+                    && not (hasRun [ 0x10, 0x08, 0x42, 0x01 ] bytes)
         ))
 
     -- ===== V2 WAVE 2 / J4 (F1): THE WORD ARM'S ONE DATA SYMBOL =====
@@ -18109,10 +18125,12 @@ they pin is stated in Mid/Wasm/Emit.elm's THE SAFEPOINT DISCIPLINE section).
 
 `wasmSynthKeys` is the set the emitter REPLACES by name.  A boundary module
 cannot be emitted from that set alone — `__boot` also needs the printer, the
-Program predicate and the effect loop — so the instruments add a pinned STUB
-trio for those three keys (`wasmFakeDefun`: a body of `0` with the right arity;
-`__boot` reads only their EXISTENCE and arity) and, for the glob-store rung, one
-more stub whose body is `rawcall rt_glob_addr()`.
+Program predicate, the effect loop, and (since w686) the boot contract's
+`Rt.boot` and `Rt.argvInstall` — so the instruments add a pinned STUB set for
+those five keys (`wasmFakeDefun`: a body of `0` with the right arity; `__boot`
+reads only their EXISTENCE and arity, so a stub module is the boot's own
+dependency set with the bodies cut out) and, for the glob-store rung, one more
+stub whose body is `rawcall rt_glob_addr()`.
 
 `wasmSynthEmit` is the audit's module: exactly the collect doors, at an explicit
 value layout.  `wasmGlobProbe` adds the `rt_glob_addr` stub so `Rt.gcInit`'s
@@ -18128,7 +18146,28 @@ wasmSynthKeys =
 
 wasmBootStubs : List String
 wasmBootStubs =
-    [ "Rt.printValue", "Rt.hostIsProgram", "Rt.hostRun" ]
+    -- THE BOOT CONTRACT'S FIVE SEATS (w686's, ledger's JS-ARGV unit): `__boot`
+    -- calls `Rt.boot(mknil)` then `Rt.argvInstall(mode, nargs, argv)` before it
+    -- dispatches, the same prologue `Rt.main` runs, so a module it is emitted
+    -- into must CARRY both defuns.  The real artifact gets them from
+    -- `Mid.WasmModule.bootSeeds`; these are the audit's bodies-cut-out twins.
+    [ "Rt.printValue", "Rt.hostIsProgram", "Rt.hostRun", "Rt.boot", "Rt.argvInstall" ]
+
+
+{-| The arity each boot stub is called at.  The printer takes one word, the
+Program predicate one, `Rt.hostRun` two (`__boot` passes the entry and the
+model), and the boot contract's pair is `Rt.boot(1)` / `Rt.argvInstall(3)`.
+-}
+wasmBootStubArity : String -> Int
+wasmBootStubArity k =
+    if k == "Rt.hostRun" then
+        2
+
+    else if k == "Rt.argvInstall" then
+        3
+
+    else
+        1
 
 
 wasmFakeDefun : String -> Int -> Defun
@@ -18163,8 +18202,7 @@ wasmSynthEmit midText width keys layout =
                 Ok ( primHalf, gcHalf ) ->
                     let
                         stubs =
-                            wasmBootStubs
-                                |> List.indexedMap (\i k -> wasmFakeDefun k (if k == "Rt.hostRun" then 2 else 1))
+                            List.map (\k -> wasmFakeDefun k (wasmBootStubArity k)) wasmBootStubs
                     in
                     WasmEmit.emitBoundaryModuleAt layout
                         Rt.rawAbi
@@ -18228,8 +18266,7 @@ wasmGlobDataEmit midText width layout =
                 Ok ( primHalf, gcHalf ) ->
                     let
                         stubs =
-                            wasmBootStubs
-                                |> List.indexedMap (\i k -> wasmFakeDefun k (if k == "Rt.hostRun" then 2 else 1))
+                            List.map (\k -> wasmFakeDefun k (wasmBootStubArity k)) wasmBootStubs
                     in
                     WasmEmit.emitBoundaryModuleAt layout
                         Rt.rawAbi
