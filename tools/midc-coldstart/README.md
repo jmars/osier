@@ -46,8 +46,11 @@ stated here so nobody reads a green row as a behavioural guarantee.
 ## Running it
 
 ```sh
-# the arm's tree must be BUILT (compiler.js is gitignored, so a fresh worktree has none):
-cd <tree>/osier-compiler && ELM_HOME="$PWD/.elm-cache" elm make src/Main.elm --output=compiler.js
+# the arm's tree must be BUILT (compiler.js is gitignored, so a fresh worktree has none).
+# Go through the seam: it expands a copy of src/ and rewrites the byte layer
+# (ByteString.*) back to real elm's spelling, so a bare `elm make src/Main.elm`
+# fails with "I cannot find a ByteString import".
+cd <tree>/osier-compiler && ../tools/elm-make-expanded.sh make . src/Main.elm compiler.js
 
 # then, from anywhere:
 tools/midc-coldstart/run.sh <tree> <outdir> [task ...]     # default: all six

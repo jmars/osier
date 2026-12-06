@@ -381,12 +381,12 @@ checks rt rawMidText =
       -- load of runtime.mid).  If test-run.js (or run.js) ever stops reading
       -- the file, the flag text is empty, `Rt.load` would parse nothing, and
       -- every `rtProgram`-derived row could pass VACUOUSLY over an empty
-      -- program.  This row pins the full surface program (189 defuns — the
-      -- MEASURED `defun` count of osier-compiler/runtime.mid; 178 + the ten stage-6 B1/B2
-      -- apply + tail defuns + perf-gc1's Rt.gcClearClasses, after P1e deleted
-      -- the frameZero loop), so an empty or truncated load turns it RED,
-      -- loudly, before any vacuous row can.
-      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 387 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE."
+      -- program.  This row pins the full surface program (387 defuns — the
+      -- MEASURED `defun` count of `spliceArm 64`'s text: 405 `defun` lines in
+      -- osier-compiler/runtime.mid minus the 18 inside QBE_W32-ONLY regions),
+      -- so an empty or truncated load turns it RED, loudly, before any vacuous
+      -- row can.
+      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 387 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE. MEASURED (w679, the dual-string tree): 405 `defun` lines in the file, 18 of them inside QBE_W32-ONLY regions, so the width-64 splice parses 405 - 18 = 387; the pre-dual-string file had 402 (402 - 18 = 384), so the 384 -> 387 step is exactly those three. The `405 - 21` arithmetic is wrong as an explanation — the W32-only defun count is 18, not 21."
     (\() ->
         (case rt.parsedSource of
             Ok ast ->
@@ -3358,10 +3358,22 @@ checks rt rawMidText =
     -- sites were left as `mknum` on purpose: it is `rawAbi` too, so it was
     -- already frame-free (alloc8 32, no link, both sides of this unit).
     --
+    -- DUAL STRING (w666/w679) moved BOTH numbers, 307 / 339 -> 310 / 342: the
+    -- three code-point seats join `allocating`.  `Rt.cp-slice` joins through
+    -- its rtDeps edge (Rt.cp-index, Rt.substring), and `Rt.cp-length` /
+    -- `Rt.cp-index` join through the DIRECT walker: each returns `mknum(...)`,
+    -- and on the word arm a RawMkValue's tagNumber answers `Rt.boxInt`
+    -- (`RtLayout.wordMkAllocSeat`), i.e. the safe over-approximation, not an
+    -- rtDeps edge.  The 32-name DIFF is UNCHANGED because all three join on
+    -- BOTH sides of the assert.  MEASURED (w679): the same splice with the
+    -- three cp defuns removed reads 307 / 339 and the same 32 names, so those
+    -- three are the whole delta.  (The review predicted 308 / 340 by counting
+    -- only the rtDeps edge.)
+    --
     -- WOULD FAIL: a second defun leaving `allocating` (any of the three
     -- assertions moves), the assert ceasing to be what moves these keys, or a
     -- classifier edit that declassifies anything else.
-    , check "THE WORD ARM'S `allocating` SET IS 307, ITS `QBE_NOMKASSERT` TWIN IS 339, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes are 307/339 (they were 318/350). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below."
+    , check "THE WORD ARM'S `allocating` SET IS 310, ITS `QBE_NOMKASSERT` TWIN IS 342, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below."
     (\() ->
         (case
             ( wordArmResult rt
@@ -3370,9 +3382,9 @@ checks rt rawMidText =
          of
             ( Ok assertRt, Ok boxRt ) ->
                 Set.size assertRt.allocating
-                    == 307
+                    == 310
                     && Set.size boxRt.allocating
-                    == 339
+                    == 342
                     && Set.diff boxRt.allocating assertRt.allocating
                     == Set.fromList
                         [ "Rt.allocCons"
@@ -10582,7 +10594,7 @@ checks rt rawMidText =
     -- is now the append below; the loud Err moved to the key-agreement walk
     -- (row C), which is the collision/rename class the orphan check guarded.
     , check
-        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-seventy-four appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set"
+        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-seventy-seven appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units = 174, plus DUAL STRING's three code-point seats = 177 — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set. DUAL STRING added THREE appended keys — Rt.cp-length/Rt.cp-index/Rt.cp-slice (the code-point seats have no DSL position) — 174 -> 177, MEASURED (w679) on all 8 flag combos: 177 appended, 204 DSL union keys, 381 spliced keys"
     (\() ->
         (let
             d0 k =
@@ -10614,7 +10626,8 @@ checks rt rawMidText =
                                                  , "Rt.argvPush", "Rt.boot", "Rt.boxInt", "Rt.cStrEq"
                                                  , "Rt.cStrEqGo", "Rt.callArity", "Rt.censBump", "Rt.censDump"
                                                  , "Rt.censInit", "Rt.censKind", "Rt.censSeat", "Rt.censSeatLine"
-                                                 , "Rt.censTick", "Rt.copyWords", "Rt.copyWordsGo", "Rt.die"
+                                                 , "Rt.censTick", "Rt.copyWords", "Rt.copyWordsGo"
+                                                 , "Rt.cp-index", "Rt.cp-length", "Rt.cp-slice", "Rt.die"
                                                  , "Rt.dieErr", "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte"
                                                  , "Rt.fExpAt", "Rt.fExpGo", "Rt.fRender", "Rt.fShortest"
                                                  , "Rt.floatText", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock"
