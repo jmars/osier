@@ -102,6 +102,13 @@ fi
 command -v node >/dev/null 2>&1 || { echo "g13-battery: node is not on PATH" >&2; exit 2; }
 command -v cc >/dev/null 2>&1 || { echo "g13-battery: cc is not on PATH" >&2; exit 2; }
 
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+
 # ---- the manifest --------------------------------------------------------
 # name|kind|argument
 #   refuse <substring> | clean | run <text> | hole <text>
@@ -161,7 +168,7 @@ build_one() {
   local name="$1" file="$DIR/$1.elm" mod
   mod="$(probe_module "$file")"
   "$QBE" "$OUT/$name.ssa" >"$OUT/$name.s" 2>"$OUT/$name.qbe.log" || return 1
-  cc "$OUT/$name.s" -o "$OUT/$name.bin" -lc -lm 2>"$OUT/$name.cc.log" || return 1
+  cc "$OUT/$name.s" "${PIE_FLAG[@]}" -o "$OUT/$name.bin" -lc -lm 2>"$OUT/$name.cc.log" || return 1
   echo "$OUT/$name.bin"
 }
 

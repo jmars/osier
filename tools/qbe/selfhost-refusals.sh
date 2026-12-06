@@ -97,7 +97,13 @@ case "$(head -c 4 "$W/emit.ssa")" in
   "err "*) die "the emit refused: $(head -c 200 "$W/emit.ssa")";;
 esac
 "$QBE" "$W/emit.ssa" > "$W/emit.s" || die "vendor/qbe/qbe failed"
-cc "$W/emit.s" -o "$W/qelmc" -lc -lm   || die "cc failed to link the driver"
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+cc "$W/emit.s" "${PIE_FLAG[@]}" -o "$W/qelmc" -lc -lm   || die "cc failed to link the driver"
 [ -x "$W/qelmc" ] || die "no driver binary at $W/qelmc"
 BIN="$W/qelmc"
 echo "built $(wc -c < "$BIN") bytes of driver from $(wc -c < "$W/emit.ssa") bytes of .ssa"

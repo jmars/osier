@@ -60,6 +60,13 @@ esac
 [ -x "$QBE" ] || { echo "word-arm-diff: $QBE missing (run: tools/qbe-build.sh)" >&2; exit 2; }
 command -v cc >/dev/null 2>&1 || { echo "word-arm-diff: cc missing" >&2; exit 2; }
 
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+
 BUILD="$(mktemp -d "${TMPDIR:-/tmp}/word-arm-diff.XXXXXX")" || exit 2
 trap 'rm -rf "$BUILD"' EXIT
 [ "$freeze" = 1 ] && { mkdir -p "$EXP" || exit 2; }
@@ -92,7 +99,7 @@ for src in "$HERE"/*.elm; do
     fails=$((fails + 1))
     continue
   fi
-  if ! cc "$BUILD/$name.s" -o "$BUILD/$name" -lc -lm 2> "$BUILD/$name.cerr"; then
+  if ! cc "$BUILD/$name.s" "${PIE_FLAG[@]}" -o "$BUILD/$name" -lc -lm 2> "$BUILD/$name.cerr"; then
     echo "FAIL $name: cc failed — $(grep -m1 'undefined reference\|error' "$BUILD/$name.cerr")"
     fails=$((fails + 1))
     continue

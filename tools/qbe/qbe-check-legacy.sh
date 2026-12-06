@@ -123,6 +123,12 @@ fi
   exit 2
 }
 command -v cc >/dev/null 2>&1 || { echo "qbe-check: cc not found" >&2; exit 2; }
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
 echo "qbe-check: artifacts in $TMP" >&2
 
 # GC-churn heap, in MB: the minimum viable heap (MIN_HEAP_BYTES = 16MB,
@@ -576,7 +582,7 @@ run_mdgc() {
   esac
   "$ROOT/vendor/qbe/qbe" "$ssa" > "$TMP/$name.s"
   bin="$TMP/$name"
-  cc "$TMP/$name.s" -o "$bin" -lc -lm || {
+  cc "$TMP/$name.s" "${PIE_FLAG[@]}" -o "$bin" -lc -lm || {
     echo "FAIL $name: link"; FAIL=1; return
   }
   nat_out="$(QBE_HEAP_MB=$CHURN_MB timeout 60 "$bin" "$entry" "${cli[@]}" 2>&1)" || true
@@ -3017,7 +3023,7 @@ if true; then
       "err "*) echo "FAIL md-mutual-tail: compile failed: $(cat "$ssa")"; FAIL=1;;
       *)
         "$ROOT/vendor/qbe/qbe" "$ssa" > "$TMP/md-mutual.s"
-        if cc "$TMP/md-mutual.s" -o "$TMP/md-mutual" -lc -lm 2>/dev/null; then
+        if cc "$TMP/md-mutual.s" "${PIE_FLAG[@]}" -o "$TMP/md-mutual" -lc -lm 2>/dev/null; then
           md_out="$(timeout 120 "$TMP/md-mutual" Mutual.even "$md_d" 2>&1)"
           if [ "$md_out" = "1" ]; then
             echo "PASS md-mutual-tail $md_d hops: the MID bounce loop chases the chain at constant stack (golden 1)"

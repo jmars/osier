@@ -64,6 +64,13 @@ die() { echo "run-cursor-repro: $*" >&2; exit 2; }
 # ---------------------------------------------------------------- prerequisites
 command -v node >/dev/null 2>&1 || die "node not found"
 command -v cc   >/dev/null 2>&1 || die "cc not found"
+
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
 [ -f "$OSIER_ROOT/osier-compiler/compiler.js" ] || \
   die "no compiler.js under OSIER_ROOT=$OSIER_ROOT (set OSIER_ROOT to the main checkout)"
@@ -92,7 +99,7 @@ build_ssa() {
     sed 's/^/  | /' "${1%.ssa}.qbe.err" >&2
     return 1
   }
-  cc "${1%.ssa}.s" -o "$2" -lc -lm 2> "${1%.ssa}.cc.err" || {
+  cc "${1%.ssa}.s" "${PIE_FLAG[@]}" -o "$2" -lc -lm 2> "${1%.ssa}.cc.err" || {
     sed 's/^/  | /' "${1%.ssa}.cc.err" >&2
     return 1
   }

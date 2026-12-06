@@ -174,7 +174,13 @@ build_driver() { # -> $W/qelmc
   [ -s "$W/selfhost.ssa" ] || die "the selfhost emit wrote no .ssa"
   refused "$W/selfhost.ssa" && die "the selfhost emit refused: $(head -c 200 "$W/selfhost.ssa")"
   "$QBE" "$W/selfhost.ssa" > "$W/selfhost.s" || die "qbe failed on the selfhost emit"
-  cc "$W/selfhost.s" -o "$W/qelmc" -lc -lm || die "cc failed to link the driver"
+  # (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+  # QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+  PIE_FLAG=()
+  if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+    PIE_FLAG=(-no-pie)
+  fi
+  cc "$W/selfhost.s" "${PIE_FLAG[@]}" -o "$W/qelmc" -lc -lm || die "cc failed to link the driver"
   [ -x "$W/qelmc" ] || die "no driver at $W/qelmc"
   printf 'driver: %s bytes of .ssa -> %s bytes of binary\n' \
     "$(wc -c < "$W/selfhost.ssa")" "$(wc -c < "$W/qelmc")"
@@ -195,7 +201,13 @@ emit_native() { # <src> <out.ssa> <entry>
 
 assemble() { # <ssa> <binary>
   "$QBE" "$1" > "$2.s" || die "qbe failed on $1"
-  cc "$2.s" -o "$2" -lc -lm || die "cc failed to link $2"
+  # (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+  # QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+  PIE_FLAG=()
+  if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+    PIE_FLAG=(-no-pie)
+  fi
+  cc "$2.s" "${PIE_FLAG[@]}" -o "$2" -lc -lm || die "cc failed to link $2"
 }
 
 run_gen() { # <bin> <text-out> <stdout> <stderr>

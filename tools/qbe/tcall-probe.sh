@@ -63,10 +63,17 @@ trap cleanup EXIT
 fails=0
 note() { echo "FAIL $*"; fails=$((fails + 1)); }
 
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+
 # --- 1. the positive fixture, under the stack cap -------------------------
 if ! "$QBE" "$FIX" -o "$BUILD/tcall.s" 2>"$BUILD/qbe.err"; then
   note "fixture: qbe rejected tools/qbe/tcall.ssa: $(head -3 "$BUILD/qbe.err" | tr '\n' ' ')"
-elif ! cc -O1 -w -o "$BUILD/tcall" "$MAIN" "$BUILD/tcall.s" 2>"$BUILD/cc.err"; then
+elif ! cc -O1 -w "${PIE_FLAG[@]}" -o "$BUILD/tcall" "$MAIN" "$BUILD/tcall.s" 2>"$BUILD/cc.err"; then
   note "fixture: cc rejected the assembly: $(head -3 "$BUILD/cc.err" | tr '\n' ' ')"
 else
   out="$( (ulimit -s "$STACK_KB"; "$BUILD/tcall") 2>&1 )"
@@ -117,7 +124,7 @@ if [ "$mut_n" != "$src_n" ] || [ "$src_n" -eq 0 ]; then
 else
   if ! "$QBE" "$BUILD/mut.ssa" -o "$BUILD/mut.s" 2>"$BUILD/mutqbe.err"; then
     note "asymmetry: the call-mutated fixture does not even COMPILE ($(head -2 "$BUILD/mutqbe.err" | tr '\n' ' ')) — the fail-before must die at RUN time"
-  elif ! cc -O1 -w -o "$BUILD/mut" "$MAIN" "$BUILD/mut.s" 2>"$BUILD/mutcc.err"; then
+  elif ! cc -O1 -w "${PIE_FLAG[@]}" -o "$BUILD/mut" "$MAIN" "$BUILD/mut.s" 2>"$BUILD/mutcc.err"; then
     note "asymmetry: cc rejected the call-mutated assembly: $(head -2 "$BUILD/mutcc.err" | tr '\n' ' ')"
   else
     # command substitution, not a plain redirect: bash reports a
