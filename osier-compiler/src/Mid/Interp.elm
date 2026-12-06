@@ -238,7 +238,7 @@ groupNodeTypes : TypeEnv.Env -> List MidModule.Unit -> Dict String (List ( Range
 groupNodeTypes env units =
     let
         lifted =
-            List.map (\unit -> ( String.join "." unit.moduleName, Lift.liftFile unit.file )) units
+            List.map (\unit -> ( ByteString.join "." unit.moduleName, Lift.liftFile unit.file )) units
 
         env0 =
             List.foldl (\( _, f ) e -> TypeEnv.merge e (TypeEnv.collectFile f)) env lifted
@@ -280,7 +280,7 @@ lowerAllUnits rt globals nodeTypesByModule typeCtlLit units =
             Dict.map (\_ entries -> QbeTypes.nodeTypeMapCensus entries) nodeTypesByModule
 
         unitTypes modName =
-            Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
+            Maybe.map Tuple.first (Dict.get (ByteString.join "." modName) typeMaps)
 
         aliasCtors =
             MidModule.aliasCtorTable units
@@ -431,7 +431,7 @@ withTrace m st =
                 Fail msg
 
             else
-                Fail (msg ++ "\n# trace:\n" ++ String.join "\n" (List.reverse m.trace))
+                Fail (msg ++ "\n# trace:\n" ++ ByteString.join "\n" (List.reverse m.trace))
 
         other ->
             other
@@ -457,7 +457,7 @@ evalStep e env k m =
                     Ret v k m
 
                 Nothing ->
-                    Fail ("interpreter: unbound binder id " ++ String.fromInt id)
+                    Fail ("interpreter: unbound binder id " ++ ByteString.fromInt id)
 
         GRef ref ->
             if ref.force then
@@ -495,9 +495,9 @@ evalStep e env k m =
                             ("interpreter: prim \""
                                 ++ p.prim
                                 ++ "\" called with "
-                                ++ String.fromInt (List.length p.args)
+                                ++ ByteString.fromInt (List.length p.args)
                                 ++ " args, but its Mid implementation takes "
-                                ++ String.fromInt impl.arity
+                                ++ ByteString.fromInt impl.arity
                             )
 
                 Nothing ->
@@ -1067,9 +1067,9 @@ applyValue fv args k m =
     else
         Fail
             ("interpreter: apply of a non-function word "
-                ++ String.fromInt fv
+                ++ ByteString.fromInt fv
                 ++ " (tag "
-                ++ String.fromInt (modBy 8 fv)
+                ++ ByteString.fromInt (modBy 8 fv)
                 ++ ")"
             )
 
@@ -1094,7 +1094,7 @@ applyRanges codeId caps napp ncaps args k m =
             List.length args
     in
     if rem < 0 then
-        Fail ("interpreter: no body for code id " ++ String.fromInt codeId)
+        Fail ("interpreter: no body for code id " ++ ByteString.fromInt codeId)
 
     else if n == rem then
         enterBody codeId caps napp args k m
@@ -1139,7 +1139,7 @@ enterBody : Int -> Int -> Int -> List Int -> Kont -> Mach -> State
 enterBody codeId caps napp args k m =
     case Dict.get codeId m.lamBodies of
         Nothing ->
-            Fail ("interpreter: no body for code id " ++ String.fromInt codeId)
+            Fail ("interpreter: no body for code id " ++ ByteString.fromInt codeId)
 
         Just lam ->
             let
@@ -1416,7 +1416,7 @@ callKey key args k m =
                             ( neg, digits, exp ) =
                                 floatDigits x
                         in
-                        Ret (mknum (String.length digits))
+                        Ret (mknum (ByteString.length digits))
                             k
                             (writeCStrAt (s + 72) (floatRender neg digits exp) m)
 
@@ -1494,11 +1494,11 @@ pickAlt scrut alts env m =
         [] ->
             Err
                 ("interpreter: non-exhaustive case (no alt matched): the scrutinee is word "
-                    ++ String.fromInt scrut
+                    ++ ByteString.fromInt scrut
                     ++ ", tag "
-                    ++ String.fromInt (modBy 8 scrut)
+                    ++ ByteString.fromInt (modBy 8 scrut)
                     ++ (if modBy 8 scrut == 1 then
-                            ", kind " ++ String.fromInt (kindOf (scrut - 1) m)
+                            ", kind " ++ ByteString.fromInt (kindOf (scrut - 1) m)
 
                         else
                             ""
@@ -1936,7 +1936,7 @@ vecBody v m =
         Ok (wordOf v)
 
     else
-        Err ("interpreter: vecbody of a non-heap word (tag " ++ String.fromInt tag ++ ")")
+        Err ("interpreter: vecbody of a non-heap word (tag " ++ ByteString.fromInt tag ++ ")")
 
 
 vecLen : Int -> Mach -> Result String Int
@@ -2552,7 +2552,7 @@ cstr s m =
                 m3 =
                     trace
                         ("cstr "
-                            ++ String.fromInt addr
+                            ++ ByteString.fromInt addr
                             ++ " "
                             ++ s
                             ++ " = "
@@ -2596,7 +2596,7 @@ byteLength s =
 
 utf8 : String -> List Int
 utf8 s =
-    List.concatMap encodeChar (String.toList s)
+    List.concatMap encodeChar (ByteString.toList s)
 
 
 encodeChar : Char -> List Int
@@ -2923,7 +2923,7 @@ evalUnsafe node env k m =
                 (\vals _ m1 ->
                     case vals of
                         [ ptr, idx, v ] ->
-                            Ret mknil k (storeByte (ptr + idx) v (trace ("bytestore " ++ String.fromInt ptr ++ "," ++ String.fromInt idx ++ "," ++ String.fromInt v) m1))
+                            Ret mknil k (storeByte (ptr + idx) v (trace ("bytestore " ++ ByteString.fromInt ptr ++ "," ++ ByteString.fromInt idx ++ "," ++ ByteString.fromInt v) m1))
 
                         _ ->
                             Fail "interpreter: RawByteStore arity"
@@ -3127,15 +3127,15 @@ symAddr s =
     if s == "rt_call2r" then
         bridge2rAddr
 
-    else if String.startsWith "rt_call" s then
+    else if ByteString.startsWith "rt_call" s then
         let
             n =
-                String.dropLeft 7 s |> strToInt |> Maybe.withDefault 0
+                ByteString.dropLeft 7 s |> strToInt |> Maybe.withDefault 0
         in
         -(2000 + n)
 
     else
-        -(3000 + String.length s)
+        -(3000 + ByteString.length s)
 
 
 bridge2rAddr : Int
@@ -3180,7 +3180,7 @@ callSymAddr addr args k m =
                 Fail "interpreter: rt_callN with no callee"
 
     else
-        Fail ("interpreter: call through the unmodelled code address " ++ String.fromInt addr)
+        Fail ("interpreter: call through the unmodelled code address " ++ ByteString.fromInt addr)
 
 
 {-| THE RAW DIVIDE MIRROR (B10).  `RawBin RDiv` is `runtime.mid`'s `Rt./`
@@ -3801,9 +3801,9 @@ sink fd bytes m =
         m1 =
             trace
                 ("write("
-                    ++ String.fromInt fd
+                    ++ ByteString.fromInt fd
                     ++ ",@,"
-                    ++ String.fromInt (List.length bytes)
+                    ++ ByteString.fromInt (List.length bytes)
                     ++ ") = "
                     ++ hexOf bytes
                 )
@@ -3831,7 +3831,7 @@ trace line m =
 
 showWords : List Int -> String
 showWords ws =
-    String.join "," (List.map String.fromInt ws)
+    ByteString.join "," (List.map ByteString.fromInt ws)
 
 
 {-| A RAW FLOAT WORD IS A HANDLE, not a bit pattern and not a fixed-point
@@ -3878,7 +3878,7 @@ floatDigits f =
             f < 0.0 || (f == 0.0 && 1.0 / f < 0.0)
 
         text =
-            String.fromFloat
+            ByteString.fromFloat
                 (if neg then
                     0.0 - f
 
@@ -3905,20 +3905,20 @@ floatDigits f =
     else
         ( neg
         , dropTrailingZeros stripped
-        , (String.length intPart - 1 - (String.length allDigits - String.length stripped)) + exponentValue expText
+        , (ByteString.length intPart - 1 - (ByteString.length allDigits - ByteString.length stripped)) + exponentValue expText
         )
 
 
 splitExpText : String -> ( String, String )
 splitExpText s =
-    splitExpAt s 0 (String.toList s)
+    splitExpAt s 0 (ByteString.toList s)
 
 
 splitExpAt : String -> Int -> List Char -> ( String, String )
 splitExpAt s i chars =
     case chars of
         'e' :: rest ->
-            ( String.slice 0 i s, String.fromList rest )
+            ( ByteString.slice 0 i s, ByteString.fromList rest )
 
         _ :: rest ->
             splitExpAt s (i + 1) rest
@@ -3929,9 +3929,9 @@ splitExpAt s i chars =
 
 dropLeadingZeros : String -> String
 dropLeadingZeros s =
-    case String.toList s of
+    case ByteString.toList s of
         '0' :: rest ->
-            dropLeadingZeros (String.fromList rest)
+            dropLeadingZeros (ByteString.fromList rest)
 
         _ ->
             s
@@ -3939,8 +3939,8 @@ dropLeadingZeros s =
 
 dropTrailingZeros : String -> String
 dropTrailingZeros s =
-    if String.length s > 1 && String.endsWith "0" s then
-        dropTrailingZeros (String.dropRight 1 s)
+    if ByteString.length s > 1 && ByteString.endsWith "0" s then
+        dropTrailingZeros (ByteString.dropRight 1 s)
 
     else
         s
@@ -3948,11 +3948,11 @@ dropTrailingZeros s =
 
 exponentValue : String -> Int
 exponentValue s =
-    if String.startsWith "-" s then
-        0 - Maybe.withDefault 0 (strToInt (String.dropLeft 1 s))
+    if ByteString.startsWith "-" s then
+        0 - Maybe.withDefault 0 (strToInt (ByteString.dropLeft 1 s))
 
-    else if String.startsWith "+" s then
-        Maybe.withDefault 0 (strToInt (String.dropLeft 1 s))
+    else if ByteString.startsWith "+" s then
+        Maybe.withDefault 0 (strToInt (ByteString.dropLeft 1 s))
 
     else
         Maybe.withDefault 0 (strToInt s)
@@ -3969,10 +3969,10 @@ floatRender : Bool -> String -> Int -> String
 floatRender neg digits exp =
     let
         first =
-            String.slice 0 1 digits
+            ByteString.slice 0 1 digits
 
         rest =
-            String.dropLeft 1 digits
+            ByteString.dropLeft 1 digits
 
         mantissa =
             if rest == "" then
@@ -3982,7 +3982,7 @@ floatRender neg digits exp =
                 first ++ "." ++ rest
 
         expDigits =
-            String.fromInt
+            ByteString.fromInt
                 (if exp < 0 then
                     0 - exp
 
@@ -4009,7 +4009,7 @@ floatRender neg digits exp =
 
 writeCStrAt : Int -> String -> Mach -> Mach
 writeCStrAt addr s m =
-    writeChars addr (String.toList s) m
+    writeChars addr (ByteString.toList s) m
 
 
 writeChars : Int -> List Char -> Mach -> Mach
@@ -4059,9 +4059,9 @@ run rt opts =
                                     ("the --interpret lane: \""
                                         ++ opts.entry
                                         ++ "\" takes "
-                                        ++ String.fromInt (List.length lam.params)
+                                        ++ ByteString.fromInt (List.length lam.params)
                                         ++ " args, got "
-                                        ++ String.fromInt (List.length opts.args)
+                                        ++ ByteString.fromInt (List.length opts.args)
                                     )
 
                             else
@@ -4150,18 +4150,18 @@ runProgram rt defuns opts =
     case drive start of
         Done m ->
             "ok "
-                ++ String.fromInt (Maybe.withDefault 0 m.exit)
+                ++ ByteString.fromInt (Maybe.withDefault 0 m.exit)
                 ++ " "
                 ++ hexOf (List.reverse m.out)
                 ++ "|"
                 ++ hexOf (List.reverse m.err)
                 ++ (if opts.mode == "trace" then
                         "\n# cursor="
-                            ++ String.fromInt m.cursor
+                            ++ ByteString.fromInt m.cursor
                             ++ " bytes="
-                            ++ String.fromInt (Array.length m.mem)
+                            ++ ByteString.fromInt (Array.length m.mem)
                             ++ "\n# trace:\n"
-                            ++ String.join "\n" (List.reverse m.trace)
+                            ++ ByteString.join "\n" (List.reverse m.trace)
 
                     else
                         ""
@@ -4191,7 +4191,7 @@ encodeErr msg =
 
 hexOf : List Int -> String
 hexOf bytes =
-    String.join "" (List.map hex2 bytes)
+    ByteString.join "" (List.map hex2 bytes)
 
 
 hex2 : Int -> String
@@ -4206,7 +4206,7 @@ hex2 b =
         lo =
             modBy 16 b
     in
-    String.slice hi (hi + 1) digits ++ String.slice lo (lo + 1) digits
+    ByteString.slice hi (hi + 1) digits ++ ByteString.slice lo (lo + 1) digits
 
 
 -- ---- SUBSET SPELLINGS (this module is a selfhost manifest source) ----------
@@ -4221,7 +4221,7 @@ hex2 b =
 -- else), the other three are dump-only formatting.
 strToInt : String -> Maybe Int
 strToInt s =
-    case String.toList s of
+    case ByteString.toList s of
         '-' :: rest ->
             Maybe.map (\n -> 0 - n) (digitsValue rest)
 
@@ -4261,7 +4261,7 @@ digitsGo chars acc =
 -- string when there is none).
 moduleOf : String -> String
 moduleOf s =
-    String.fromList (moduleChars (String.toList s))
+    ByteString.fromList (moduleChars (ByteString.toList s))
 
 
 moduleChars : List Char -> List Char
@@ -4283,14 +4283,14 @@ moduleChars chars =
 -- conversion outside `ftoi32`.)
 splitPoint : String -> ( String, String )
 splitPoint s =
-    splitPointAt s 0 (String.toList s)
+    splitPointAt s 0 (ByteString.toList s)
 
 
 splitPointAt : String -> Int -> List Char -> ( String, String )
 splitPointAt s i chars =
     case chars of
         '.' :: rest ->
-            ( String.slice 0 i s, String.fromList rest )
+            ( ByteString.slice 0 i s, ByteString.fromList rest )
 
         _ :: rest ->
             splitPointAt s (i + 1) rest
@@ -4341,18 +4341,18 @@ dump rt opts =
                     moduleOf opts.entry
 
                 shown =
-                    List.filter (\k -> String.startsWith (prefix ++ ".") k) keys
+                    List.filter (\k -> ByteString.startsWith (prefix ++ ".") k) keys
             in
-            String.join "\n"
+            ByteString.join "\n"
                 (List.map
                     (\k ->
                         case Dict.get k defuns of
                             Just d ->
                                 k
                                     ++ " arity="
-                                    ++ String.fromInt (Maybe.withDefault 0 (Maybe.map (\l -> List.length l.params) (entryLambda d)))
+                                    ++ ByteString.fromInt (Maybe.withDefault 0 (Maybe.map (\l -> List.length l.params) (entryLambda d)))
                                     ++ " nodes="
-                                    ++ String.fromInt (countNodes d.value)
+                                    ++ ByteString.fromInt (countNodes d.value)
                                     ++ "\n    "
                                     ++ showExp 0 d.value
 
@@ -4362,9 +4362,9 @@ dump rt opts =
                     shown
                 )
                 ++ "\n# defuns: "
-                ++ String.fromInt (List.length keys)
+                ++ ByteString.fromInt (List.length keys)
                 ++ "\n# Rt defuns: "
-                ++ String.fromInt (List.length (List.filter (\k -> String.startsWith "Rt." k) keys))
+                ++ ByteString.fromInt (List.length (List.filter (\k -> ByteString.startsWith "Rt." k) keys))
                 ++ " (boot="
                 ++ (if List.member "Rt.boot" keys then
                         "yes"
@@ -4388,7 +4388,7 @@ showExp : Int -> Exp -> String
 showExp depth e =
     let
         ind =
-            String.join "" (List.repeat depth "  ")
+            ByteString.join "" (List.repeat depth "  ")
 
         sub x =
             "\n" ++ showExp (depth + 1) x
@@ -4398,7 +4398,7 @@ showExp depth e =
             "Lit " ++ showLit l
 
         Var id ->
-            "Var " ++ String.fromInt id
+            "Var " ++ ByteString.fromInt id
 
         GRef r ->
             "GRef " ++ r.key ++ (if r.force then "!" else "")
@@ -4407,45 +4407,45 @@ showExp depth e =
             "StreamRef " ++ r.varName
 
         Lam l ->
-            "Lam [" ++ String.join "," (List.map (\b -> String.fromInt b.id) l.params) ++ "]" ++ sub l.body
+            "Lam [" ++ ByteString.join "," (List.map (\b -> ByteString.fromInt b.id) l.params) ++ "]" ++ sub l.body
 
         NoTail x ->
             "NoTail" ++ sub x
 
         App a ->
-            "App" ++ sub a.fn ++ "  args:" ++ String.join "" (List.map sub a.args)
+            "App" ++ sub a.fn ++ "  args:" ++ ByteString.join "" (List.map sub a.args)
 
         PrimApp p ->
-            "PrimApp " ++ p.prim ++ String.join "" (List.map sub p.args)
+            "PrimApp " ++ p.prim ++ ByteString.join "" (List.map sub p.args)
 
         Let b ->
             "Let binders="
-                ++ String.fromInt (List.length b.binders)
-                ++ String.join ""
+                ++ ByteString.fromInt (List.length b.binders)
+                ++ ByteString.join ""
                     (List.map
                         (\lb ->
                             case lb of
                                 LetBind x ->
-                                    " [" ++ String.fromInt x.binder.id ++ "]" ++ sub x.value
+                                    " [" ++ ByteString.fromInt x.binder.id ++ "]" ++ sub x.value
 
                                 LetDestruct d ->
-                                    " destruct[" ++ String.fromInt d.scrutId.id ++ "]" ++ sub d.value
+                                    " destruct[" ++ ByteString.fromInt d.scrutId.id ++ "]" ++ sub d.value
                         )
                         b.binders
                     )
                 ++ " body:" ++ sub b.body
 
         Case c ->
-            "Case scrut" ++ sub c.scrutinee ++ " alts=" ++ String.fromInt (List.length c.alts) ++ String.join "" (List.map (\a -> "  alt[" ++ String.fromInt (List.length a.matches) ++ "]" ++ sub a.body) c.alts)
+            "Case scrut" ++ sub c.scrutinee ++ " alts=" ++ ByteString.fromInt (List.length c.alts) ++ ByteString.join "" (List.map (\a -> "  alt[" ++ ByteString.fromInt (List.length a.matches) ++ "]" ++ sub a.body) c.alts)
 
         Con c ->
-            "Con " ++ c.tag ++ String.join "" (List.map sub c.args)
+            "Con " ++ c.tag ++ ByteString.join "" (List.map sub c.args)
 
         Tup es ->
-            "Tup" ++ String.join "" (List.map sub es)
+            "Tup" ++ ByteString.join "" (List.map sub es)
 
         RecordLit fs ->
-            "RecordLit" ++ String.join "" (List.map (\( n, v ) -> " " ++ n ++ sub v) fs)
+            "RecordLit" ++ ByteString.join "" (List.map (\( n, v ) -> " " ++ n ++ sub v) fs)
 
         RecordGet x f ->
             "RecordGet ." ++ f ++ sub x
@@ -4454,7 +4454,7 @@ showExp depth e =
             "RecordUpdate" ++ sub u.base
 
         ListLit es ->
-            "ListLit" ++ String.join "" (List.map sub es)
+            "ListLit" ++ ByteString.join "" (List.map sub es)
 
         If i ->
             "If" ++ sub i.cond ++ sub i.thenBranch ++ sub i.elseBranch
@@ -4478,14 +4478,14 @@ showExp depth e =
             "Continue"
 
         Unsafe u ->
-            "Unsafe:" ++ unsafeName u ++ String.join "" (List.map sub (unsafeChildren u))
+            "Unsafe:" ++ unsafeName u ++ ByteString.join "" (List.map sub (unsafeChildren u))
 
 
 showLit : Lit -> String
 showLit l =
     case l of
         LNumber n ->
-            String.fromInt n
+            ByteString.fromInt n
 
         LNumberBig s ->
             s
@@ -4499,7 +4499,7 @@ showLit l =
         -- with a GENUINE `2.0` literal under the hatch.  Bracketed, every arm is
         -- distinguishable by inspection and by an exact line match.
         LFloat f ->
-            "LFloat(" ++ String.fromFloat f ++ ")"
+            "LFloat(" ++ ByteString.fromFloat f ++ ")"
 
         LString s ->
             "\"" ++ s ++ "\""
@@ -4928,5 +4928,5 @@ showHistogram exprs =
         counts =
             List.foldl (\e acc -> Dict.update (nodeName e) (\m -> Just (Maybe.withDefault 0 m + 1)) acc) Dict.empty (List.concatMap flattenExp exprs)
     in
-    String.join ", "
-        (sortStrings (List.map (\( k, v ) -> k ++ "=" ++ String.fromInt v) (Dict.toList counts)))
+    ByteString.join ", "
+        (sortStrings (List.map (\( k, v ) -> k ++ "=" ++ ByteString.fromInt v) (Dict.toList counts)))

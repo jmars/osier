@@ -515,7 +515,7 @@ wordTagShape code =
         WordNoForm "the MARK tag (7) is a value-arm collector tag, not a word-arm constructor"
 
     else
-        WordNoForm ("valtag " ++ String.fromInt code ++ " has no word-arm encoding (the ValTag enum has a gap at 13 and no code above record = 14)")
+        WordNoForm ("valtag " ++ ByteString.fromInt code ++ " has no word-arm encoding (the ValTag enum has a gap at 13 and no code above record = 14)")
 
 
 -- ============ WHICH `mk*` CODES ALLOCATE ON THE WORD ARM (perf word-arm-floats) ============
@@ -1567,8 +1567,8 @@ bigLiteralFitsFixnumOf : ValLayout -> String -> Bool
 bigLiteralFitsFixnumOf layout digits =
     let
         ( negative, magnitude ) =
-            if String.startsWith "-" digits then
-                ( True, String.dropLeft 1 digits )
+            if ByteString.startsWith "-" digits then
+                ( True, ByteString.dropLeft 1 digits )
 
             else
                 ( False, digits )
@@ -1577,18 +1577,18 @@ bigLiteralFitsFixnumOf layout digits =
             fixnumLimitDigits layout
 
         leadingZeros str =
-            if String.startsWith "0" str then
-                1 + leadingZeros (String.dropLeft 1 str)
+            if ByteString.startsWith "0" str then
+                1 + leadingZeros (ByteString.dropLeft 1 str)
 
             else
                 0
 
         normalised =
-            String.dropLeft (leadingZeros magnitude) magnitude
+            ByteString.dropLeft (leadingZeros magnitude) magnitude
 
         bound =
-            if String.length normalised /= String.length limitDigits then
-                String.length normalised < String.length limitDigits
+            if ByteString.length normalised /= ByteString.length limitDigits then
+                ByteString.length normalised < ByteString.length limitDigits
 
             else
                 normalised < limitDigits

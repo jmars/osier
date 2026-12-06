@@ -172,7 +172,7 @@ track dst src w _ =
 
 isSlotName : String -> Bool
 isSlotName t =
-    case String.toList t of
+    case ByteString.toList t of
         's' :: rest ->
             rest /= [] && List.all Char.isDigit rest
 

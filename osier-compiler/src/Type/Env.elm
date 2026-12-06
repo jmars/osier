@@ -200,7 +200,7 @@ collectFile : File.File -> Env
 collectFile file =
     let
         self =
-            String.join "." (moduleNameOf file)
+            ByteString.join "." (moduleNameOf file)
 
         typeTable =
             buildTypeTable file.declarations file.imports
@@ -2102,7 +2102,7 @@ firstHigherKinded : Dict String Int -> File.File -> Maybe ( Node TA.TypeAnnotati
 firstHigherKinded builtinArities file =
     let
         self =
-            String.join "." (moduleNameOf file)
+            ByteString.join "." (moduleNameOf file)
 
         typeTable =
             buildTypeTable file.declarations file.imports
@@ -2298,7 +2298,7 @@ arityConflictHelp seen heads =
                         arityConflictHelp seen rest
 
                     else
-                        Just ( node, name ++ " is applied to " ++ argumentCount first ++ " and to " ++ String.fromInt arity )
+                        Just ( node, name ++ " is applied to " ++ argumentCount first ++ " and to " ++ ByteString.fromInt arity )
 
                 Nothing ->
                     arityConflictHelp (seen ++ [ ( name, arity ) ]) rest
@@ -2306,7 +2306,7 @@ arityConflictHelp seen heads =
 
 argumentCount : Int -> String
 argumentCount n =
-    String.fromInt n
+    ByteString.fromInt n
         ++ (if n == 1 then
                 " argument"
 
@@ -2662,7 +2662,7 @@ bareName qualified =
     -- HAND-ROLLED: `String.split` is not in the selfhost subset (the compiler
     -- compiles itself, and `Mid/Interp`'s SUBSET SPELLINGS note records the
     -- absence), so the last dot-separated component is taken by a fold.
-    String.toList qualified
+    ByteString.toList qualified
         |> List.foldl
             (\c acc ->
                 if c == '.' then
@@ -2673,7 +2673,7 @@ bareName qualified =
             )
             []
         |> List.reverse
-        |> String.fromList
+        |> ByteString.fromList
 
 
 parameterKinds : KindTables -> List String -> String -> List Kind
@@ -2721,7 +2721,7 @@ surfaceName modName name =
         name
 
     else
-        String.join "." modName ++ "." ++ name
+        ByteString.join "." modName ++ "." ++ name
 
 
 {-| Every lower-head application in an annotation — the parser's `Typed` node
@@ -2775,7 +2775,7 @@ name that parses as a variable is read as one here.
 -}
 lowercaseFirst : String -> Bool
 lowercaseFirst name =
-    case String.uncons name of
+    case ByteString.uncons name of
         Just ( c, _ ) ->
             Char.Extra.unicodeIsLowerFast c
 
@@ -2867,9 +2867,9 @@ aliasBudgetRefusal decls =
             Just
                 ( over.typeAnnotation
                 , "too many type aliases in one module: each alias numbers its own "
-                    ++ String.fromInt aliasSentinelStride
+                    ++ ByteString.fromInt aliasSentinelStride
                     ++ "-id sentinel range and only "
-                    ++ String.fromInt aliasSentinelLimit
+                    ++ ByteString.fromInt aliasSentinelLimit
                     ++ " such ranges fit above the nested-binder range"
                 )
 
@@ -3577,7 +3577,7 @@ firstBadPolyPosition : Env -> File.File -> Maybe ( Node TA.TypeAnnotation, Strin
 firstBadPolyPosition env file =
     let
         self =
-            String.join "." (moduleNameOf file)
+            ByteString.join "." (moduleNameOf file)
 
         -- Ports and `let` signatures are not collected into the Env (see
         -- `collectFile`), so their annotations are converted here.
@@ -3785,9 +3785,9 @@ walk or to a `let` annotation.
 -}
 unitCtx : File.File -> Ctx
 unitCtx file =
-    { self = String.join "." (moduleNameOf file)
+    { self = ByteString.join "." (moduleNameOf file)
     , typeTable = buildTypeTable file.declarations file.imports
-    , typeKinds = collectFileTypeKinds (String.join "." (moduleNameOf file)) file.declarations
+    , typeKinds = collectFileTypeKinds (ByteString.join "." (moduleNameOf file)) file.declarations
     , vars = Dict.empty
     , next = 0
     , step = 1
@@ -3839,7 +3839,7 @@ firstBadGivenPosition : Env -> File.File -> Maybe ( Node TA.TypeAnnotation, Stri
 firstBadGivenPosition env file =
     let
         self =
-            String.join "." (moduleNameOf file)
+            ByteString.join "." (moduleNameOf file)
 
         -- Ports are not collected into the Env (see `collectFile`), so their
         -- annotation is converted here — the same shape `firstBadPolyPosition`
@@ -4589,11 +4589,11 @@ arityMessage alias actual =
     "type alias "
         ++ alias.name
         ++ " expects "
-        ++ String.fromInt expected
+        ++ ByteString.fromInt expected
         ++ " type argument"
         ++ (if expected == 1 then "" else "s")
         ++ " but got "
-        ++ String.fromInt actual
+        ++ ByteString.fromInt actual
 
 
 {-| Replace every NEGATIVE-id sentinel left in an expanded alias body with a
@@ -5054,12 +5054,12 @@ addImportType (Node _ imp) table =
             Node.value imp.moduleName
 
         modStr =
-            String.join "." mod
+            ByteString.join "." mod
 
         aliases =
             case imp.moduleAlias of
                 Just (Node _ aliasSegs) ->
-                    ( String.join "." aliasSegs, mod ) :: table.aliases
+                    ( ByteString.join "." aliasSegs, mod ) :: table.aliases
 
                 Nothing ->
                     table.aliases
@@ -5510,7 +5510,7 @@ fieldLabel ctx nameNode =
 qualifyTypeName : TypeTable -> String -> List String -> String -> String
 qualifyTypeName typeTable self modName name =
     if not (List.isEmpty modName) then
-        String.join "." (resolveTypeModule typeTable modName ++ [ name ])
+        ByteString.join "." (resolveTypeModule typeTable modName ++ [ name ])
 
     else
         case name of
@@ -5563,7 +5563,7 @@ resolveTypeModule typeTable modName =
             modName
 
         ( aliasSpelling, real ) :: rest ->
-            if String.join "." modName == aliasSpelling then
+            if ByteString.join "." modName == aliasSpelling then
                 real
 
             else
@@ -5595,7 +5595,7 @@ specialFlex name =
     else if name == "appendable" then
         FAppendable
 
-    else if String.startsWith "comparable" name then
+    else if ByteString.startsWith "comparable" name then
         FComparable
 
     else

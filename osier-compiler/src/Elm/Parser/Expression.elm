@@ -40,7 +40,7 @@ subExpression =
     --   we squeeze out a bit more speed by de-duplicating slices etc
     ParserFast.offsetSourceAndThen
         (\offset source ->
-            case String.slice offset (offset + 1) source of
+            case ByteString.slice offset (offset + 1) source of
                 "\"" ->
                     literalExpression
 
@@ -66,13 +66,13 @@ subExpression =
                     ifOrUnqualifiedReferenceExpression
 
                 "." ->
-                    if String.slice offset (offset + 2) source == ".<" then
+                    if ByteString.slice offset (offset + 2) source == ".<" then
                         quoteExpression
 
-                    else if String.slice offset (offset + 2) source == ".[" then
+                    else if ByteString.slice offset (offset + 2) source == ".[" then
                         typedQuoteExpression
 
-                    else if String.slice offset (offset + 2) source == ".~" then
+                    else if ByteString.slice offset (offset + 2) source == ".~" then
                         -- A splice is a HOLE IN A TEMPLATE: it is an expression
                         -- node (`SpliceHole`), and the CHECKER refuses one that
                         -- is not inside a typed quote's body (`.[ … ].`) with a
@@ -105,7 +105,7 @@ subExpression =
                         holeExpression
 
                 "a" ->
-                    if String.slice offset (offset + 4) source == "and+" then
+                    if ByteString.slice offset (offset + 4) source == "and+" then
                         -- `and+` is a RESERVED TOKEN (the binding-operator
                         -- separator), not an application argument: without this
                         -- the greedy application parser reads `e1 and+ y` as
@@ -200,7 +200,7 @@ recordAccessStep nameParser =
 
 startsRecordField : Int -> String -> Bool
 startsRecordField offset source =
-    String.any Char.Extra.unicodeIsLowerFast (String.slice (offset + 1) (offset + 2) source)
+    ByteString.any Char.Extra.unicodeIsLowerFast (ByteString.slice (offset + 1) (offset + 2) source)
 
 
 precedence1ApR : InfixOperatorInfo
@@ -1045,7 +1045,7 @@ bindingOperatorExpression keyword bindingsParser =
             (\start bindings commentsAfterIn body ->
                 desugarBindingOperators
                     { start = start
-                    , keywordLength = String.length keyword
+                    , keywordLength = ByteString.length keyword
                     , bindings = bindings.syntax
                     , body = body.syntax
                     }
@@ -1054,7 +1054,7 @@ bindingOperatorExpression keyword bindingsParser =
                         |> Rope.prependTo body.comments
                     )
             )
-            (ParserFast.withIndentSetToColumnMinus (String.length keyword)
+            (ParserFast.withIndentSetToColumnMinus (ByteString.length keyword)
                 bindingsParser
             )
             bindingOperatorIn
@@ -1279,7 +1279,7 @@ quoteEnd : ParserFast.Parser ()
 quoteEnd =
     ParserFast.offsetSourceAndThen
         (\offset source ->
-            if String.slice offset (offset + 2) source == ">." then
+            if ByteString.slice offset (offset + 2) source == ">." then
                 ParserFast.symbol ">." ()
 
             else
@@ -1297,11 +1297,11 @@ quotePiece : ParserFast.Parser QuotePiece
 quotePiece =
     ParserFast.offsetSourceAndThen
         (\offset source ->
-            if String.slice offset (offset + 2) source == ">." then
+            if ByteString.slice offset (offset + 2) source == ">." then
                 -- Uncommitted ON PURPOSE: the loop stops, `quoteEnd` consumes it.
                 ParserFast.problem "the quote ends here"
 
-            else if String.slice offset (offset + 2) source == ".~" then
+            else if ByteString.slice offset (offset + 2) source == ".~" then
                 splicePiece
 
             else
@@ -1503,7 +1503,7 @@ typedQuoteHead : Parser (WithComments TypedQuoteHead)
 typedQuoteHead =
     ParserFast.offsetSourceAndThen
         (\offset source ->
-            if String.slice offset (offset + 2) source == ".\\" then
+            if ByteString.slice offset (offset + 2) source == ".\\" then
                 ParserFast.map2
                     (\binderResult bodyResult ->
                         { comments = Rope.prependTo bodyResult.comments binderResult.comments
@@ -1577,7 +1577,7 @@ typedQuoteEnd : ParserFast.Parser ()
 typedQuoteEnd =
     ParserFast.offsetSourceAndThen
         (\offset source ->
-            if String.slice offset (offset + 2) source == "]." then
+            if ByteString.slice offset (offset + 2) source == "]." then
                 ParserFast.symbol "]." ()
 
             else
@@ -1635,7 +1635,7 @@ drift from what a name would have consumed.
 -}
 startsHoleName : Int -> String -> Bool
 startsHoleName offset source =
-    String.any Char.Extra.unicodeIsAlphaNumOrUnderscoreFast (String.slice (offset + 1) (offset + 2) source)
+    ByteString.any Char.Extra.unicodeIsAlphaNumOrUnderscoreFast (ByteString.slice (offset + 1) (offset + 2) source)
 
 
 
@@ -1735,7 +1735,7 @@ quoteTextPiece source from to =
         []
 
     else
-        [ TextPiece { start = from, end = to } (String.slice start end source) ]
+        [ TextPiece { start = from, end = to } (ByteString.slice start end source) ]
 
 
 spliceHoleOf : Node Expression -> Node Expression
@@ -1889,7 +1889,7 @@ offsetOfLocation source location =
                     _ :: rest ->
                         go rest need (n + 1)
     in
-    go (String.toList source) (location.row - 1) 0
+    go (ByteString.toList source) (location.row - 1) 0
         + (location.column - 1)
 
 
@@ -1959,7 +1959,7 @@ negationOperation =
     ParserFast.symbolBacktrackableFollowedBy "-"
         (ParserFast.offsetSourceAndThen
             (\offset source ->
-                case String.slice (offset - 2) (offset - 1) source of
+                case ByteString.slice (offset - 2) (offset - 1) source of
                     " " ->
                         negationAfterMinus
 

@@ -123,9 +123,9 @@ which is the same parse both times (plan §5-v).
 -}
 requestKey : Range -> String -> String
 requestKey range clause =
-    String.fromInt range.start.row
+    ByteString.fromInt range.start.row
         ++ ":"
-        ++ String.fromInt range.start.column
+        ++ ByteString.fromInt range.start.column
         ++ "@"
         ++ clause
 
@@ -150,7 +150,7 @@ same prompt — which is what the determinism row measures.
 -}
 prompt : String -> String -> List ( String, Scheme ) -> String
 prompt clause target values =
-    String.join "\n"
+    ByteString.join "\n"
         (("hole in " ++ clause ++ " at type " ++ target ++ ":")
             :: ("in scope:"
                     :: List.map (\( name, scheme ) -> "  " ++ name ++ " : " ++ Rep.pretty scheme.body) values)
@@ -163,7 +163,7 @@ spaces, so a multi-line proposal stays one line in the refusal that lists it.
 -}
 label : String -> String
 label text =
-    String.join " " (List.filter (\word -> word /= "") (splitOn ' ' (String.fromList (spaces (String.toList text)))))
+    ByteString.join " " (List.filter (\word -> word /= "") (splitOn ' ' (ByteString.fromList (spaces (ByteString.toList text)))))
 
 
 {-| The candidate list cut to `OSIER_HOLE_K`. `k <= 0` proposes nothing (the
@@ -209,7 +209,7 @@ unbounded proposal is an unbounded amount of the checker's work.
 -}
 parseCandidate : String -> Maybe (Node Expression)
 parseCandidate text =
-    if String.length text > maxCandidateChars then
+    if ByteString.length text > maxCandidateChars then
         Nothing
 
     else
@@ -257,7 +257,7 @@ with a `let`) round-trip.
 -}
 indent : String -> String
 indent text =
-    String.join "\n" (List.map (\line -> indentOne line) (splitOn '\n' text))
+    ByteString.join "\n" (List.map (\line -> indentOne line) (splitOn '\n' text))
 
 
 indentOne : String -> String
@@ -271,7 +271,7 @@ indentOne line =
 
 isBlank : String -> Bool
 isBlank line =
-    List.all (\c -> c == ' ' || c == '\t' || c == '\r') (String.toList line)
+    List.all (\c -> c == ' ' || c == '\t' || c == '\r') (ByteString.toList line)
 
 
 {-| `String.split` is NOT in the selfhost subset (Mid/Interp's SUBSET
@@ -288,13 +288,13 @@ splitOn sep text =
                         "" :: current :: done
 
                     else
-                        String.fromList (c :: String.toList current) :: done
+                        ByteString.fromList (c :: ByteString.toList current) :: done
 
                 [] ->
-                    [ String.fromChar c ]
+                    [ ByteString.fromChar c ]
         )
         [ "" ]
-        (String.toList text)
+        (ByteString.toList text)
 
 
 {-| Every whitespace character a model's prose can carry, as one space.

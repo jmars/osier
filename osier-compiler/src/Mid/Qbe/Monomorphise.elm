@@ -320,29 +320,29 @@ summary c =
 
     else
         "mono: candidates="
-            ++ String.fromInt c.candidates
+            ++ ByteString.fromInt c.candidates
             ++ " converted="
-            ++ String.fromInt c.converted
+            ++ ByteString.fromInt c.converted
             ++ " clones="
-            ++ String.fromInt c.clones
+            ++ ByteString.fromInt c.clones
             ++ " refused_b="
-            ++ String.fromInt c.refusedB
+            ++ ByteString.fromInt c.refusedB
             ++ " refused_c="
-            ++ String.fromInt c.refusedC
+            ++ ByteString.fromInt c.refusedC
             ++ " refused_a="
-            ++ String.fromInt c.refusedA
+            ++ ByteString.fromInt c.refusedA
             ++ " untyped="
-            ++ String.fromInt c.untyped
+            ++ ByteString.fromInt c.untyped
             ++ " capped="
-            ++ String.fromInt c.capped
+            ++ ByteString.fromInt c.capped
             ++ " collision="
-            ++ String.fromInt c.collision
+            ++ ByteString.fromInt c.collision
             ++ " lit="
-            ++ String.fromInt c.lit
+            ++ ByteString.fromInt c.lit
             ++ " app="
-            ++ String.fromInt c.app
+            ++ ByteString.fromInt c.app
             ++ " prim="
-            ++ String.fromInt c.prim
+            ++ ByteString.fromInt c.prim
 
 
 {-| The clone entries: a CLOSED MONOTYPE (what the key encodes) plus the base
@@ -1920,7 +1920,7 @@ grefsOf defuns exp =
 
 isRtKey : String -> Bool
 isRtKey key =
-    String.startsWith "Rt." key
+    ByteString.startsWith "Rt." key
 
 
 bump : (Counts -> Counts) -> Acc -> Acc

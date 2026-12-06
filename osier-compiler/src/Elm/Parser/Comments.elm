@@ -43,7 +43,7 @@ multilineComment : ParserFast.Parser (Node String)
 multilineComment =
     ParserFast.offsetSourceAndThen
         (\offset source ->
-            case String.slice (offset + 2) (offset + 3) source of
+            case ByteString.slice (offset + 2) (offset + 3) source of
                 "|" ->
                     problemUnexpectedDocumentation
 

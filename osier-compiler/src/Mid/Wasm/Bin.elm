@@ -244,7 +244,7 @@ utf8 : String -> Bytes
 utf8 s =
     let
         codes =
-            List.map Char.toCode (String.toList s)
+            List.map Char.toCode (ByteString.toList s)
     in
     u32 (List.sum (List.map utf8Width codes)) ++ List.concatMap utf8Char codes
 
@@ -255,7 +255,7 @@ form (W4: a `rawstr`'s bytes, NUL-terminated by the caller).  Kept beside
 -}
 utf8Bytes : String -> Bytes
 utf8Bytes s =
-    List.concatMap utf8Char (List.map Char.toCode (String.toList s))
+    List.concatMap utf8Char (List.map Char.toCode (ByteString.toList s))
 
 
 {-| The byte count a code point occupies.  Kept as its own function so the
@@ -312,7 +312,7 @@ base64 bytes =
     -- inside `base64Chunks` when the printer's closure joined the module.  A
     -- 3072-byte block keeps each recursion's depth at ~1 KiB of frames and the
     -- outer walk at n/3072 frames.
-    String.join "" (base64Blocks bytes)
+    ByteString.join "" (base64Blocks bytes)
 
 
 base64Blocks : Bytes -> List String
@@ -321,7 +321,7 @@ base64Blocks bytes =
         []
 
     else
-        String.join "" (base64Chunks (List.take 3072 bytes))
+        ByteString.join "" (base64Chunks (List.take 3072 bytes))
             :: base64Blocks (List.drop 3072 bytes)
 
 
@@ -359,4 +359,4 @@ base64Chunks bytes =
 
 b64Char : Int -> String
 b64Char i =
-    String.slice (modBy 64 i) (modBy 64 i + 1) "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    ByteString.slice (modBy 64 i) (modBy 64 i + 1) "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

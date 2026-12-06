@@ -168,7 +168,7 @@ collectStatic taintedKeys files =
 moduleNameStr : File.File -> String
 moduleNameStr file =
     Module.moduleName (Node.value file.moduleDefinition)
-        |> String.join "."
+        |> ByteString.join "."
 
 
 fnImpl : Function -> { name : String, range : Range, params : List (Node Pattern), body : Node Expression }
@@ -391,7 +391,7 @@ resolve : Static -> Dict String Resolved -> Scope -> List String -> String -> Re
 resolve static moduleFns scope moduleName name =
     let
         qualified =
-            String.join "." (moduleName ++ [ name ])
+            ByteString.join "." (moduleName ++ [ name ])
     in
     if Set.member qualified static.taintedKeys then
         RKey
@@ -1017,12 +1017,12 @@ renderError : String -> Range -> Set String -> String
 renderError name range taintedKeys =
     let
         keys =
-            String.join ", " (Set.toList taintedKeys)
+            ByteString.join ", " (Set.toList taintedKeys)
     in
     "taint error at "
-        ++ String.fromInt range.start.row
+        ++ ByteString.fromInt range.start.row
         ++ ":"
-        ++ String.fromInt range.start.column
+        ++ ByteString.fromInt range.start.column
         ++ ": the result of "
         ++ name
         ++ " may carry a mid-c value to its return (contract 4) — "

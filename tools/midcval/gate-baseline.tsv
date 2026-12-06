@@ -142,7 +142,7 @@ setops	920 1080 81 0 0	FAIL
 shortcircuit	896 885 75 0 0	FAIL
 statplus	908 974 77 0 0	FAIL
 statunit	935 1067 81 0 0	FAIL
-strings	914 907 75 0 0	FAIL
+strings	932 996 77 0 0	FAIL
 strunit	921 1243 75 0 0	FAIL
 sub	896 885 75 0 0	FAIL
 subpartial	911 907 79 0 0	FAIL

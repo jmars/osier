@@ -225,8 +225,8 @@ INVENTS its own labels (plan fact F1) and never reads these strings.
 -}
 freshLabels : St -> ( String, String, St )
 freshLabels st =
-    ( "else_" ++ String.fromInt st.nextLbl
-    , "join_" ++ String.fromInt st.nextLbl
+    ( "else_" ++ ByteString.fromInt st.nextLbl
+    , "join_" ++ ByteString.fromInt st.nextLbl
     , { st | nextLbl = st.nextLbl + 1 }
     )
 
@@ -2888,9 +2888,9 @@ internalArgWidths sym declared got =
             ("internal: J3 should have rejected rawcall '"
                 ++ sym
                 ++ "' — the declaration has "
-                ++ String.fromInt declared
+                ++ ByteString.fromInt declared
                 ++ " parameter(s) and the call site has "
-                ++ String.fromInt got
+                ++ ByteString.fromInt got
             )
         )
 
@@ -4631,7 +4631,7 @@ typeStrOf ty =
             "*" ++ ptyStr pty
 
         TArray elem n ->
-            typeStrOf elem ++ "[" ++ String.fromInt n ++ "]"
+            typeStrOf elem ++ "[" ++ ByteString.fromInt n ++ "]"
 
 
 

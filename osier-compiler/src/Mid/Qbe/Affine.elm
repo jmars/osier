@@ -346,10 +346,10 @@ run program =
             ctorSeats program
 
         reserved =
-            List.filter (\d -> String.startsWith "Rt." d.key) program
+            List.filter (\d -> ByteString.startsWith "Rt." d.key) program
 
         candidates =
-            List.filter (\d -> not (String.startsWith "Rt." d.key)) program
+            List.filter (\d -> not (ByteString.startsWith "Rt." d.key)) program
 
         pairs =
             List.filterMap (analyseDefun seats) candidates
@@ -3024,43 +3024,43 @@ noteLine c =
         ""
 
     else
-        String.join " "
+        ByteString.join " "
             [ "affine:"
-            , "defuns=" ++ String.fromInt c.defuns
-            , "sites=" ++ String.fromInt c.sites
-            , "affineParams=" ++ String.fromInt c.affineParams
-            , "ctorCells=" ++ String.fromInt c.ctorCells
-            , "ctorBuilds=" ++ String.fromInt c.ctorBuilds
-            , "elided=" ++ String.fromInt c.elided
-            , "denied=" ++ String.fromInt c.elidedDenied
-            , "shared=" ++ String.fromInt c.shared
-            , "unknown=" ++ String.fromInt c.unknown
+            , "defuns=" ++ ByteString.fromInt c.defuns
+            , "sites=" ++ ByteString.fromInt c.sites
+            , "affineParams=" ++ ByteString.fromInt c.affineParams
+            , "ctorCells=" ++ ByteString.fromInt c.ctorCells
+            , "ctorBuilds=" ++ ByteString.fromInt c.ctorBuilds
+            , "elided=" ++ ByteString.fromInt c.elided
+            , "denied=" ++ ByteString.fromInt c.elidedDenied
+            , "shared=" ++ ByteString.fromInt c.shared
+            , "unknown=" ++ ByteString.fromInt c.unknown
             , "excluded="
                 ++ "nested:"
-                ++ String.fromInt c.excludedNested
+                ++ ByteString.fromInt c.excludedNested
                 ++ ",unsafe:"
-                ++ String.fromInt c.excludedUnsafe
+                ++ ByteString.fromInt c.excludedUnsafe
                 ++ ",nonlam:"
-                ++ String.fromInt c.excludedNonLam
+                ++ ByteString.fromInt c.excludedNonLam
                 ++ ",destruct:"
-                ++ String.fromInt c.excludedDestruct
+                ++ ByteString.fromInt c.excludedDestruct
                 ++ ",reserved:"
-                ++ String.fromInt c.excludedReserved
-            , "edges=" ++ String.fromInt c.edges
-            , "sccs=" ++ String.fromInt c.sccs
-            , "retCased=" ++ String.fromInt c.retCased
+                ++ ByteString.fromInt c.excludedReserved
+            , "edges=" ++ ByteString.fromInt c.edges
+            , "sccs=" ++ ByteString.fromInt c.sccs
+            , "retCased=" ++ ByteString.fromInt c.retCased
             , "retCasedAt=" ++ (if c.retCasedAt == "" then "-" else c.retCasedAt)
-            , "retCasedAlias=" ++ String.fromInt c.retCasedAlias
-            , "spineSeats=" ++ String.fromInt c.spineSeats
-            , "spineSites=" ++ String.fromInt c.spineSites
+            , "retCasedAlias=" ++ ByteString.fromInt c.retCasedAlias
+            , "spineSeats=" ++ ByteString.fromInt c.spineSeats
+            , "spineSites=" ++ ByteString.fromInt c.spineSites
             , "spineArgs="
                 ++ "fresh:"
-                ++ String.fromInt c.spineFresh
+                ++ ByteString.fromInt c.spineFresh
                 ++ ",local:"
-                ++ String.fromInt c.spineLocal
+                ++ ByteString.fromInt c.spineLocal
                 ++ ",param:"
-                ++ String.fromInt c.spineParam
+                ++ ByteString.fromInt c.spineParam
                 ++ ",shared:"
-                ++ String.fromInt c.spineShared
-            , "elidedCons=" ++ String.fromInt c.elidedCons
+                ++ ByteString.fromInt c.spineShared
+            , "elidedCons=" ++ ByteString.fromInt c.elidedCons
             ]

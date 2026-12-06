@@ -201,7 +201,7 @@ lowerUnits rt globals nodeTypesByModule typeCtlLit units =
             Dict.map (\_ entries -> QbeTypes.nodeTypeMapCensus entries) nodeTypesByModule
 
         unitTypes modName =
-            Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
+            Maybe.map Tuple.first (Dict.get (ByteString.join "." modName) typeMaps)
 
         aliasCtors =
             MidModule.aliasCtorTable units
@@ -249,7 +249,7 @@ groupNodeTypes : Env -> List MidModule.Unit -> Dict String (List ( Range, Type )
 groupNodeTypes env units =
     let
         lifted =
-            List.map (\unit -> ( String.join "." unit.moduleName, Lift.liftFile unit.file )) units
+            List.map (\unit -> ( ByteString.join "." unit.moduleName, Lift.liftFile unit.file )) units
 
         env0 =
             List.foldl (\( _, f ) e -> Env.merge e (Env.collectFile f)) env lifted

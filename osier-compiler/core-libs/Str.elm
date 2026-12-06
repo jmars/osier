@@ -54,7 +54,7 @@ all harmless for the terminal-UI consumers):
 
 split : String -> String -> List String
 split sep s =
-    if String.length sep == 0 then
+    if ByteString.length sep == 0 then
         s :: []
 
     else
@@ -69,12 +69,12 @@ splitGo sep s start i acc =
     if matchAt sep s i then
         let
             n =
-                String.length sep
+                ByteString.length sep
         in
-        splitGo sep s (i + n) (i + n) (String.sliceLen start (i - start) s :: acc)
+        splitGo sep s (i + n) (i + n) (ByteString.sliceLen start (i - start) s :: acc)
 
     else if charCode s i == -1 then
-        reverse (String.sliceLen start (i - start) s :: acc)
+        reverse (ByteString.sliceLen start (i - start) s :: acc)
 
     else
         splitGo sep s start (i + 1) acc
@@ -109,7 +109,7 @@ lines s =
 
 replace : String -> String -> String -> String
 replace needle repl hay =
-    String.join repl (split needle hay)
+    ByteString.join repl (split needle hay)
 
 
 -- ====================== padding / repetition ======================
@@ -142,7 +142,7 @@ padLeft w s =
         s
 
     else
-        String.append (repeat d " ") s
+        ByteString.append (repeat d " ") s
 
 
 padRight : Int -> String -> String
@@ -155,7 +155,7 @@ padRight w s =
         s
 
     else
-        String.append s (repeat d " ")
+        ByteString.append s (repeat d " ")
 
 
 -- ====================== cell width ======================
@@ -371,11 +371,11 @@ truncGo s i budget acc sgr =
             end =
                 skipAnsi s i
         in
-        truncGo s end budget (String.append acc (String.sliceLen i (end - i) s)) True
+        truncGo s end budget (ByteString.append acc (ByteString.sliceLen i (end - i) s)) True
 
     else if budget - runeWidth (decodeRune s i c) < 0 then
         if sgr then
-            String.append acc "\u{1B}[0m"
+            ByteString.append acc "\u{1B}[0m"
 
         else
             acc
@@ -385,7 +385,7 @@ truncGo s i budget acc sgr =
             need =
                 runeNeed c
         in
-        truncGo s (i + 1 + need) (budget - runeWidth (decodeRune s i c)) (String.append acc (String.sliceLen i (1 + need) s)) sgr
+        truncGo s (i + 1 + need) (budget - runeWidth (decodeRune s i c)) (ByteString.append acc (ByteString.sliceLen i (1 + need) s)) sgr
 
 
 {-| Cell window [start, end) of s (x/ansi.Cut parity): escape sequences are
@@ -421,7 +421,7 @@ cutGo s i cell start end acc =
             e =
                 skipAnsi s i
         in
-        cutGo s e cell start end (String.append acc (String.sliceLen i (e - i) s))
+        cutGo s e cell start end (ByteString.append acc (ByteString.sliceLen i (e - i) s))
 
     else
         let
@@ -432,10 +432,10 @@ cutGo s i cell start end acc =
                 cell + runeWidth (decodeRune s i c)
 
             piece =
-                String.sliceLen i (1 + need) s
+                ByteString.sliceLen i (1 + need) s
         in
         if cellEnd <= end && (start <= 0 || cellEnd > start) then
-            cutGo s (i + 1 + need) cellEnd start end (String.append acc piece)
+            cutGo s (i + 1 + need) cellEnd start end (ByteString.append acc piece)
 
         else
             cutGo s (i + 1 + need) cellEnd start end acc
@@ -453,7 +453,7 @@ endsWith : String -> String -> Bool
 endsWith suf s =
     let
         off =
-            String.length s - String.length suf
+            ByteString.length s - ByteString.length suf
     in
     if off < 0 then
         False
@@ -490,7 +490,7 @@ content is never damaged.
 -}
 trim : String -> String
 trim s =
-    trimGo s 0 (String.length s - 1)
+    trimGo s 0 (ByteString.length s - 1)
 
 
 trimGo s i j =
@@ -501,7 +501,7 @@ trimGo s i j =
         trimGo s i (j - 1)
 
     else
-        String.sliceLen i (j - i + 1) s
+        ByteString.sliceLen i (j - i + 1) s
 
 
 isSpaceByte c =

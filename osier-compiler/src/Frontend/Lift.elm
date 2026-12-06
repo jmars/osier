@@ -330,7 +330,7 @@ lowerer names).
 -}
 liftNameSuffix : Int -> String -> String
 liftNameSuffix k name =
-    name ++ "$lift_" ++ String.fromInt k
+    name ++ "$lift_" ++ ByteString.fromInt k
 
 
 {-| The snapshot name for a slot.  Keyed by `(name, position)` through the
@@ -339,7 +339,7 @@ same source name never share a spelling.
 -}
 snapshotName : Int -> Slot -> String
 snapshotName k slot =
-    snapshotSource slot ++ "$snap" ++ String.fromInt k
+    snapshotSource slot ++ "$snap" ++ ByteString.fromInt k
 
 
 snapshotSource : Slot -> String

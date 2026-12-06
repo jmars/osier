@@ -53,6 +53,24 @@ module Prelude exposing
     , charFromCode
     , stringToList
     , stringSlice
+    , stringByteSlice
+    , stringCpLength
+    , stringCpToList
+    , stringCpSlice
+    , stringCpDropLeft
+    , stringCpDropRight
+    , stringCpLeft
+    , stringCpRight
+    , stringCpUncons
+    , stringCpAny
+    , stringCpAll
+    , stringCpFilter
+    , stringCpFoldr
+    , stringCpToLower
+    , stringCpToUpper
+    , stringCpSplit
+    , stringCpIndexes
+    , stringCpReplace
     , stringDropLeft
     , stringDropRight
     , stringStartsWith
@@ -885,36 +903,105 @@ modBy n x =
 
 
 
--- ====================== Char / String helpers (M14 selfhost shims) ============
--- Char is a BYTE-ORIENTED 1-byte string at runtime (the VM's char-code /
--- c-strlen count bytes, not code points), so these shims are the byte-level
--- spellings the compiler's own source expects: Char.toCode = first byte,
--- Char.fromCode = one byte, String.fromChar = identity, String.toList = one
--- Char per byte.  The char/string conversion bodies are TRUSTED (the checker
--- keeps Char and String distinct, but the VM does not).
+-- ====================== Char / String helpers =====================
+-- DUAL STRING (owner decision, ledger #1423/#1424).  TWO namespaces live in
+-- this file:
+--
+--   * String.*  — elm/core's surface, CODE-POINT correct: a Char is one
+--     Unicode scalar (a 1..4 byte UTF-8 string), Char.toCode decodes it,
+--     Char.fromCode encodes it, String.fromChar is identity (the Char already
+--     IS its UTF-8 sequence), and every index/length the surface returns is a
+--     code-point index.  This is the drop-in-for-elm layer.
+--
+--   * ByteString.* — our byte layer: length is the stored byte count, every
+--     index is a byte offset, and toList yields one Char per BYTE.  The
+--     compiler's own sources use THIS one (owner's rule, chat #673), so no
+--     compiler-internal text handling pays a UTF-8 walk.
+--
+-- The byte bodies are the ones this file always had (`stringToList`,
+-- `stringSplit`, `stringIndexOf`, ... ); they now call the byte prims directly
+-- (`byteLengthPrim`/`byteSlicePrim`) instead of `String.length`/`String.sliceLen`
+-- so the two namespaces cannot silently swap models.  The code-point bodies
+-- (`stringCp*`) are new and sit at the end of the string section.
 
 
--- TRUSTED: `c` (a Char) IS a 1-byte string at runtime.
+
+-- TRUSTED: `c` (a Char) IS its UTF-8 sequence at runtime, so String.fromChar
+-- needs no work.  Char.fromCode below is what guarantees the invariant.
 stringFromChar : Char -> String
 stringFromChar c =
     c
 
 
--- TRUSTED: char-code on the 1-byte string is the code point for ASCII.
+-- TRUSTED: the CODE POINT of a Char, decoded from its UTF-8 sequence.  A lone
+-- continuation byte (a Char from ByteString.toList, say) has no sequence and
+-- falls back to the byte itself, which keeps byte-level code total.
 charToCode : Char -> Int
 charToCode c =
-    charCode c 0
+    let
+        b0 =
+            charCode c 0
+    in
+    if b0 < 128 then
+        b0
+
+    else if b0 < 192 then
+        b0
+
+    else if b0 < 224 then
+        let
+            b1 =
+                charCode c 1
+        in
+        if b1 < 0 then
+            b0
+
+        else
+            ((b0 - 192) * 64) + (b1 - 128)
+
+    else if b0 < 240 then
+        let
+            b1 =
+                charCode c 1
+
+            b2 =
+                charCode c 2
+        in
+        if b1 < 0 || b2 < 0 then
+            b0
+
+        else
+            ((b0 - 224) * 4096) + ((b1 - 128) * 64) + (b2 - 128)
+
+    else
+        let
+            b1 =
+                charCode c 1
+
+            b2 =
+                charCode c 2
+
+            b3 =
+                charCode c 3
+        in
+        if b1 < 0 || b2 < 0 || b3 < 0 then
+            b0
+
+        else
+            ((b0 - 240) * 262144) + ((b1 - 128) * 4096) + ((b2 - 128) * 64) + (b3 - 128)
 
 
--- TRUSTED: shen.bytes->string of the byte list.  n <= 0xFF keeps the
--- historical ONE-BYTE Char (String.toList/fromList round-trip over raw
--- source bytes depends on it); n > 0xFF encodes the code point as UTF-8 —
--- real Elm's Char carries a code point, and \u{4E00}-style escapes in
--- string literals must lower to the same bytes stock emits (a truncated
--- single byte diverges the S atom).
+-- TRUSTED: shen.bytes->string of the byte list.  A Char is its UTF-8 sequence,
+-- so the CODE-POINT encoder is the only one a Char value may hold; the byte
+-- model's one-byte Char is `byteCharFromCode` below, used only by the
+-- ByteString bodies.  n <= 0 is the NUL byte (real Elm's Char.fromCode has no
+-- negative code point).
 charFromCode : Int -> Char
 charFromCode n =
-    if n <= 255 then
+    if n <= 0 then
+        bytesToString (0 :: [])
+
+    else if n <= 127 then
         bytesToString (n :: [])
 
     else if n <= 2047 then
@@ -939,10 +1026,22 @@ charFromCode n =
             )
 
 
--- One Char per byte (see the header note: byte semantics, not code points).
+-- The BYTE model's one-byte Char: 0..255 is one byte, anything else keeps the
+-- code-point encoding (so byte code that only ever passes a byte is exact).
+byteCharFromCode : Int -> Char
+byteCharFromCode n =
+    if 0 <= n && n <= 255 then
+        bytesToString (n :: [])
+
+    else
+        charFromCode n
+
+
+-- One Char per BYTE: the ByteString model.  (String.toList is the code-point
+-- walk, `stringCpToList` below.)
 stringToList : String -> List Char
 stringToList s =
-    stringToListGo s 0 (String.length s)
+    stringToListGo s 0 (byteLengthPrim s)
 
 
 stringToListGo : String -> Int -> Int -> List Char
@@ -951,13 +1050,13 @@ stringToListGo s i len =
         []
 
     else
-        charFromCode (charCode s i) :: stringToListGo s (i + 1) len
+        byteCharFromCode (charCode s i) :: stringToListGo s (i + 1) len
 
 
 -- Real Elm's (start, end) slice over the byte-level substring prim.
 stringSlice : Int -> Int -> String -> String
 stringSlice start end s =
-    String.sliceLen start (end - start) s
+    byteSlicePrim start (end - start) s
 
 
 stringDropLeft : Int -> String -> String
@@ -965,11 +1064,11 @@ stringDropLeft n s =
     if n <= 0 then
         s
 
-    else if n >= String.length s then
+    else if n >= byteLengthPrim s then
         ""
 
     else
-        String.sliceLen n (String.length s - n) s
+        byteSlicePrim n (byteLengthPrim s - n) s
 
 
 stringDropRight : Int -> String -> String
@@ -977,29 +1076,29 @@ stringDropRight n s =
     if n <= 0 then
         s
 
-    else if n >= String.length s then
+    else if n >= byteLengthPrim s then
         ""
 
     else
-        String.sliceLen 0 (String.length s - n) s
+        byteSlicePrim 0 (byteLengthPrim s - n) s
 
 
 stringStartsWith : String -> String -> Bool
 stringStartsWith prefix s =
-    String.sliceLen 0 (String.length prefix) s == prefix
+    byteSlicePrim 0 (byteLengthPrim prefix) s == prefix
 
 
 stringEndsWith : String -> String -> Bool
 stringEndsWith suffix s =
     let
         n =
-            String.length s - String.length suffix
+            byteLengthPrim s - byteLengthPrim suffix
     in
     if n < 0 then
         False
 
     else
-        String.sliceLen n (String.length suffix) s == suffix
+        byteSlicePrim n (byteLengthPrim suffix) s == suffix
 
 
 -- TRUSTED: the 1-arg `str` prim renders any scalar (a Float here) to its
@@ -1023,7 +1122,7 @@ jsFloatText : String -> String
 jsFloatText text =
     let
         len =
-            String.length text
+            byteLengthPrim text
     in
     if len == 0 then
         text
@@ -1333,7 +1432,7 @@ floatGrammarOk : String -> Bool
 floatGrammarOk s =
     let
         len =
-            String.length s
+            byteLengthPrim s
 
         start =
             if len > 0 && (charCode s 0 == 45 || charCode s 0 == 43) then
@@ -1672,7 +1771,7 @@ basicsTurns angleInTurns =
 -- scope is the LIST one, so `String.isEmpty` had no dotted row at all.
 stringIsEmpty : String -> Bool
 stringIsEmpty s =
-    String.length s == 0
+    byteLengthPrim s == 0
 
 
 -- elm/core String.uncons: the first Char (one byte, deviation 1) and the rest.
@@ -1680,13 +1779,13 @@ stringUncons : String -> Maybe ( Char, String )
 stringUncons s =
     let
         n =
-            String.length s
+            byteLengthPrim s
     in
     if n == 0 then
         Nothing
 
     else
-        Just ( charFromCode (charCode s 0), stringSlice 1 n s )
+        Just ( byteCharFromCode (charCode s 0), stringSlice 1 n s )
 
 
 -- ============ elm/core String + List.sort (S5 kernel shims) ===================
@@ -1722,10 +1821,10 @@ stringIndexOf : String -> String -> Int -> Int
 stringIndexOf needle hay from =
     let
         n =
-            String.length needle
+            byteLengthPrim needle
 
         hlen =
-            String.length hay
+            byteLengthPrim hay
     in
     if from < 0 || from > hlen - n then
         -1
@@ -1760,11 +1859,11 @@ stringContains sub s =
 -- entry, `split "" ""` is [] and `split "" "ab"` is one entry per BYTE.
 stringSplit : String -> String -> List String
 stringSplit sep s =
-    if String.length sep == 0 then
-        stringSplitBytes s 0 (String.length s)
+    if byteLengthPrim sep == 0 then
+        stringSplitBytes s 0 (byteLengthPrim s)
 
     else
-        stringSplitGo sep s 0 (String.length s)
+        stringSplitGo sep s 0 (byteLengthPrim s)
 
 
 stringSplitBytes : String -> Int -> Int -> List String
@@ -1773,7 +1872,7 @@ stringSplitBytes s i n =
         []
 
     else
-        String.sliceLen i 1 s :: stringSplitBytes s (i + 1) n
+        byteSlicePrim i 1 s :: stringSplitBytes s (i + 1) n
 
 
 stringSplitGo : String -> String -> Int -> Int -> List String
@@ -1783,11 +1882,11 @@ stringSplitGo sep s from n =
             stringIndexOf sep s from
     in
     if at < 0 then
-        [ String.sliceLen from (n - from) s ]
+        [ byteSlicePrim from (n - from) s ]
 
     else
-        String.sliceLen from (at - from) s
-            :: stringSplitGo sep s (at + String.length sep) n
+        byteSlicePrim from (at - from) s
+            :: stringSplitGo sep s (at + byteLengthPrim sep) n
 
 
 -- `_String_lines`: `split /\r\n|\r|\n/` — "\r\n" is ONE separator, a trailing
@@ -1796,13 +1895,13 @@ stringSplitGo sep s from n =
 -- "" is [ "" ].
 stringLines : String -> List String
 stringLines s =
-    stringLinesGo s 0 0 (String.length s)
+    stringLinesGo s 0 0 (byteLengthPrim s)
 
 
 stringLinesGo : String -> Int -> Int -> Int -> List String
 stringLinesGo s from i n =
     if i >= n then
-        [ String.sliceLen from (n - from) s ]
+        [ byteSlicePrim from (n - from) s ]
 
     else
         let
@@ -1818,7 +1917,7 @@ stringLinesGo s from i n =
                     else
                         i + 1
             in
-            String.sliceLen from (i - from) s :: stringLinesGo s next next n
+            byteSlicePrim from (i - from) s :: stringLinesGo s next next n
 
         else
             stringLinesGo s from (i + 1) n
@@ -1892,7 +1991,7 @@ stringTrim : String -> String
 stringTrim s =
     let
         n =
-            String.length s
+            byteLengthPrim s
 
         start =
             wsSkip s 0 n
@@ -1933,17 +2032,17 @@ stringWords s =
         t =
             stringTrim s
     in
-    if String.length t == 0 then
+    if byteLengthPrim t == 0 then
         [ "" ]
 
     else
-        stringWordsGo t 0 0 (String.length t)
+        stringWordsGo t 0 0 (byteLengthPrim t)
 
 
 stringWordsGo : String -> Int -> Int -> Int -> List String
 stringWordsGo t from i n =
     if i >= n then
-        [ String.sliceLen from (n - from) t ]
+        [ byteSlicePrim from (n - from) t ]
 
     else
         let
@@ -1955,7 +2054,7 @@ stringWordsGo t from i n =
                 next =
                     wsSkip t i n
             in
-            String.sliceLen from (i - from) t :: stringWordsGo t next next n
+            byteSlicePrim from (i - from) t :: stringWordsGo t next next n
 
         else
             stringWordsGo t from (i + 1) n
@@ -1966,7 +2065,7 @@ stringWordsGo t from i n =
 -- every offset).
 stringIndexes : String -> String -> List Int
 stringIndexes sub s =
-    if String.length sub == 0 then
+    if byteLengthPrim sub == 0 then
         []
 
     else
@@ -1983,20 +2082,20 @@ stringIndexesGo sub s from =
         []
 
     else
-        at :: stringIndexesGo sub s (at + String.length sub)
+        at :: stringIndexesGo sub s (at + byteLengthPrim sub)
 
 
 -- `_String_trim*`: trimLeft/trimRight are the same walk bounded to one end.
 stringTrimLeft : String -> String
 stringTrimLeft s =
-    stringDropLeft (wsSkip s 0 (String.length s)) s
+    stringDropLeft (wsSkip s 0 (byteLengthPrim s)) s
 
 
 stringTrimRight : String -> String
 stringTrimRight s =
     let
         n =
-            String.length s
+            byteLengthPrim s
     in
     stringSlice 0 (trimEndAt s 0 n) s
 
@@ -2017,7 +2116,7 @@ stringLeft : Int -> String -> String
 stringLeft n s =
     let
         len =
-            String.length s
+            byteLengthPrim s
     in
     if n < 1 then
         ""
@@ -2026,7 +2125,7 @@ stringLeft n s =
         s
 
     else
-        String.sliceLen 0 n s
+        byteSlicePrim 0 n s
 
 
 -- `String.right n` = `if n < 1 then "" else slice -n length string`.
@@ -2034,7 +2133,7 @@ stringRight : Int -> String -> String
 stringRight n s =
     let
         len =
-            String.length s
+            byteLengthPrim s
     in
     if n < 1 then
         ""
@@ -2043,7 +2142,7 @@ stringRight n s =
         s
 
     else
-        String.sliceLen (len - n) n s
+        byteSlicePrim (len - n) n s
 
 
 -- `replace before after string = join after (split before string)` — elm/core's
@@ -2062,7 +2161,7 @@ stringToInt : String -> Maybe Int
 stringToInt s =
     let
         n =
-            String.length s
+            byteLengthPrim s
 
         first =
             charCode s 0
@@ -2116,7 +2215,8 @@ stringDigitsValue s i n acc =
 
 
 -- String.all / String.filter: one Char per byte, exactly like `stringAny` and
--- `stringFoldr` above (the byte model; elm's kernel walks code points).
+-- `stringFoldr` above (the BYTE model; these are ByteString's bodies — the
+-- String.* rows for all/filter/any/foldr point at the stringCp* twins below).
 stringAll : (Char -> Bool) -> String -> Bool
 stringAll f s =
     all f (stringToList s)
@@ -2125,6 +2225,230 @@ stringAll f s =
 stringFilter : (Char -> Bool) -> String -> String
 stringFilter f s =
     stringFromList (filter f (stringToList s))
+
+
+-- ===================== the CODE-POINT String bodies =========================
+-- The String.* rows in Lower.Resolve.elm name THESE.  Each is elm/core's own
+-- definition with code-point indices: `cpLengthPrim` counts code points,
+-- `cpSlicePrim` copies n code points from i, and a Char is one code point
+-- (Char.fromCode encodes it, Char.toCode decodes it — see the top of this
+-- section).  The BYTE bodies above are unchanged and are ByteString's.
+stringCpLength : String -> Int
+stringCpLength s =
+    cpLengthPrim s
+
+
+stringCpToList : String -> List Char
+stringCpToList s =
+    stringCpToListGo s 0 (byteLengthPrim s)
+
+
+stringCpToListGo : String -> Int -> Int -> List Char
+stringCpToListGo s i n =
+    if i >= n then
+        []
+
+    else
+        let
+            w =
+                utf8WidthAt s i n
+        in
+        byteSlicePrim i w s :: stringCpToListGo s (i + w) n
+
+
+-- The UTF-8 sequence width from the lead byte, clamped to the bytes that
+-- remain.  Invalid leads (continuation bytes, 0xC0/0xC1, > 0xF4) are ONE byte,
+-- exactly the runtime seats' rule ("a code point starts at every
+-- non-continuation byte"), so a Char from String.toList is always a whole
+-- sequence for valid UTF-8 and a single byte for malformed input.
+utf8WidthAt : String -> Int -> Int -> Int
+utf8WidthAt s i n =
+    let
+        b =
+            charCode s i
+
+        room =
+            n - i
+    in
+    if b < 194 then
+        1
+
+    else if b < 224 then
+        min 2 room
+
+    else if b < 240 then
+        min 3 room
+
+    else if b < 245 then
+        min 4 room
+
+    else
+        1
+
+
+-- elm's slice index rule: negative counts from the end, then clamp to [0, len].
+clampIndex : Int -> Int -> Int
+clampIndex idx len =
+    if idx < 0 then
+        max 0 (len + idx)
+
+    else
+        min idx len
+
+
+stringCpSlice : Int -> Int -> String -> String
+stringCpSlice start end s =
+    let
+        len =
+            cpLengthPrim s
+
+        lo =
+            clampIndex start len
+
+        hi =
+            clampIndex end len
+    in
+    if hi <= lo then
+        ""
+
+    else
+        cpSlicePrim lo (hi - lo) s
+
+
+-- ByteString.slice: elm's (start, end) slice over BYTE offsets.
+stringByteSlice : Int -> Int -> String -> String
+stringByteSlice start end s =
+    let
+        len =
+            byteLengthPrim s
+
+        lo =
+            clampIndex start len
+
+        hi =
+            clampIndex end len
+    in
+    if hi <= lo then
+        ""
+
+    else
+        byteSlicePrim lo (hi - lo) s
+
+
+stringCpDropLeft : Int -> String -> String
+stringCpDropLeft n s =
+    if n <= 0 then
+        s
+
+    else
+        stringCpSlice n (cpLengthPrim s) s
+
+
+stringCpDropRight : Int -> String -> String
+stringCpDropRight n s =
+    if n <= 0 then
+        s
+
+    else
+        stringCpSlice 0 (cpLengthPrim s - n) s
+
+
+stringCpLeft : Int -> String -> String
+stringCpLeft n s =
+    if n < 1 then
+        ""
+
+    else
+        stringCpSlice 0 n s
+
+
+stringCpRight : Int -> String -> String
+stringCpRight n s =
+    let
+        len =
+            cpLengthPrim s
+    in
+    if n < 1 then
+        ""
+
+    else
+        stringCpSlice (len - n) len s
+
+
+stringCpUncons : String -> Maybe ( Char, String )
+stringCpUncons s =
+    let
+        len =
+            cpLengthPrim s
+    in
+    if len == 0 then
+        Nothing
+
+    else
+        Just ( cpSlicePrim 0 1 s, stringCpSlice 1 len s )
+
+
+stringCpAny : (Char -> Bool) -> String -> Bool
+stringCpAny f s =
+    any f (stringCpToList s)
+
+
+stringCpAll : (Char -> Bool) -> String -> Bool
+stringCpAll f s =
+    all f (stringCpToList s)
+
+
+stringCpFilter : (Char -> Bool) -> String -> String
+stringCpFilter f s =
+    stringFromList (filter f (stringCpToList s))
+
+
+stringCpFoldr : (Char -> b -> b) -> b -> String -> b
+stringCpFoldr f z s =
+    foldr f z (stringCpToList s)
+
+
+stringCpToLower : String -> String
+stringCpToLower s =
+    stringFromList (map charToLower (stringCpToList s))
+
+
+stringCpToUpper : String -> String
+stringCpToUpper s =
+    stringFromList (map charToUpper (stringCpToList s))
+
+
+-- A non-empty separator's own bytes are model-neutral (a valid UTF-8 separator
+-- matches only on code-point boundaries); the EMPTY separator is where the
+-- models differ: elm splits into one entry per CODE POINT.
+stringCpSplit : String -> String -> List String
+stringCpSplit sep s =
+    if byteLengthPrim sep == 0 then
+        stringCpToList s
+
+    else
+        stringSplit sep s
+
+
+stringCpIndexes : String -> String -> List Int
+stringCpIndexes sub s =
+    if byteLengthPrim sub == 0 then
+        []
+
+    else
+        map (cpIndexOfByte s) (stringIndexes sub s)
+
+
+-- The code-point index of a BYTE offset that sits on a code-point boundary
+-- (every offset stringIndexes returns does).
+cpIndexOfByte : String -> Int -> Int
+cpIndexOfByte s at =
+    cpLengthPrim (byteSlicePrim 0 at s)
+
+
+stringCpReplace : String -> String -> String -> String
+stringCpReplace before after s =
+    join after (stringCpSplit before s)
 
 
 -- ELM'S STABILITY IS THE CONTRACT: `_List_sort`/`_List_sortBy` are
@@ -2288,7 +2612,7 @@ parserIsSubChar isGood offset src =
     if b < 0 then
         -1
 
-    else if isGood (charFromCode b) then
+    else if isGood (byteCharFromCode b) then
         if b == 10 then
             -2
 
@@ -2333,7 +2657,7 @@ parserIsSubString : String -> Int -> Int -> Int -> String -> ( Int, Int, Int )
 parserIsSubString sub offset row col src =
     let
         n =
-            String.length sub
+            byteLengthPrim sub
     in
     if parserMatchesAt sub offset src 0 n then
         let
@@ -2360,7 +2684,7 @@ parserIsSubString sub offset row col src =
 -- kernel walks to `bigString.length` when `indexOf` misses, and so do we).
 parserFindSubString : String -> Int -> Int -> Int -> String -> ( Int, Int, Int )
 parserFindSubString sub offset row col src =
-    parserFindHelp sub (String.length sub) offset (String.length src - String.length sub) row col src
+    parserFindHelp sub (byteLengthPrim sub) offset (byteLengthPrim src - byteLengthPrim sub) row col src
 
 
 parserFindHelp : String -> Int -> Int -> Int -> Int -> Int -> String -> ( Int, Int, Int )
@@ -2368,7 +2692,7 @@ parserFindHelp sub n i end row col src =
     if i > end then
         let
             ( r2, c2 ) =
-                parserWalk i (String.length src) row col src
+                parserWalk i (byteLengthPrim src) row col src
         in
         ( -1, r2, c2 )
 

@@ -195,7 +195,7 @@ the whole of it.
 layoutOf : Flags -> Result String RtLayout.ValLayout
 layoutOf flags =
     if flags.wordWidth /= 32 && flags.wordWidth /= 64 then
-        Err ("qbe: QBE_WORDWIDTH=" ++ String.fromInt flags.wordWidth ++ " is not a word width (expected 32 or 64)")
+        Err ("qbe: QBE_WORDWIDTH=" ++ ByteString.fromInt flags.wordWidth ++ " is not a word width (expected 32 or 64)")
 
     else if flags.wordWidth == 32 then
         Ok RtLayout.word32Layout
@@ -1079,8 +1079,8 @@ renameType importer owner ty =
 
 renameTypeName : String -> String -> String -> String
 renameTypeName importer owner name =
-    if String.startsWith (importer ++ ".") name then
-        String.slice (String.length importer + 1) (String.length name) name
+    if ByteString.startsWith (importer ++ ".") name then
+        ByteString.slice (ByteString.length importer + 1) (ByteString.length name) name
 
     else if isDotted name then
         name
@@ -1105,11 +1105,11 @@ splitQualified name =
 
 splitQualifiedFrom : Int -> String -> Maybe ( String, String )
 splitQualifiedFrom i name =
-    if i >= String.length name then
+    if i >= ByteString.length name then
         Nothing
 
-    else if String.slice i (i + 1) name == "." then
-        Just ( String.slice 0 i name, String.slice (i + 1) (String.length name) name )
+    else if ByteString.slice i (i + 1) name == "." then
+        Just ( ByteString.slice 0 i name, ByteString.slice (i + 1) (ByteString.length name) name )
 
     else
         splitQualifiedFrom (i + 1) name
@@ -1224,7 +1224,7 @@ userCollisions globals modules =
         globalsSet =
             Set.fromList (Dict.keys globals)
     in
-    case firstMatch (\k -> String.startsWith "Rt." k) keys of
+    case firstMatch (\k -> ByteString.startsWith "Rt." k) keys of
         Just k ->
             -- (a) The reserved namespace holds the compiler's own runtime
             -- (`rt_`/`q_Rt_` lowering symbols) AND every DSL seat
@@ -1643,7 +1643,7 @@ groupSchemes : Env -> List MidModule.Unit -> GroupSchemes
 groupSchemes env units =
     let
         lifted =
-            List.map (\unit -> ( String.join "." unit.moduleName, Lift.liftFile unit.file )) units
+            List.map (\unit -> ( ByteString.join "." unit.moduleName, Lift.liftFile unit.file )) units
 
         env0 =
             List.foldl (\( _, f ) e -> Env.merge e (Env.collectFile f)) env lifted
@@ -2144,7 +2144,7 @@ dedupeClones m =
                                 rep =
                                     List.foldl
                                         (\f best ->
-                                            if String.length f.name < String.length best.name then
+                                            if ByteString.length f.name < ByteString.length best.name then
                                                 f
 
                                             else
@@ -2191,8 +2191,8 @@ is usually the group's SHORTEST name, so it usually is the representative.
 isMergeableClone : QbeIl.Func -> Bool
 isMergeableClone f =
     not f.export_
-        && String.startsWith "q_" f.name
-        && not (String.startsWith "q_defunc_x24" f.name)
+        && ByteString.startsWith "q_" f.name
+        && not (ByteString.startsWith "q_defunc_x24" f.name)
 
 
 {-| The source key: the name up to its FIRST `_x24` — the plan's cut, and
@@ -2205,7 +2205,7 @@ sees it (`tools/qbe-bootstrap.sh --emit-check`).
 -}
 cloneSource : String -> String
 cloneSource name =
-    String.fromList (cloneChars (String.toList name))
+    ByteString.fromList (cloneChars (ByteString.toList name))
 
 
 cloneChars : List Char -> List Char
@@ -2271,10 +2271,10 @@ canonicalClone f =
     let
         tempMap =
             Dict.fromList
-                (List.indexedMap (\i n -> ( n, "~" ++ String.fromInt i )) (Set.toList (funcTemps f)))
+                (List.indexedMap (\i n -> ( n, "~" ++ ByteString.fromInt i )) (Set.toList (funcTemps f)))
 
         labelMap =
-            Dict.fromList (List.indexedMap (\i b -> ( b.label, "@~" ++ String.fromInt i )) f.blocks)
+            Dict.fromList (List.indexedMap (\i b -> ( b.label, "@~" ++ ByteString.fromInt i )) f.blocks)
 
         sub name =
             Maybe.withDefault name (Dict.get name tempMap)
@@ -2620,7 +2620,7 @@ noteOf : Flags -> String -> String -> String -> String -> List String -> String
 noteOf flags census lowCensus mono affineNote applySites =
     let
         base =
-            String.join " "
+            ByteString.join " "
                 (List.filter (\part -> part /= "")
                     [ if flags.lowCensus then
                         lowCensus
@@ -2648,10 +2648,10 @@ noteOf flags census lowCensus mono affineNote applySites =
         base
 
     else if base == "" then
-        String.join "\n# " rows
+        ByteString.join "\n# " rows
 
     else
-        base ++ "\n# " ++ String.join "\n# " rows
+        base ++ "\n# " ++ ByteString.join "\n# " rows
 
 
 {-| The specialiser's ONE-LINE report, prepended to the emitted `.ssa` when
@@ -2688,7 +2688,7 @@ reserveRtName units =
                 first =
                     case offenders of
                         u :: _ ->
-                            String.join "." u.moduleName
+                            ByteString.join "." u.moduleName
 
                         [] ->
                             "?"
@@ -2761,7 +2761,7 @@ compileAllJoin globals units nodeTypesByModule refinedVarsByModule typeCtlLit =
             Dict.map (\_ entries -> QbeTypes.nodeTypeMapCensus entries) nodeTypesByModule
 
         unitTypes modName =
-            Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
+            Maybe.map Tuple.first (Dict.get (ByteString.join "." modName) typeMaps)
 
         -- The record-alias constructor table: built ONCE for the program and
         -- handed to every unit (an imported alias must resolve in the
@@ -2770,7 +2770,7 @@ compileAllJoin globals units nodeTypesByModule refinedVarsByModule typeCtlLit =
             MidModule.aliasCtorTable units
 
         unitConflicts modName =
-            Maybe.map Tuple.second (Dict.get (String.join "." modName) typeMaps)
+            Maybe.map Tuple.second (Dict.get (ByteString.join "." modName) typeMaps)
     in
     sequence
         (List.map
@@ -2821,7 +2821,7 @@ compileAllJoin globals units nodeTypesByModule refinedVarsByModule typeCtlLit =
                             -- refinement-touched".
                             let
                                 unitVars =
-                                    Maybe.withDefault [] (Dict.get (String.join "." modName) refinedVarsByModule)
+                                    Maybe.withDefault [] (Dict.get (ByteString.join "." modName) refinedVarsByModule)
                             in
                             if List.isEmpty unitVars then
                                 acc

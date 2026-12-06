@@ -181,7 +181,7 @@ defunStep d pass =
         counts =
             pass.counts
     in
-    if String.startsWith "Rt." d.key then
+    if ByteString.startsWith "Rt." d.key then
         { pass | counts = { counts | skippedReserved = counts.skippedReserved + 1 } }
 
     else
@@ -691,7 +691,7 @@ lift st counts cands binderId lam =
                     params2 =
                         lam.params
                             ++ List.indexedMap
-                                (\i freshId -> { id = freshId, name = "cap" ++ String.fromInt i })
+                                (\i freshId -> { id = freshId, name = "cap" ++ ByteString.fromInt i })
                                 freshIds
 
                     newDefun =
@@ -727,9 +727,9 @@ freshKey : String -> Int -> Set String -> ( String, Int )
 freshKey defunKey n keys =
     let
         key =
-            "defunc$" ++ defunKey ++ "$" ++ String.fromInt n
+            "defunc$" ++ defunKey ++ "$" ++ ByteString.fromInt n
     in
-    if Set.member key keys || String.startsWith "Rt." key then
+    if Set.member key keys || ByteString.startsWith "Rt." key then
         freshKey defunKey (n + 1) keys
 
     else

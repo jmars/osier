@@ -195,7 +195,7 @@ seatParams count =
         []
 
     else
-        { id = count, name = "p" ++ String.fromInt count } :: seatParams (count - 1)
+        { id = count, name = "p" ++ ByteString.fromInt count } :: seatParams (count - 1)
 
 
 -- ============================ HELPERS ============================

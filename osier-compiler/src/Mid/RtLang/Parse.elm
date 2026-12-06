@@ -439,7 +439,7 @@ ifExpTail =
 
 ifExpTailAt : Int -> String -> ParserFast.Parser (Exp -> Exp)
 ifExpTailAt offset src =
-    if String.slice offset (offset + 1) src == "?" then
+    if ByteString.slice offset (offset + 1) src == "?" then
         spelled "?"
             (ParserFast.map2
                 (\thn els test -> EIf test thn els)
@@ -487,7 +487,7 @@ opStep table operand =
     -- at the offset, never a `dropLeft` of the tail (that would copy the
     -- remaining input once per level per token -> O(n^2) over the file)
     ParserFast.offsetSourceAndThen
-        (\offset src -> opAt table operand (String.slice offset (offset + 3) src))
+        (\offset src -> opAt table operand (ByteString.slice offset (offset + 3) src))
 
 
 opAt : List ( String, Exp -> Exp -> Exp, String ) -> ParserFast.Parser Exp -> String -> ParserFast.Parser (Exp -> Exp)
@@ -500,8 +500,8 @@ opAt table operand peek3 =
 
         ( sym, mk, banned ) :: rest ->
             if
-                String.startsWith sym peek3
-                    && not (banned /= "" && String.startsWith banned (String.slice (String.length sym) 3 peek3))
+                ByteString.startsWith sym peek3
+                    && not (banned /= "" && ByteString.startsWith banned (ByteString.slice (ByteString.length sym) 3 peek3))
             then
                 opStepArm mk sym operand
 
@@ -613,12 +613,12 @@ postfixStep =
 
 postfixStepAt : Int -> String -> ParserFast.Parser (Exp -> Exp)
 postfixStepAt offset src =
-    case String.slice offset (offset + 2) src of
+    case ByteString.slice offset (offset + 2) src of
         "->" ->
             spelled "->" (ParserFast.map (\f lhs -> EField lhs f) postfixFieldName)
 
         _ ->
-            case String.slice offset (offset + 1) src of
+            case ByteString.slice offset (offset + 1) src of
                 "." ->
                     spelled "." (ParserFast.map (\f lhs -> EField lhs f) postfixFieldName)
 
@@ -676,7 +676,7 @@ postfixFieldNameAt offset src =
                     ParserFast.problem ("expected a field name, found `" ++ tok ++ "`")
 
         Nothing ->
-            ParserFast.problem ("expected a field name, found `" ++ String.slice offset (offset + 1) src ++ "`")
+            ParserFast.problem ("expected a field name, found `" ++ ByteString.slice offset (offset + 1) src ++ "`")
 
 
 {-| The part of a token BEFORE its first dot — a peek, no state advance
@@ -698,12 +698,12 @@ firstSegment tok =
         Nothing
 
     else
-        Just (String.slice 0 n tok)
+        Just (ByteString.slice 0 n tok)
 
 
 dotIndex : Int -> String -> Int
 dotIndex i s =
-    case String.slice i (i + 1) s of
+    case ByteString.slice i (i + 1) s of
         "" ->
             -1
 
@@ -816,7 +816,7 @@ atomNoCall =
 
 atomAt : Bool -> Int -> String -> ParserFast.Parser Exp
 atomAt allowCall offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "(" ->
             -- midc-converge S3: `(T)e` is a CAST when the parens hold a
             -- cast target and an atom follows; otherwise this is the
@@ -944,8 +944,8 @@ castParenProbe =
                         -- `ParserFast.run` refuses a parser that leaves input
                         -- (it is a whole-string runner, MEASURED: an
                         -- unconsumed tail answers `ExpectingEnd`).
-                        ParserFast.symbol (String.slice o (String.length s) s)
-                            (String.slice o (o + 1) s)
+                        ParserFast.symbol (ByteString.slice o (ByteString.length s) s)
+                            (ByteString.slice o (o + 1) s)
                     )
                 )
             )
@@ -954,7 +954,7 @@ castParenProbe =
 
 castParenAt : Int -> String -> Maybe Type
 castParenAt offset src =
-    case ParserFast.run castParenProbe (String.slice offset (offset + 64) src) of
+    case ParserFast.run castParenProbe (ByteString.slice offset (offset + 64) src) of
         Ok ( ty, next ) ->
             if isCastOperandStart next then
                 Just ty
@@ -1094,9 +1094,9 @@ followedByParen : Int -> String -> String -> Bool
 followedByParen offset tok src =
     let
         at =
-            skipWsCommentsAt (offset + String.length tok) src
+            skipWsCommentsAt (offset + ByteString.length tok) src
     in
-    String.slice at (at + 1) src == "("
+    ByteString.slice at (at + 1) src == "("
 
 
 {-| `sym(args)` / `Mod.name(args)` — the C call spelling (S2), committed
@@ -1154,12 +1154,12 @@ spelling is `-2` for a literal, `-x` for an operator).
 -}
 negAtom : Int -> String -> ParserFast.Parser Exp
 negAtom offset src =
-    case String.slice offset (offset + 2) src of
+    case ByteString.slice offset (offset + 2) src of
         "--" ->
             ParserFast.problem noDoubleMinusMsg
 
         _ ->
-            case String.slice (offset + 1) (offset + 2) src of
+            case ByteString.slice (offset + 1) (offset + 2) src of
                 "" ->
                     ParserFast.problem noUnaryMinusMsg
 
@@ -1349,7 +1349,7 @@ stringChunk =
 
 stringChunkAt : Int -> String -> ParserFast.Parser String
 stringChunkAt offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "" ->
             ParserFast.problem "unterminated string literal"
 
@@ -1375,7 +1375,7 @@ reject, never a silent pass-through.
 -}
 escapeAt : Int -> String -> ParserFast.Parser String
 escapeAt offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "n" ->
             spelled "n" (succeed "\n")
 
@@ -1509,7 +1509,7 @@ charCode =
 
 charCodeAt : Int -> String -> ParserFast.Parser Int
 charCodeAt offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "" ->
             ParserFast.problem "unterminated character literal"
 
@@ -1533,7 +1533,7 @@ exactly one character.
 -}
 charOf : String -> Char
 charOf s =
-    case String.toList s of
+    case ByteString.toList s of
         c :: _ ->
             c
 
@@ -1546,7 +1546,7 @@ escapes plus `'` (which a string has no need to escape).
 -}
 charEscapeAt : Int -> String -> ParserFast.Parser Int
 charEscapeAt offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "n" ->
             spelled "n" (succeed 10)
 
@@ -2389,7 +2389,7 @@ memberAt offset src =
                 after =
                     skipWsCommentsAt (at + len) src
             in
-            if String.slice after (after + 1) src == "{" then
+            if ByteString.slice after (after + 1) src == "{" then
                 skipWsCommentsFollowedBy unionBlock
 
             else
@@ -2465,7 +2465,7 @@ fieldTypeAt offset src =
                         after =
                             skipWsCommentsAt (offset + len) src
                     in
-                    if String.slice after (after + 1) src == "[" then
+                    if ByteString.slice after (after + 1) src == "[" then
                         ParserFast.problem
                             ("`"
                                 ++ tok
@@ -2709,7 +2709,7 @@ markerAt offset src =
         at =
             skipWsCommentsAt offset src
     in
-    if String.slice at (at + 1) src == "!" then
+    if ByteString.slice at (at + 1) src == "!" then
         -- `spelled "!"` COMMITS (a `!` in marker position is a marker, so an
         -- unknown name must be a LOUD reject, never a silent hand-back that
         -- leaves `!bogus` as trailing junk).
@@ -2813,7 +2813,7 @@ oarrowTailAt offset src =
         at =
             skipWsCommentsAt offset src
     in
-    if String.slice at (at + 2) src == "->" then
+    if ByteString.slice at (at + 2) src == "->" then
         spelled "->" (ParserFast.map (\b a -> OArrow a b) otype)
 
     else
@@ -2838,7 +2838,7 @@ oatomAt offset src =
         at =
             skipWsCommentsAt offset src
     in
-    case String.slice at (at + 1) src of
+    case ByteString.slice at (at + 1) src of
         "(" ->
             spelled "(" (ParserFast.map2 (\ty _ -> ty) otype (spelled ")" (succeed ())))
 
@@ -2959,7 +2959,7 @@ atoms `val`/`float`/`word`); digits are rejected at the call site.
 -}
 isUpperName : String -> Bool
 isUpperName tok =
-    case String.toList (String.slice 0 1 tok) of
+    case ByteString.toList (ByteString.slice 0 1 tok) of
         c :: _ ->
             Char.isUpper c
 
@@ -2972,7 +2972,7 @@ isUpperName tok =
 -}
 isLowerName : String -> Bool
 isLowerName tok =
-    case String.toList (String.slice 0 1 tok) of
+    case ByteString.toList (ByteString.slice 0 1 tok) of
         c :: _ ->
             Char.isLower c || c == '_'
 
@@ -3003,7 +3003,7 @@ defunAt offset src =
         at =
             skipWsCommentsAt offset src
     in
-    if String.slice at (at + 1) src == "@" then
+    if ByteString.slice at (at + 1) src == "@" then
         skipWsCommentsFollowedBy defunCore
 
     else
@@ -3028,7 +3028,7 @@ skipWsCommentsAt n src =
     in
     case commentAt afterWs src of
         Just comment ->
-            skipWsCommentsAt (afterWs + String.length comment) src
+            skipWsCommentsAt (afterWs + ByteString.length comment) src
 
         Nothing ->
             afterWs
@@ -3036,7 +3036,7 @@ skipWsCommentsAt n src =
 
 skipSpaces : Int -> String -> Int
 skipSpaces n src =
-    case String.slice n (n + 1) src of
+    case ByteString.slice n (n + 1) src of
         " " ->
             skipSpaces (n + 1) src
 
@@ -3061,8 +3061,8 @@ and the parser (`commentOr`), so the two can never disagree.
 -}
 commentAt : Int -> String -> Maybe String
 commentAt offset src =
-    if String.slice offset (offset + 2) src == "//" && not (tokenCharBefore offset src) then
-        Just (String.slice offset (commentEnd offset src) src)
+    if ByteString.slice offset (offset + 2) src == "//" && not (tokenCharBefore offset src) then
+        Just (ByteString.slice offset (commentEnd offset src) src)
 
     else
         Nothing
@@ -3070,7 +3070,7 @@ commentAt offset src =
 
 tokenCharBefore : Int -> String -> Bool
 tokenCharBefore offset src =
-    offset > 0 && String.any isTokenChar (String.slice (offset - 1) offset src)
+    offset > 0 && ByteString.any isTokenChar (ByteString.slice (offset - 1) offset src)
 
 
 {-| The offset of the newline (or CR, or the end of input) that ends the
@@ -3079,7 +3079,7 @@ whitespace the vendored skipper owns, so row/column stay correct).
 -}
 commentEnd : Int -> String -> Int
 commentEnd n src =
-    case String.slice n (n + 1) src of
+    case ByteString.slice n (n + 1) src of
         "\n" ->
             n
 
@@ -3103,7 +3103,7 @@ defunCore =
 
 defunCoreAt : Int -> String -> ParserFast.Parser Defun
 defunCoreAt offset src =
-    case String.slice offset (offset + 1) src of
+    case ByteString.slice offset (offset + 1) src of
         "@" ->
             ParserFast.map2
                 (\guards defunOf -> defunOf guards)
@@ -3135,7 +3135,7 @@ moreFlagGuardsAt offset src =
         at =
             skipSpaces offset src
     in
-    if String.slice at (at + 1) src == "@" then
+    if ByteString.slice at (at + 1) src == "@" then
         skipWsCommentsFollowedBy
             (ParserFast.map2 (::) flagGuard moreFlagGuards)
 
@@ -3153,7 +3153,7 @@ flagGuard =
     spelled "@"
         (ParserFast.offsetSourceAndThen
             (\offset src ->
-                case String.slice offset (offset + 1) src of
+                case ByteString.slice offset (offset + 1) src of
                     "!" ->
                         spelled "!" (ParserFast.map GuardNot flagName)
 
@@ -3273,7 +3273,7 @@ paramList =
 paramListAt : Int -> String -> ParserFast.Parser (List Param)
 paramListAt offset src =
     -- entered right after `(` (spelled consumed its trailing whitespace)
-    if String.slice offset (offset + 1) src == ")" then
+    if ByteString.slice offset (offset + 1) src == ")" then
         succeed []
 
     else
@@ -3354,7 +3354,7 @@ dimsSuffix : ParserFast.Parser (List Int)
 dimsSuffix =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "[" then
+            if ByteString.slice offset (offset + 1) src == "[" then
                 ParserFast.loopWhileSucceeds dimGroup [] (\d acc -> acc ++ [ d ]) identity
 
             else
@@ -3379,7 +3379,7 @@ dimGroup =
 -}
 baseTypeAt : Int -> String -> ParserFast.Parser Type
 baseTypeAt offset src =
-    if String.slice offset (offset + 1) src == "*" then
+    if ByteString.slice offset (offset + 1) src == "*" then
         ParserFast.map TPtr (spelled "*" ptrPointee)
 
     else
@@ -3707,7 +3707,7 @@ itemStepAt offset src =
             -- starts a POINTER-TYPED BIND (`*S r = e;` — the plan's
             -- view-cast spelling), never a deref statement (a deref-discard
             -- is meaningless, and v1 has no `*p = e;`).
-            case String.slice offset (offset + 1) src of
+            case ByteString.slice offset (offset + 1) src of
                 "}" ->
                     ParserFast.problem "end of block"
 
@@ -3875,7 +3875,7 @@ stmtTail : ParserFast.Parser StmtTail
 stmtTail =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "=" then
+            if ByteString.slice offset (offset + 1) src == "=" then
                 spelled "=" (ParserFast.map TailStore expSemi)
 
             else
@@ -3956,7 +3956,7 @@ bindOrArray : Type -> ParserFast.Parser Stmt
 bindOrArray ty =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "[" then
+            if ByteString.slice offset (offset + 1) src == "[" then
                 ParserFast.map3
                     (\dims name init ->
                         SArrayBind { aty = applyDims ty dims, name = name, init = init }
@@ -3980,7 +3980,7 @@ arrayInitTail : ParserFast.Parser ArrayInit
 arrayInitTail =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            case String.slice offset (offset + 1) src of
+            case ByteString.slice offset (offset + 1) src of
                 ";" ->
                     spelled ";" (succeed AInitZero)
 
@@ -4003,7 +4003,7 @@ arrayInit : ParserFast.Parser ArrayInit
 arrayInit =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "{" then
+            if ByteString.slice offset (offset + 1) src == "{" then
                 ParserFast.map2
                     (\els _ -> AInitFull els)
                     (spelled "{" arrayElemList)
@@ -4059,7 +4059,7 @@ B2 landed.  One peek, two committed arms — the token was already consumed by
 -}
 afterStructNameAt : Int -> String -> ParserFast.Parser (String -> Stmt)
 afterStructNameAt offset src =
-    if String.slice offset (offset + 1) src == "[" then
+    if ByteString.slice offset (offset + 1) src == "[" then
         ParserFast.map3
             (\dims name init sname ->
                 SArrayBind { aty = applyDims (TStruct sname) dims, name = name, init = init }
@@ -4083,7 +4083,7 @@ structInitTail : ParserFast.Parser StructInit
 structInitTail =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            case String.slice offset (offset + 1) src of
+            case ByteString.slice offset (offset + 1) src of
                 ";" ->
                     spelled ";" (succeed InitZero)
 
@@ -4100,7 +4100,7 @@ structInit : ParserFast.Parser StructInit
 structInit =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "{" then
+            if ByteString.slice offset (offset + 1) src == "{" then
                 -- the brace list is a STATEMENT's operand, so it carries the
                 -- statement's `;` — `S s = { a = 1; };` (the `}` closes the
                 -- list, the `;` closes the statement)
@@ -4219,7 +4219,7 @@ forInit : ParserFast.Parser (Maybe (Located Stmt))
 forInit =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == ";" then
+            if ByteString.slice offset (offset + 1) src == ";" then
                 -- an EMPTY init: `for (; c; step)` — the separator is still
                 -- the head's, so consume it here
                 spelled ";" (succeed Nothing)
@@ -4241,7 +4241,7 @@ forStep : ParserFast.Parser (Maybe (Located Stmt))
 forStep =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == ")" then
+            if ByteString.slice offset (offset + 1) src == ")" then
                 succeed Nothing
 
             else
@@ -4265,7 +4265,7 @@ forStepTail : ParserFast.Parser StmtTail
 forStepTail =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "=" then
+            if ByteString.slice offset (offset + 1) src == "=" then
                 spelled "="
                     (ParserFast.map TailStore
                         (ParserFast.map2 (\e _ -> e) expression forStepEnd)
@@ -4280,7 +4280,7 @@ forStepEnd : ParserFast.Parser ()
 forStepEnd =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == ")" then
+            if ByteString.slice offset (offset + 1) src == ")" then
                 succeed ()
 
             else
@@ -4318,7 +4318,7 @@ forHeadStmt =
                         stmtExp
 
                 Nothing ->
-                    if String.slice offset (offset + 1) src == "*" then
+                    if ByteString.slice offset (offset + 1) src == "*" then
                         ptrBindStmt
 
                     else
@@ -4341,7 +4341,7 @@ ifItem =
         ifTail
         (ParserFast.offsetSourceAndThen
             (\offset src ->
-                if String.slice offset (offset + 1) src == "}" then
+                if ByteString.slice offset (offset + 1) src == "}" then
                     succeed
                         (\( cond, thn, els ) -> ITermEnd (TIf cond thn els))
 
@@ -4396,7 +4396,7 @@ elseTail =
                     ParserFast.map Just (spelled "else" elseBody)
 
                 Just ( tok, _ ) ->
-                    if String.startsWith "else" tok then
+                    if ByteString.startsWith "else" tok then
                         commit
                             (ParserFast.problem
                                 ("`" ++ tok ++ "` is not a keyword — write `else if (cond) {..}` with a space, or `else {..}`")
@@ -4425,7 +4425,7 @@ elseBody =
                     elseifChain offset
 
                 _ ->
-                    if String.slice offset (offset + 1) src == "{" then
+                    if ByteString.slice offset (offset + 1) src == "{" then
                         block
 
                     else
@@ -4463,7 +4463,7 @@ parenCond : ParserFast.Parser Exp
 parenCond =
     ParserFast.offsetSourceAndThen
         (\offset src ->
-            if String.slice offset (offset + 1) src == "(" then
+            if ByteString.slice offset (offset + 1) src == "(" then
                 spelled "(" expression
 
             else
@@ -4624,12 +4624,12 @@ tokenAtHelp start n src =
     -- O(n): ONE char per step via an O(1) slice, offset threaded forward
     -- (a `toList` of the tail here — the pre-fix form — walks and copies
     -- the whole remaining input per character, O(n^2) over the file)
-    case String.slice n (n + 1) src of
+    case ByteString.slice n (n + 1) src of
         "" ->
             finishedToken start n src
 
         c ->
-            if String.any isTokenChar c then
+            if ByteString.any isTokenChar c then
                 tokenAtHelp start (n + 1) src
 
             else
@@ -4642,7 +4642,7 @@ finishedToken start n src =
         Nothing
 
     else
-        Just ( String.slice start n src, n - start )
+        Just ( ByteString.slice start n src, n - start )
 
 
 {-| Does the (1-char slice) start a token?  List-shaped because a slice
@@ -4650,7 +4650,7 @@ can carry half a 2-part UTF-16 unit.
 -}
 isTokenStart : String -> Bool
 isTokenStart s =
-    case String.toList s of
+    case ByteString.toList s of
         [ c ] ->
             Char.isAlpha c || Char.isDigit c || c == '_'
 
@@ -4677,12 +4677,12 @@ typeTokenAtOff start src =
 
 typeTokenHelp : Int -> Int -> String -> Maybe ( String, Int )
 typeTokenHelp start n src =
-    case String.slice n (n + 1) src of
+    case ByteString.slice n (n + 1) src of
         "" ->
             finishedToken start n src
 
         c ->
-            if String.any isTypeChar c then
+            if ByteString.any isTypeChar c then
                 typeTokenHelp start (n + 1) src
 
             else
@@ -4712,12 +4712,12 @@ keyTokenAtOff start src =
 
 keyTokenHelp : Int -> Int -> String -> Maybe ( String, Int )
 keyTokenHelp start n src =
-    case String.slice n (n + 1) src of
+    case ByteString.slice n (n + 1) src of
         "" ->
             finishedToken start n src
 
         c ->
-            if String.any isKeyChar c then
+            if ByteString.any isKeyChar c then
                 keyTokenHelp start (n + 1) src
 
             else
@@ -4735,7 +4735,7 @@ WHOLE token here would be O(token length) — allowed but pointless).
 -}
 isNumberToken : String -> Bool
 isNumberToken tok =
-    case String.toList (String.slice 0 1 tok) of
+    case ByteString.toList (ByteString.slice 0 1 tok) of
         c :: _ ->
             Char.isDigit c
 
@@ -4745,7 +4745,7 @@ isNumberToken tok =
 
 hasDot : String -> Bool
 hasDot s =
-    String.any (\c -> c == '.') s
+    ByteString.any (\c -> c == '.') s
 
 
 {-| A plain name: starts alpha/underscore, no dots (C-style symbols,
@@ -4753,7 +4753,7 @@ binder names).
 -}
 isPlainName : String -> Bool
 isPlainName tok =
-    case String.toList tok of
+    case ByteString.toList tok of
         c :: _ ->
             isNameStartChar c && not (hasDot tok)
 
@@ -4778,7 +4778,7 @@ well-formed but unresolvable key is J2's reject, not the lexer's.
 -}
 isValidKey : String -> Bool
 isValidKey tok =
-    keySeg (String.toList tok)
+    keySeg (ByteString.toList tok)
 
 
 {-| One segment — a non-empty `keySegRun` — then either the end of the
@@ -4840,7 +4840,7 @@ which is exactly why the check is list-shaped.)
 -}
 isSurfaceChar : String -> Bool
 isSurfaceChar s =
-    case String.toList s of
+    case ByteString.toList s of
         [ c ] ->
             let
                 code =
@@ -4854,9 +4854,9 @@ isSurfaceChar s =
 
 surfaceCharReport : String -> String
 surfaceCharReport s =
-    case String.toList s of
+    case ByteString.toList s of
         [ c ] ->
-            " code " ++ String.fromInt (Char.toCode c)
+            " code " ++ ByteString.fromInt (Char.toCode c)
 
         _ ->
             " a 2-part UTF-16 unit"
@@ -4901,7 +4901,7 @@ parseError src deadEnds =
             in
             { tag = "PARSE"
             , title = Error.titleFor "PARSE"
-            , rule = String.join "; " (List.map (\d -> problemText d.problem) deadEnds)
+            , rule = ByteString.join "; " (List.map (\d -> problemText d.problem) deadEnds)
             , hint = Nothing
             , key = Nothing
             , span = Just { start = at, end = at }
@@ -4930,7 +4930,7 @@ deadEndLabel : List DeadEnd -> String
 deadEndLabel deadEnds =
     case deadEnds of
         de :: _ ->
-            String.fromInt de.row ++ ":" ++ String.fromInt de.col
+            ByteString.fromInt de.row ++ ":" ++ ByteString.fromInt de.col
 
         [] ->
             ""
@@ -4950,8 +4950,8 @@ offsetOfRowCol : String -> Int -> Int -> Int
 offsetOfRowCol src row col =
     let
         lineStart =
-            String.length
-                (String.join "\n" (List.take (max 0 (row - 1)) (splitLines src)))
+            ByteString.length
+                (ByteString.join "\n" (List.take (max 0 (row - 1)) (splitLines src)))
                 + (if row <= 1 then
                     0
 
@@ -4959,7 +4959,7 @@ offsetOfRowCol src row col =
                     1
                   )
     in
-    min (String.length src) (lineStart + max 0 (col - 1))
+    min (ByteString.length src) (lineStart + max 0 (col - 1))
 
 
 {-| One dead end as the COMPACT `row:col: message` fragment. NOT the lane's
@@ -4970,7 +4970,7 @@ in the sentence and a banner would nest a second render inside the rule.
 -}
 deadEndToString : DeadEnd -> String
 deadEndToString de =
-    String.fromInt de.row ++ ":" ++ String.fromInt de.col ++ ": " ++ problemText de.problem
+    ByteString.fromInt de.row ++ ":" ++ ByteString.fromInt de.col ++ ": " ++ problemText de.problem
 
 
 {-| What the parser expected, per `Problem` shape — all 14 kept distinct, so a

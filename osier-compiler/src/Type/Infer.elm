@@ -950,10 +950,10 @@ instancesInScope env self imports =
             List.concat (Dict.values env.instances)
 
         selfStr =
-            String.join "." self
+            ByteString.join "." self
 
         preludeStr =
-            String.join "." LowerModule.preludeModuleName
+            ByteString.join "." LowerModule.preludeModuleName
 
         own =
             List.filter (\row -> row.modName == selfStr) all
@@ -974,7 +974,7 @@ importedInstances all node =
             Node.value node
 
         modName =
-            String.join "." (Node.value imp.moduleName)
+            ByteString.join "." (Node.value imp.moduleName)
 
         rows =
             List.filter (\row -> row.modName == modName) all
@@ -1207,7 +1207,7 @@ infixImplFor ctx op =
             joinName ctx.self
 
         foreign =
-            List.filter (\impl -> not (String.startsWith (selfStr ++ ".") impl)) impls
+            List.filter (\impl -> not (ByteString.startsWith (selfStr ++ ".") impl)) impls
 
         ordered =
             case foreign of
@@ -1464,7 +1464,7 @@ inferExprGo ctx (Node range expr) =
         RecordAccessFunction name ->
             let
                 field =
-                    String.dropLeft 1 name
+                    ByteString.dropLeft 1 name
             in
             let* a = fresh KType FNone in
             fresh KRow FNone
@@ -1890,14 +1890,14 @@ searchRefusal range target tried modelLabels =
         ("cannot synthesize a term of type "
             ++ Synth.renderType target
             ++ " after depth "
-            ++ String.fromInt Synth.depthLimit
+            ++ ByteString.fromInt Synth.depthLimit
             ++ " - candidates tried: "
             ++ Synth.describeCandidates tried
             ++ (if List.isEmpty modelLabels then
                     ""
 
                 else
-                    " + model: " ++ String.join ", " modelLabels
+                    " + model: " ++ ByteString.join ", " modelLabels
                )
         )
         ""
@@ -2946,7 +2946,7 @@ labelString (Node _ e) =
             Just s
 
         CharLiteral c ->
-            Just (String.fromChar c)
+            Just (ByteString.fromChar c)
 
         _ ->
             Nothing
@@ -5553,7 +5553,7 @@ resolveOne ctx fallback range constraintType state =
                             ("no instance for "
                                 ++ Rep.pretty zt
                                 ++ " matches "
-                                ++ String.join ", " (List.map candidateShape candidates)
+                                ++ ByteString.join ", " (List.map candidateShape candidates)
                             )
                             ""
                         )
@@ -5564,7 +5564,7 @@ resolveOne ctx fallback range constraintType state =
                     ("ambiguous instance for "
                         ++ Rep.pretty zt
                         ++ ": "
-                        ++ String.join ", " (List.map .modName many)
+                        ++ ByteString.join ", " (List.map .modName many)
                     )
                     ""
                 )
@@ -6071,7 +6071,7 @@ labelBinderHint binders declared =
                 else
                     " are LABEL VARIABLES"
         in
-        " — " ++ String.join ", " quoted ++ verbs ++ " here: the signature's `type … .` prefix binds the name and its `Label` term names it, so the annotation's record field of that name is the label variable, not the literal field. Rename one of the two, or read the field with `getField`"
+        " — " ++ ByteString.join ", " quoted ++ verbs ++ " here: the signature's `type … .` prefix binds the name and its `Label` term names it, so the annotation's record field of that name is the label variable, not the literal field. Rename one of the two, or read the field with `getField`"
 
 
 {-| Every label variable that occurs in a record's FIELD position (the shape
@@ -6660,7 +6660,7 @@ recordRemoveArgs nodes =
                     Just ( Node (Node.range labelNode) (Literal s), recNode )
 
                 ( FunctionOrValue [ "Record" ] "remove", CharLiteral c ) ->
-                    Just ( Node (Node.range labelNode) (Literal (String.fromChar c)), recNode )
+                    Just ( Node (Node.range labelNode) (Literal (ByteString.fromChar c)), recNode )
 
                 _ ->
                     Nothing
@@ -6735,7 +6735,7 @@ nodeString (Node _ s) =
 
 joinName : List String -> String
 joinName =
-    String.join "."
+    ByteString.join "."
 
 
 {-| A node identity key: the node's FULL range (start + end).  The START alone
@@ -6748,13 +6748,13 @@ type alias NodeKey =
 
 keyOf : Range -> NodeKey
 keyOf range =
-    String.fromInt range.start.row
+    ByteString.fromInt range.start.row
         ++ ":"
-        ++ String.fromInt range.start.column
+        ++ ByteString.fromInt range.start.column
         ++ "-"
-        ++ String.fromInt range.end.row
+        ++ ByteString.fromInt range.end.row
         ++ ":"
-        ++ String.fromInt range.end.column
+        ++ ByteString.fromInt range.end.column
 
 
 memberById : Int -> List VarId -> Bool
