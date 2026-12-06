@@ -1112,6 +1112,26 @@ is a one-line answer rather than a mystery:
   local is `word`/`int`, so `i32 x = 5;` is the parser's own type reject naming the
   admissible set (`Parse.elm:3244`).
 
+### 6.1 A four-byte-word native build has ONE link rule
+
+`QBE_WORDWIDTH=32` makes a Value word four bytes, and a raw heap/static address then
+travels as an i29 fixnum — so the program's static data must sit below 2^28. A PIE link
+puts `.data` at `0x55…`, above 2^32: every `mknum!` of a static pointer fails its assert,
+and if the diagnostic path itself boxes that pointer the failure cannot be reported.
+**Link a four-byte-word module with `-no-pie`**; every cc site in this tree does
+(`tools/qbe/qbe-mk.sh:95-98`, `tools/test-runner/runner.js:1003`,
+`tools/qbe/qbe-selfhost.sh:266-269`) except `tools/qbe-bootstrap.sh:313/:474`, which
+build the native compiler and are the seats to add it to.
+
+The runtime is the backstop and it now works: `Rt.gcInit` refuses static data ≥ 256 MiB
+by name and `Rt.main` refuses a driver block above 2^32 by name, and `Rt.die`/`Rt.halt`
+compute their message length with `strlen` on the raw word instead of boxing the message
+pointer — before that fix a PIE-linked four-byte-word build died `rc 139` inside
+`q_Rt_x2edie` (infinite recursion: the assert's own failure arm calls `Rt.die`, which
+asserted the same pointer) with no message at all. MEASURED on a `main = 100 // 7`
+module: before, SIGSEGV rc 139; after, `qbe-rt: the driver's entry block is above 2^32 …
+raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm`, rc 1.
+
 ---
 
 ## 7. Where to look
