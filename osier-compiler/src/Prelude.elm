@@ -2257,10 +2257,13 @@ stringCpToListGo s i n =
 
 
 -- The UTF-8 sequence width from the lead byte, clamped to the bytes that
--- remain.  Invalid leads (continuation bytes, 0xC0/0xC1, > 0xF4) are ONE byte,
--- exactly the runtime seats' rule ("a code point starts at every
--- non-continuation byte"), so a Char from String.toList is always a whole
--- sequence for valid UTF-8 and a single byte for malformed input.
+-- remain.  Invalid leads (continuation bytes, 0xC0/0xC1, > 0xF4) are ONE byte.
+-- THIS IS THE ONE RULE BOTH SIDES USE (w680): runtime.mid's Rt.cp-length and
+-- Rt.cp-index walk with this same width function, so a lone continuation byte
+-- is one 1-byte code point on both sides and String.length agrees with
+-- List.length (String.toList) on malformed input.  A Char from String.toList is
+-- therefore always a whole sequence for valid UTF-8 and a single byte (or the
+-- bytes that remain of a truncated sequence) for malformed input.
 utf8WidthAt : String -> Int -> Int -> Int
 utf8WidthAt s i n =
     let
