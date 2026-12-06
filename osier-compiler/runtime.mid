@@ -1029,6 +1029,34 @@ struct HostDir {
 // correct for this call (its `int` result is ignored; the OUT parameter is a
 // timespec pointer).  Adding the declaration + deleting the row belongs to
 // whoever re-freezes the corpus.
+// ============== THE OVERSIZED-LITERAL SPELLING (W32-LITERAL) ==============
+// NO LITERAL ABOVE 2^31-1 MAY BE TYPED IN THIS FILE.  The frontend's exact bound
+// is the signed i32 word on a 4-byte host (`ParserFast.maxExactInteger`, W5/w692),
+// so a self-hosted w32 compiler refuses the whole runtime with "integer literal
+// ... cannot be represented exactly" at the first one it meets.  The VALUE is
+// still needed at both widths, and the spelling that carries it is ARITHMETIC
+// OVER IN-RANGE PARTS — never a shift (`>>> 32` is masked, MEASURED, W64-LIT) and
+// never the wide literal back:
+//
+//   2^32       1073741824 * 4              2^32 - 1   2147483647 * 2 + 1
+//   2^33       1073741824 * 8              3 * 2^32   1073741824 * 12
+//   packed ASCII (a 47-bit word)  lo + hi * 1073741824 * 4,  hi = value >> 32,
+//                                 lo = value & 0xFFFFFFFF  (both < 2^31)
+//
+// EXACT AT EVERY WIDTH, MEASURED, not argued: these operands are lifted to the
+// HOST word (`l` / i64), because `wload`/`wstore` are the `UnitMachine` nodes and
+// their stride is 8 bytes at BOTH widths (tests/elm-fixtures/W32VUnitMid.mid's
+// own note, re-measured on this unit's emitted IL at QBE_WORDWIDTH=32:
+// `storel 113723913172083`, and `region->magic` is a `loadl` + `ceql` against
+// the full constant).  `1073741824 * 4` therefore emits `=l mul` and is 2^32 at
+// w32 as well as at w64; the probe that re-derives each constant through a
+// division and a mask answers the exact halves on native w64, native w32 AND
+// js/wasm w32.
+//
+// THE MASKS ARE THE ONE PLACE THE READING CHANGES WITH WIDTH, AND IT MUST: `x` &
+// 0xFFFFFFFF is the IDENTITY at 4 bytes and the low-half extractor at 8, which
+// is exactly what the respelled `2147483647 * 2 + 1` gives at each width.  The
+// 8-byte-word seats that hold PACKED ASCII are named at each site below.
 defun Rt.getpid(dummy : val) -> val {
   return mknum(rawcall getpid());
 }
@@ -2839,11 +2867,11 @@ defun Rt.open(path : val, dir : val) -> val {
         // `1 > 1` was FALSE, `read-byte` took the FILE arm on the registry
         // INDEX as an fd (fd 0 = stdin) and answered -1 — a silent wrong byte,
         // rc 0, on `fdstream`'s string-stream probe.
-        return call Rt.mkStream(mknum(idx), mknum(1 + 4294967296));
+        return call Rt.mkStream(mknum(idx), mknum(1 + (1073741824 * 4)));
       }
       return false;
     }
-    return call Rt.mkStream(mknum(fd), mknum(1 + 4294967296 * 0));
+    return call Rt.mkStream(mknum(fd), mknum(1 + (1073741824 * 4) * 0));
   } else {
     if (call Rt.=(dir, "out")) {
       word len = len32(path);
@@ -3344,7 +3372,7 @@ wstore(arr, 2 + i, 0);
 wstore(cnt, 0, i + 1);
 if (mkbool(s != 0)) {
 word copy = rawcall strdup(s);
-if (mkbool(copy >= 4294967296)) {
+if (mkbool(copy >= (1073741824 * 4))) {
 call Rt.die(rawstr("qbe-rt: an *argv* string copy is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
 return 0;
 } else {
@@ -3368,7 +3396,7 @@ recur(src, arr, n, cnt);
 // other 4-byte loop, keeps its state in a malloc'd word for the same reason.
 defun Rt.argvLowCopy(argv : word, nargs : word) -> word {
 word arr = rawcall malloc((nargs + 2) * 8);
-if (mkbool(arr >= 4294967296)) {
+if (mkbool(arr >= (1073741824 * 4))) {
 call Rt.die(rawstr("qbe-rt: the *argv* pointer-array copy is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
 return 0;
 }
@@ -3422,7 +3450,7 @@ defun Rt.argvInstall(modeN : val, nargsN : val, argvN : val) -> val {
   // `mknil` rather than `0` because this defun returns `val` and `return 0` is
   // REFUSED (MEASURED, the w32 splice: "return is word but '-> val' is declared
   // [Rt.argvInstall: J6]").
-  val tabBad = if (tab >= 4294967296) {
+  val tabBad = if (tab >= (1073741824 * 4)) {
     call Rt.die(rawstr("qbe-rt: the values table is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
     return mknil;
   } else {
@@ -3441,7 +3469,7 @@ defun Rt.argvInstall(modeN : val, nargsN : val, argvN : val) -> val {
   // than one sum with `tab` because `blk` does not exist on the mode-0 path
   // above, and a guard that has to reason about which path it is on is a guard
   // that can be wrong.
-  val blkBad = if (blk >= 4294967296) {
+  val blkBad = if (blk >= (1073741824 * 4)) {
     call Rt.die(rawstr("qbe-rt: the *argv* install block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
     return mknil;
   } else {
@@ -4589,8 +4617,8 @@ defun Rt.closePipesGo(pfdsN : val, jN : val, boundN : val) -> val {
     return mknil;
   } else {
     word w = wload(payload(pfdsN, 0), payload(jN, 0));
-    rawcall close(w & 4294967295);
-    rawcall close(w / 4294967296);
+    rawcall close(w & (2147483647 * 2 + 1));
+    rawcall close(w / (1073741824 * 4));
     recur(pfdsN, mknum(payload(jN, 0) + 1), boundN);
   }
 }
@@ -4835,13 +4863,13 @@ defun Rt.execGo(stN : val, modeN : val) -> val {
                 rawcall dup2(outfdW, 1);
                 rawcall dup2(errfdW, 2);
                 val _u25 = if (mkbool(iW > 0)) {
-                  rawcall dup2(wload(pfds, iW - 1) & 4294967295, 0);
+                  rawcall dup2(wload(pfds, iW - 1) & (2147483647 * 2 + 1), 0);
                   return mknil;
                 } else {
                   return mknil;
                 };
                 val _u26 = if (mkbool(iW < (nW - 1))) {
-                  rawcall dup2(wload(pfds, iW) / 4294967296, 1);
+                  rawcall dup2(wload(pfds, iW) / (1073741824 * 4), 1);
                   return mknil;
                 } else {
                   return mknil;
@@ -5017,16 +5045,20 @@ defun Rt.exec-plan(plan : val) -> val {
   } else {
     return mknum(0);
   };
+  // THE NAMES BELOW ARE ASCII, EIGHT BYTES A SLOT, LSB FIRST (cons, string,
+  // number, symbol, seq, and, or, in, out, append, dup, hdoc, hstr).  The four
+  // that need more than 32 bits are spelled `lo + hi * 2^32` (the spelling note
+  // at the top of this file); the slot BYTES are the same at both widths.
   wstore(cbufW, 0, 1936617315);
-  wstore(cbufW, 1, 113723913172083);
-  wstore(cbufW, 2, 125779768604014);
-  wstore(cbufW, 3, 119225648511347);
+  wstore(cbufW, 1, 1769108595 + 26478 * 1073741824 * 4);
+  wstore(cbufW, 2, 1651340654 + 29285 * 1073741824 * 4);
+  wstore(cbufW, 3, 1651341683 + 27759 * 1073741824 * 4);
   wstore(cbufW, 4, 7431539);
   wstore(cbufW, 5, 6581857);
   wstore(cbufW, 6, 29295);
   wstore(cbufW, 7, 28265);
   wstore(cbufW, 8, 7632239);
-  wstore(cbufW, 9, 110425311047777);
+  wstore(cbufW, 9, 1701867617 + 25710 * 1073741824 * 4);
   wstore(cbufW, 10, 7370084);
   wstore(cbufW, 11, 1668244584);
   wstore(cbufW, 12, 1920234344);
@@ -5820,7 +5852,9 @@ defun Rt.gcInit(dummy : val) -> val {
         return mknil;
       }
       wstore(glob, 0, base);
-      wstore(base, 0, 331941693251);
+      // "MIDGC" PACKED LSB-FIRST IN ONE 8-BYTE WORD (0x4D49444743), spelled as
+      // its halves for the w32 frontend's bound: 77 * 2^32 + 1229211459.
+      wstore(base, 0, 1229211459 + 77 * 1073741824 * 4);
       wstore(base, 1, classTable);
       wstore(base, 2, heapStart);
       wstore(base, 3, heapStart);
@@ -6661,7 +6695,7 @@ defun Rt.collect(dummy : val) -> val {
     return mknil;
   } else {
     *Region region = regionW;
-    if (mkbool(region->magic == 331941693251)) {
+    if (mkbool(region->magic == (1229211459 + 77 * 1073741824 * 4))) {
       rawcall clock_gettime(1, [word](region) + 104);
       region->markTop = 64;
       region->marked = 0;
@@ -9066,7 +9100,7 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
     word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
     word caps = vecbody(capsV);
     vstore(body, 0, descW);
-    vstore(body, 1, (arityW & 4294967295) * 8);
+    vstore(body, 1, (arityW & (2147483647 * 2 + 1)) * 8);
     vstore(body, 2, caps + 1);
     vstore(body, 3, cntW * 8);
     return mkval(6, body);
@@ -9168,7 +9202,7 @@ defun Rt.globalClosure(desc : word) -> val {
   vstore(slot, 0, payload(call Rt.kindHdr(mknum(6), mknum(5)), 0));
   vstore(slot, 1, 4);
   vstore(slot, 2, desc);
-  vstore(slot, 3, (wload(desc, 1) & 4294967295) * 8);
+  vstore(slot, 3, (wload(desc, 1) & (2147483647 * 2 + 1)) * 8);
   vstore(slot, 4, 1);
   vstore(slot, 5, 0);
   wstore(desc, 2, slot + HDRBYTES);
@@ -10017,7 +10051,7 @@ defun Rt.parseArgsGo(blk : val, j : val) -> val {
   // in a run whose entry block did not — the exact per-allocation shape the
   // W497 row's rationale names.  Checked at the box, which is where the
   // truncation is.
-  val argsBad = if ((argPtr >= 4294967296) + (argStr >= 4294967296) != 0) {
+  val argsBad = if ((argPtr >= (1073741824 * 4)) + (argStr >= (1073741824 * 4)) != 0) {
     call Rt.die(rawstr("qbe-rt: an entry-argument pointer is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
     return mknil;
   } else {
@@ -10104,7 +10138,7 @@ defun Rt.main(argc : word, argv : word) -> word {
   // class, and guarding only the staging seat would leave this one fail-open.
   // The advice is the same: put the knob back, or run the arm where an address
   // above 2^32 is ordinary (8 bytes).
-  word boxed = (mblk >= 4294967296) + (entry >= 4294967296);
+  word boxed = (mblk >= (1073741824 * 4)) + (entry >= (1073741824 * 4));
   word boxedBad = if (boxed != 0) {
     call Rt.die(rawstr("qbe-rt: the driver's entry block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
     return 0;
@@ -10152,14 +10186,14 @@ defun Rt.main(argc : word, argv : word) -> word {
   // refuses ONLY class 1: a word-ABI entry uses no `d`, and on this arm it is
   // SUPPORTED.
   word arityRaw = wload(mblk, 4);
-  word arity = arityRaw & 4294967295;
+  word arity = arityRaw & (2147483647 * 2 + 1);
   // THE CLASS IS THE HIGH HALF, and it is tested by COMPARISON rather than by a
   // shift: Mid's `word` arithmetic is 32-BIT (a `>>> 32` emits `=w shr`, which
   // x86 masks to a shift of 0 — MEASURED, it read the ARITY back and refused
   // every entry), while a COMPARE is 64-bit (`cnel`).  The arity is < 2^32, so
   // `>= 2^32` is "class >= 1" and `>= 2*2^32` is "class >= 2" — i.e. class 1 is
   // the interval between the two.
-  word ncls = if (mkbool(arityRaw >= 4294967296) && mkbool(arityRaw < 8589934592)) {
+  word ncls = if (mkbool(arityRaw >= (1073741824 * 4)) && mkbool(arityRaw < (1073741824 * 8))) {
     word cpre = rawstr("qbe-rt: entry '");
     val cplen = call Rt.cStrLenGo(mknum(cpre), mknum(0));
     rawcall write(2, cpre, payload(cplen, 0));
@@ -10182,7 +10216,7 @@ defun Rt.main(argc : word, argv : word) -> word {
   // entry is not value-ABI), so the only honest answer is this sentence.
   // NOTE the interval: class 2 is [2^33, 3*2^32) and its ladder below says so,
   // so a class-3 row never enters it.
-  word n3 = if (mkbool(arityRaw >= 12884901888)) {
+  word n3 = if (mkbool(arityRaw >= (1073741824 * 12))) {
     word tpre = rawstr("qbe-rt: entry '");
     val tplen = call Rt.cStrLenGo(mknum(tpre), mknum(0));
     rawcall write(2, tpre, payload(tplen, 0));
@@ -10221,7 +10255,7 @@ defun Rt.main(argc : word, argv : word) -> word {
   // entry) and runs before this allocation exists, so a mid-run brk failure
   // that sends THIS malloc to mmap truncates here with no die — which is why
   // the check belongs at the seat.
-  word pblkBad = if (pblk >= 4294967296) {
+  word pblkBad = if (pblk >= (1073741824 * 4)) {
     call Rt.die(rawstr("qbe-rt: the driver's argument block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
     return 0;
   } else {
@@ -11124,7 +11158,7 @@ defun Rt.main(argc : word, argv : word) -> word {
   // raw result cell is read as one MACHINE word, so at 4 bytes the top half of
   // the box would be whatever the cell held.  Loud by name, like every other
   // un-ported seat, instead of a silent wrong number.
-  word w32die = if (mkbool(arityRaw >= 8589934592)) {
+  word w32die = if (mkbool(arityRaw >= (1073741824 * 8))) {
     call Rt.die(rawstr("qbe-rt: w32: a word-ABI entry is not dispatchable at a 4-byte value word (F9 = W64 only) - the driver reads the raw result as one machine word. Refusing."));
     return 0;
   } else {
@@ -11643,7 +11677,7 @@ defun Rt.applyGo(state : val, f : val) -> val {
     call Rt.die(rawstr("qbe-rt: apply of a non-function value"));
     return mknil;
   } else {
-    word arity = wload(code, 1) & 4294967295;
+    word arity = wload(code, 1) & (2147483647 * 2 + 1);
     word napp = arity - rem;
     if (rem == nargs) {
       val chk = if (napp > 0) {
@@ -11725,7 +11759,7 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
     call Rt.die(rawstr("qbe-rt: apply of a non-function value"));
     return mknil;
   } else {
-    word arity = wload(code, 1) & 4294967295;
+    word arity = wload(code, 1) & (2147483647 * 2 + 1);
     word napp = arity - rem;
     if (rem == nargs) {
       // ================= THE SATURATED ARM: THE CHAIN ENDS HERE =============
@@ -11873,7 +11907,7 @@ defun Rt.applyPartGo(state : val, f : val) -> val {
   word code = payload(f, 0);
   word rem = payload32(f, 1) / 8;
   word envlen = payload32(f, 3) / 8;
-  word arity = wload(code, 1) & 4294967295;
+  word arity = wload(code, 1) & (2147483647 * 2 + 1);
   word napp = arity - rem;
   word capslen = envlen - napp;
   word args = sp->args;
@@ -11998,7 +12032,7 @@ defun Rt.applyStatic(desc : word, args : word, nargs : word) -> val {
     // applyPartGo lesson; this is why capsV is the root and `caps` is not).
     word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
     word caps2 = vecbody(capsV);
-    word arityW = wload(desc, 1) & 4294967295;
+    word arityW = wload(desc, 1) & (2147483647 * 2 + 1);
     vstore(body, 0, desc);
     vstore(body, 1, (arityW - nargs) * 8);
     vstore(body, 2, caps2 + 1);
@@ -14384,7 +14418,7 @@ defun Rt.apply-at(cN : val, bufN : val, nargsN : val) -> val {
     return mknil;
   }
   word code = payload(cN, 0);
-  word arity = wload(code, 1) & 4294967295;
+  word arity = wload(code, 1) & (2147483647 * 2 + 1);
   // THE FIFTH CLOSURE-COUNT SITE, and the one a four-site sweep misses: the
   // HOST applier reads the same body word, so an unscaled read here makes
   // `nargs > rem` true for every call and the over-applied arm walks the

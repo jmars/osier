@@ -5922,8 +5922,8 @@ checks rt rawMidText =
                 in
                 allChecks
                     [ ( "the 4-byte `Rt.main` refuses the entry block BY NAME at the bound", countOf sentence main32 == 1 && String.contains "call Rt.die(rawstr(\"qbe-rt: the driver's entry block is above 2^32" main32 )
-                    , ( "and it tests BOTH boxed bases against 2^32, not one", countOf "(mblk >= 4294967296)" main32 == 1 && countOf "(entry >= 4294967296)" main32 == 1 )
-                    , ( "the 8-byte `Rt.main` carries neither (its entry block is exact)", countOf sentence main64 == 0 && countOf "(mblk >= 4294967296)" main64 == 0 )
+                    , ( "and it tests BOTH boxed bases against 2^32, not one", countOf "(mblk >= (1073741824 * 4))" main32 == 1 && countOf "(entry >= (1073741824 * 4))" main32 == 1 )
+                    , ( "the 8-byte `Rt.main` carries neither (its entry block is exact)", countOf sentence main64 == 0 && countOf "(mblk >= (1073741824 * 4))" main64 == 0 )
                     , ( "the staged seat's refusal is in the module's DATA, so it dies with a SENTENCE", Maybe.map hasStageMsg mod32 |> Maybe.withDefault False )
                     , ( "and the emitted seat compares the base against 2^32 before its stores", Maybe.map (comparesAgainst 4294967296) seat32 |> Maybe.withDefault False )
                     , ( "and dies through `Rt.die`, never a bare hlt", Maybe.map (callsSym "q_Rt_x2edie") seat32 |> Maybe.withDefault False )
@@ -5972,8 +5972,11 @@ checks rt rawMidText =
             blkMsg =
                 "qbe-rt: the *argv* install block is above 2^32"
 
+            -- The needle is the RESPELLED 2^32 (`(1073741824 * 4)`, runtime.mid's
+            -- W32-LITERAL header): no literal above 2^31-1 is typed in the runtime
+            -- text the 4-byte frontend parses.  The VALUE the rows assert is 2^32.
             bounds =
-                [ "(pblk >= 4294967296)", "(argPtr >= 4294967296)", "(argStr >= 4294967296)", "(tab >= 4294967296)", "(blk >= 4294967296)" ]
+                [ "(pblk >= (1073741824 * 4))", "(argPtr >= (1073741824 * 4))", "(argStr >= (1073741824 * 4))", "(tab >= (1073741824 * 4))", "(blk >= (1073741824 * 4))" ]
 
             diesWith msg text =
                 countOf msg text == 1 && String.contains ("call Rt.die(rawstr(\"" ++ msg) text
@@ -5986,13 +5989,13 @@ checks rt rawMidText =
                 at >= 0 && at < firstIndexOf seat text
         in
         allChecks
-            [ ( "`Rt.main` guards `pblk` BY NAME at the bound", diesWith pblkMsg main32 && countOf "(pblk >= 4294967296)" main32 == 1 )
-            , ( "...and the guard precedes the box it guards", guardedBefore "(pblk >= 4294967296)" "call Rt.parseArgsGo(mknum(pblk)" main32 )
-            , ( "`Rt.parseArgsGo` guards BOTH entry-argument pointers, not one", diesWith argsMsg args32 && countOf "(argPtr >= 4294967296)" args32 == 1 && countOf "(argStr >= 4294967296)" args32 == 1 )
-            , ( "...before `Rt.parseArg` boxes them", guardedBefore "(argStr >= 4294967296)" "call Rt.parseArg(mknum(argPtr), mknum(argStr))" args32 )
-            , ( "`Rt.argvInstall` guards the values table — the box its EARLY-RETURN path takes", diesWith tabMsg inst32 && countOf "(tab >= 4294967296)" inst32 == 1 )
-            , ( "...and the install block it hands to `Rt.argvGo`", diesWith blkMsg inst32 && countOf "(blk >= 4294967296)" inst32 == 1 )
-            , ( "...each before its own box", guardedBefore "(tab >= 4294967296)" "call Rt.valEntry(mknum(tab)" inst32 && guardedBefore "(blk >= 4294967296)" "call Rt.argvGo(mknum(blk)" inst32 )
+            [ ( "`Rt.main` guards `pblk` BY NAME at the bound", diesWith pblkMsg main32 && countOf "(pblk >= (1073741824 * 4))" main32 == 1 )
+            , ( "...and the guard precedes the box it guards", guardedBefore "(pblk >= (1073741824 * 4))" "call Rt.parseArgsGo(mknum(pblk)" main32 )
+            , ( "`Rt.parseArgsGo` guards BOTH entry-argument pointers, not one", diesWith argsMsg args32 && countOf "(argPtr >= (1073741824 * 4))" args32 == 1 && countOf "(argStr >= (1073741824 * 4))" args32 == 1 )
+            , ( "...before `Rt.parseArg` boxes them", guardedBefore "(argStr >= (1073741824 * 4))" "call Rt.parseArg(mknum(argPtr), mknum(argStr))" args32 )
+            , ( "`Rt.argvInstall` guards the values table — the box its EARLY-RETURN path takes", diesWith tabMsg inst32 && countOf "(tab >= (1073741824 * 4))" inst32 == 1 )
+            , ( "...and the install block it hands to `Rt.argvGo`", diesWith blkMsg inst32 && countOf "(blk >= (1073741824 * 4))" inst32 == 1 )
+            , ( "...each before its own box", guardedBefore "(tab >= (1073741824 * 4))" "call Rt.valEntry(mknum(tab)" inst32 && guardedBefore "(blk >= (1073741824 * 4))" "call Rt.argvGo(mknum(blk)" inst32 )
             , ( "the 8-byte splice carries NONE of the four sentences (they are W32-ONLY text)", List.all (\m -> countOf m main64 == 0 && countOf m args64 == 0 && countOf m inst64 == 0) [ pblkMsg, argsMsg, tabMsg, blkMsg ] )
             , ( "and none of the five bounds", List.all (\b -> countOf b main64 == 0 && countOf b args64 == 0 && countOf b inst64 == 0) bounds )
             , ( "every bound is present EXACTLY once at 32 — no seat forgotten, none doubled", List.all (\b -> countOf b (main32 ++ args32 ++ inst32) == 1) bounds )
@@ -27939,7 +27942,7 @@ f1EmitRows rt wordRt =
 
                             Just body ->
                                 String.contains "csgel" body
-                                    && (case ( List.head (String.indexes "4294967296" body), List.head (String.indexes "$q_Rt_x2eboot" body) ) of
+                                    && (case ( List.head (String.indexes "=l mul 1073741824, 4" body), List.head (String.indexes "$q_Rt_x2eboot" body) ) of
                                             ( Just classAt, Just bootAt ) ->
                                                 classAt < bootAt
 
