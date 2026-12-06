@@ -1070,6 +1070,14 @@ run const      answer     "$(read_expected const)"
 run partial    main       "$(read_expected partial)"
 run subpartial main       "$(read_expected subpartial)"
 run overapply  main       "$(read_expected overapply)"
+# (apply-dispatch U5a) the STATIC PARTIAL: `add3` is 3-arity, so every
+# `add3 x` / `add3 x y` here is an under-applied site through the runtime's
+# closure machinery — the tail one, a let-bound one, one passed as an argument,
+# one with TWO captures, plus 300 partials held ACROSS collections (a kind-6
+# cell's capture block is GC-scanned, so a hand-built one that is not moves or
+# frees silently).  The value is the oracle; the emit's `q_Rt_x2eapplyStatic`
+# call sites are the structural half.
+run part3      main       "$(read_expected part3)"
 run curry      main       "$(read_expected curry)"
 run opvalue    main       "$(read_expected opvalue)"
 run crossref   main       "$(read_expected crossref)"

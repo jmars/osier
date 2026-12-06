@@ -1,7 +1,7 @@
 adtcase	901 893 75 0 0	FAIL
 adteval	901 894 75 0 0	FAIL
 affince	896 885 75 0 0	FAIL
-affinev	908 930 75 0 0	FAIL
+affinev	901 889 75 0 0	FAIL
 aliasrow_fsm	915 1060 75 0 0	FAIL
 aliasrow_known	910 890 75 0 0	FAIL
 aliasrow_twook	910 896 75 0 0	FAIL
@@ -11,8 +11,8 @@ alias_inout_hang	910 888 75 0 0	FAIL
 alias_swap_hang	910 896 75 0 0	FAIL
 appendres	910 887 75 0 0	FAIL
 applytwice	912 916 81 0 0	FAIL
-arraybasic	918 1154 77 0 0	FAIL
-arraystress	918 1152 77 0 0	FAIL
+arraybasic	921 1157 77 0 0	FAIL
+arraystress	921 1155 77 0 0	FAIL
 asyncorder	934 978 81 0 0	FAIL
 asyncpure	934 975 81 0 0	FAIL
 biglist	908 910 77 0 0	FAIL
@@ -25,8 +25,8 @@ countcase	896 885 75 0 0	FAIL
 countdown	896 885 75 0 0	FAIL
 crossref	896 885 75 0 0	FAIL
 curry	896 885 75 0 0	FAIL
-defuncv	915 929 79 0 0	FAIL
-dictbasic	920 1076 81 0 0	FAIL
+defuncv	896 885 75 0 0	FAIL
+dictbasic	923 1080 81 0 0	FAIL
 dictstress	908 1033 77 0 0	FAIL
 dirunit	926 995 77 0 0	FAIL
 div	896 885 75 0 0	FAIL
@@ -62,8 +62,8 @@ hkt_param	915 893 75 0 0	FAIL
 hkt_peruse	915 893 75 0 0	FAIL
 hkt_wrap	915 891 75 0 0	FAIL
 insrec	897 929 75 0 0	FAIL
-ioecho	960 1020 81 0 0	FAIL
-iofile	948 1006 77 0 0	FAIL
+ioecho	963 1021 81 0 0	FAIL
+iofile	951 1012 77 0 0	FAIL
 labelget	911 897 75 0 0	FAIL
 labelnarrow	910 903 75 0 0	FAIL
 labeluser_ctor	915 893 75 0 0	FAIL
@@ -81,7 +81,7 @@ liftdelegmut	896 885 75 0 0	FAIL
 liftdisjoint	896 885 75 0 0	FAIL
 liftdisjointshadow	896 885 75 0 0	FAIL
 liftenclosing	911 911 79 0 0	FAIL
-liftfirstclass	900 898 77 0 0	FAIL
+liftfirstclass	903 902 75 0 0	FAIL
 liftfwd	896 885 75 0 0	FAIL
 liftfwdback	896 885 75 0 0	FAIL
 liftfwdmix	896 885 75 0 0	FAIL
@@ -110,7 +110,8 @@ opvalue	908 903 81 0 0	FAIL
 overapply	911 913 81 0 0	FAIL
 p2pad	915 1006 75 0 0	FAIL
 p4slotgap	908 916 75 0 0	FAIL
-partial	908 903 81 0 0	FAIL
+part3	918 928 81 0 0	FAIL
+partial	911 907 79 0 0	FAIL
 patterns	896 885 75 0 0	FAIL
 readfile	954 1018 77 0 0	FAIL
 recalias	896 895 75 0 0	FAIL
@@ -144,9 +145,10 @@ statunit	935 1067 81 0 0	FAIL
 strings	914 898 75 0 0	FAIL
 strunit	921 1243 75 0 0	FAIL
 sub	896 885 75 0 0	FAIL
-subpartial	908 903 81 0 0	FAIL
+subpartial	911 907 79 0 0	FAIL
 symeq	902 902 75 0 0	FAIL
 taskattempt	948 1007 77 0 0	FAIL
 taskpure	940 992 77 0 0	FAIL
-taskseq	952 1014 81 0 0	FAIL
-vecfill	908 975 77 0 0	FAIL
+taskseq	955 1018 81 0 0	FAIL
+vecfill	911 979 75 0 0	FAIL
+w32clos	916 917 79 0 0	FAIL

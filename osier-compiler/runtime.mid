@@ -11798,6 +11798,80 @@ defun Rt.applyPartGo(state : val, f : val) -> val {
   vstore(body, 3, total * 8);
   return mkval(6, body);
 }
+// (apply-dispatch U5a) THE STATIC PARTIAL — what
+// `Rt.apply -> Rt.applyGo -> Rt.applyPartGo` builds when the callee is a
+// STATICALLY NAMED defun applied to FEWER arguments than its arity, built
+// directly.
+//
+// WHY THIS IS THE SAME CELL, EXACTLY.  Lower emits such a site with a GLOBAL
+// closure (`Rt.globalClosure(gd_<key>)`), whose cell is `[desc, arity*8, 1, 0]`
+// — no captures applied, so `rem == arity`.  In applyPartGo's arithmetic that
+// makes `napp = arity - rem = 0`, `envlen = 0`, `capslen = 0` and
+// `total = nargs`: its THREE copies degenerate to the one range below, and the
+// cell it returns is `[desc, (arity - nargs)*8, caps + 1, nargs*8]`.  Both
+// `Rt.die` guards are unreachable at `napp == 0`, and nothing else in the
+// dynamic path observes the site: the registry pair exists to keep the
+// CALLER's staged block current across `Rt.applyGo`'s malloc/free, and the two
+// frames hold nothing that outlives their own call.
+//
+// WHAT IT REPLACES, per entry (the MEASURED anatomy, handoff-apply-dispatch-plan
+// §A1/§A3): Rt.apply's frame + malloc(32) + rootPush/rootPop + applyGo's frame
+// + FOUR payload tag ladders + one idiv, then applyPartGo's registry pair,
+// three `Rt.copyWords` calls (each a malloc/free pair) and its own rootPush
+// window.  What is left is what a partial MUST do: two allocations (the kind-10
+// capture block, the kind-6 cell) and one copy.
+//
+// THE PARAMETERS ARE `Rt.apply`'s THREE WORDS: `desc` is the static
+// descriptor's ADDRESS (`gd_<key>`, the word `Rt.globalClosure` takes), `args`
+// points at the caller's contiguous staged block and `nargs` is its length.  The
+// staged block lives in the CALLER's registered frame — Lower's U-P3 live bump
+// covers it at the call — so this defun roots nothing of the caller's.
+defun Rt.applyStatic(desc : word, args : word, nargs : word) -> val {
+  // THE CAPTURE BLOCK FIRST AND AS A VALUE — `Rt.closure`'s shape and its
+  // reason: the block is an operand of the SECOND allocation, so it must be a
+  // root the scavenger relocates IN PLACE.  On this backend `withroots` is the
+  // structural statement of the frame's root-array registration (Lower's
+  // WithRoots arm lowers it to nothing), so what actually roots it is being a
+  // Value binder of a ROOTED frame — this defun stays in `Rt.allocating`
+  // through its allocKind call, which is what gives it that frame.
+  word capBlock = allocvec(nargs);
+  val capsV = mkval(10, capBlock);
+  return withroots [capsV] {
+    // THE COPY IS A VALUE-CELL LOOP, NOT `Rt.copyWords`: a value cell is the
+    // VALUE stride — 8 bytes at the 8-byte word, 4 at the 4-byte one — which is
+    // what `vload`/`vstore` step in (`Rt.copyValsGo`'s body, inlined with a
+    // `while` so the count needs no malloc'd cell).  `Rt.copyWords` would pay a
+    // malloc/free pair and two calls to move what is ONE cell at every site this
+    // seat exists for (the operator tables pass exactly one argument), and a
+    // MACHINE-word `wload`/`wstore` copy would be WRONG at 4 bytes — it steps 8
+    // there and would write past the block (MEASURED in the emit: the
+    // machine-word spelling printed `mul 8` in a 4-byte build).
+    //
+    // THE ONE-CELL CASE IS NOT SPECIALIZED, deliberately: the .mid grammar makes
+    // a mid-block `if` illegal ("a block has exactly one terminator"), so a
+    // `if (nargs == 1)` fast path would have to REPEAT the cell construction
+    // below in both arms.  The loop costs about twenty instructions; the
+    // duplicated seat would cost a reviewer more than that.
+    word caps = vecbody(capsV);
+    word i = nargs;
+    while (i != 0) {
+      vstore(caps, i - 1, vload(args, i - 1));
+      i = i - 1;
+    }
+    // THE CELL: applyPartGo's four fields with napp == 0 (see the header).
+    // `caps2` is RE-READ after the allocation — `allocKind(6, 4)` can scavenge,
+    // and `caps` would then name the block that was moved away (the cStrFill /
+    // applyPartGo lesson; this is why capsV is the root and `caps` is not).
+    word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
+    word caps2 = vecbody(capsV);
+    word arityW = wload(desc, 1) & 4294967295;
+    vstore(body, 0, desc);
+    vstore(body, 1, (arityW - nargs) * 8);
+    vstore(body, 2, caps2 + 1);
+    vstore(body, 3, nargs * 8);
+    return mkval(6, body);
+  };
+}
 // THE ARGUMENT PITCH IS THE VALUE STRIDE (perf word-arm-hostpath).  The
 // `rt_callN` chain below loads argument k through `buf + PITCH*k`, and `buf` is
 // whatever `Rt.apply-at` handed it — a slice of `struct Host`'s ROOTED SLOT
