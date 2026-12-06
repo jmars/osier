@@ -236,7 +236,11 @@ preludeTable =
             , ( "map3", "listMap3" )
             ]
         ++ dottedRows ""
-            [ ( "String.concat", "concat" )
+            -- `String.concat` used to resolve to the LIST `concat`, so a
+            -- String program was refused `cannot unify List a with String`
+            -- (MEASURED at Expand.elm:978).  elm/core's own definition is
+            -- `String.join ""`.
+            [ ( "String.concat", "stringConcat" )
             , ( "String.join", "join" )
             , ( "String.fromInt", "fromInt" )
             , ( "String.fromChar", "stringFromChar" )
