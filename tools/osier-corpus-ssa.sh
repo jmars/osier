@@ -31,9 +31,18 @@
 # COST: one node process per group (the QBE path re-typechecks the corpus per
 # group), MEASURED ~0.4-0.9 s each; -P OSIER_CORPUS_J (default 8) parallel.
 ##
+# WIDTH (OSIER_CORPUS_WIDTH=64|32).  A width is not a knob on one baseline, it
+# SELECTS a baseline file: 64 (the default) is tools/osier-corpus-baseline.ssa.sha256,
+# the dev-loop oracle; 32 is the PARALLEL tools/osier-corpus-baseline-w32.ssa.sha256
+# (its own .reasons), the byte oracle for runtime-side landings at the 4-byte
+# word.  Every emit runs under QBE_WORDWIDTH=<width>, and neither file can be
+# blessed from the other width.
+#
 # Usage (from the repo root):
 #   tools/osier-corpus-ssa.sh             # check mode: diff vs the baseline
 #   tools/osier-corpus-ssa.sh --freeze    # (re)write tools/osier-corpus-baseline.ssa.sha256
+#   OSIER_CORPUS_WIDTH=32 tools/osier-corpus-ssa.sh --freeze
+#                                         # (re)write the w32 baseline instead
 #
 # THE FAST PATH (opt-in): OSIER_CORPUS_VIA_RUNNER=1 runs the same 197 checks
 # through tools/test-runner/runner.js against the runner's OWN content-keyed
@@ -50,9 +59,15 @@ set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-BASELINE="$ROOT/tools/osier-corpus-baseline.ssa.sha256"
 GATE="$ROOT/tests/elm-fixtures/run-elm-gate.sh"
 J="${OSIER_CORPUS_J:-8}"
+WIDTH="${OSIER_CORPUS_WIDTH:-64}"
+case "$WIDTH" in
+  32) BASELINE="$ROOT/tools/osier-corpus-baseline-w32.ssa.sha256" ;;
+  64) BASELINE="$ROOT/tools/osier-corpus-baseline.ssa.sha256" ;;
+  *)  echo "osier-corpus-ssa: OSIER_CORPUS_WIDTH='$WIDTH' is not a word width (expected 32 or 64)" >&2
+      exit 2 ;;
+esac
 MODE=check
 [ "${1:-}" = "--freeze" ] && MODE=freeze
 
@@ -68,22 +83,26 @@ command -v jq   >/dev/null 2>&1 || { echo "osier-corpus-ssa: jq not found" >&2; 
 # measured is re-hashed) instead of a second compile.  Opt-in: a caller that has
 # not adopted the runner keeps this script's own path, byte for byte.
 #
-# The three OSIER_CORPUS_* variables are THIS script's, but the runner hashes
+# The four OSIER_CORPUS_* variables are THIS script's, but the runner hashes
 # every OSIER_* knob into a unit's key (an unkeyed knob is a stale hit waiting
 # to happen), so leaving them set would key the corpus under a name no earlier
 # run used and every unit would MISS.  They are unset for the runner, and only
-# they — any OTHER ambient knob still reaches the key, as it must.
+# they — any OTHER ambient knob still reaches the key, as it must.  The width
+# still reaches it: it is passed to the runner's own --corpus-width, which is
+# what sets QBE_WORDWIDTH and keys the width half of the unit.
 if [ "${OSIER_CORPUS_VIA_RUNNER:-0}" = "1" ]; then
   if [ "$MODE" = freeze ]; then
     [ -n "${OSIER_CORPUS_REASON:-}" ] || {
       echo "osier-corpus-ssa: a --freeze via the runner needs OSIER_CORPUS_REASON (the reason is recorded)" >&2
       exit 2; }
-    exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J \
+    exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J -u OSIER_CORPUS_WIDTH \
       node "$ROOT/tools/test-runner/runner.js" --corpus --update \
+      --corpus-width "$WIDTH" --baseline "$BASELINE" \
       --reason "$OSIER_CORPUS_REASON" --jobs "$J"
   fi
-  exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J \
-    node "$ROOT/tools/test-runner/runner.js" --corpus --jobs "$J"
+  exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J -u OSIER_CORPUS_WIDTH \
+    node "$ROOT/tools/test-runner/runner.js" --corpus --jobs "$J" \
+    --corpus-width "$WIDTH" --baseline "$BASELINE"
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/osier-corpus-ssa.XXXXXX")" || exit 2
@@ -122,7 +141,11 @@ jq -r '.groups[] | [(.output | split("/")[-1] | sub("\\.(csexp|ssa)$"; "")),
 cat > "$WORK/one.sh" <<'EOJ'
 #!/usr/bin/env bash
 # $1 = "<name>|<src...>|<entry>" -> $2/<name>.ssa (+ .ssa.log on failure)
+# $3 = the word width (32|64): 32 exports QBE_WORDWIDTH=32 into the emit, and
+# 64 leaves the environment alone (run.js's own default, so the w64 path is
+# byte for byte what it was before the width knob existed).
 IFS='|' read -r name srcs entry <<< "$1"
+[ "${3:-64}" = 32 ] && export QBE_WORDWIDTH=32
 out="$2/$name.ssa"
 if ! ( cd "$OSIER_ROOT/osier-compiler" &&
        QBE=1 QBE_ENTRY="$entry" node run.js $srcs "$out" ) > "$out.log" 2>&1; then
@@ -141,7 +164,7 @@ while IFS= read -r line; do
   [ -n "$line" ] || continue
   printf '%s\0' "$line"
 done < "$WORK/plan.tsv" \
-  | OSIER_ROOT="$ROOT" xargs -0 -r -P "$J" -I{} "$WORK/one.sh" "{}" "$WORK/ssa" || rc=1
+  | OSIER_ROOT="$ROOT" xargs -0 -r -P "$J" -I{} "$WORK/one.sh" "{}" "$WORK/ssa" "$WIDTH" || rc=1
 [ "$rc" -eq 0 ] || { echo "osier-corpus-ssa: one or more groups failed to emit" >&2; exit 1; }
 
 n_emitted="$(ls "$WORK/ssa"/*.ssa | wc -l | tr -d ' ')"

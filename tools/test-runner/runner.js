@@ -165,9 +165,16 @@ const USAGE = `usage: node tools/test-runner/runner.js [options]
   --corpus           check tools/osier-corpus-baseline.ssa.sha256 instead of
                      --rows: one row per baseline entry, unit taken from the
                      gate's manifest, verdict in the shell script's shape
+  --corpus-width <n> the word width the corpus emits at (32 or 64, default 64):
+                     the units compile under QBE_WORDWIDTH=<n>, the rows are
+                     reported as corpus/w<n>/<file>, and the width is in the
+                     unit key — so one cache can hold both widths without a
+                     w32 compile ever being served for a w64 row (or back)
   --baseline <file>  the corpus baseline to check (default: the committed one)
   --update           rewrite the active mode's baseline (--corpus: the corpus
-                     baseline; --self-conformance: the golden); needs --reason
+                     baseline; --self-conformance: the golden); needs --reason.
+                     In --corpus mode a MISSING baseline is authored by it —
+                     the door a second width's first freeze comes through
   --reason <text>    WHY the baseline moved — appended to its ledger file
                      (--update without it is exit 2; the 8da6fd7 discipline
                      made mechanical)
@@ -199,6 +206,7 @@ function parseArgs(argv) {
     traceSampleGiven: false,
     selfConformance: false,
     corpus: false,
+    corpusWidth: 64,
     baseline: BASELINE,
     update: false,
     reason: null,
@@ -220,6 +228,7 @@ function parseArgs(argv) {
       case '--trace-sample': o.traceSample = Number(val()); o.traceSampleGiven = true; break;
       case '--self-conformance': o.selfConformance = true; break;
       case '--corpus': o.corpus = true; break;
+      case '--corpus-width': o.corpusWidth = Number(val()); break;
       case '--baseline': o.baseline = absRel(val()); break;
       case '--update': o.update = true; break;
       case '--reason': o.reason = val(); break;
@@ -237,6 +246,9 @@ function parseArgs(argv) {
   // transcript golden under --self-conformance); the two modes are exclusive.
   if (o.corpus && o.selfConformance) {
     fatal('--corpus and --self-conformance check two different baselines: pick one');
+  }
+  if (![32, 64].includes(o.corpusWidth)) {
+    fatal(`--corpus-width ${o.corpusWidth} is not a word width (expected 32 or 64)`);
   }
   // A warm corpus check must be seconds; the sample costs one compile and the
   // lookup tripwire already re-hashes every measured input on every hit.
@@ -321,6 +333,15 @@ function readBaseline(file) {
   try {
     raw = fs.readFileSync(file, 'utf8');
   } catch (e) {
+    // A SECOND WIDTH's FIRST FREEZE: --update authors the file it is given, so
+    // a baseline that does not exist yet is an empty set of entries (every
+    // group is then `extra`, which --update may bless) — never a refusal.  A
+    // CHECK against a missing baseline is still exit 2: there is nothing to be
+    // byte-identical to.
+    if (e.code === 'ENOENT' && OPTS.update) {
+      process.stdout.write(`corpus .ssa: authoring a NEW baseline at ${rel(file)} (--update)\n`);
+      return [];
+    }
     fatal(`no corpus baseline ${rel(file)} (${e.code})`);
   }
   const entries = [];
@@ -403,28 +424,29 @@ function corpusDoc() {
   }
   const units = {};
   const rows = [];
+  const w = OPTS.corpusWidth;
   const unitOf = (name) => {
     const g = plan.get(name);
-    units[name] = { sources: g.sources, entry: g.entry, width: 64, flags: {} };
+    units[name] = { sources: g.sources, entry: g.entry, width: w, flags: {} };
     return name;
   };
   for (const b of baseline) {
     rows.push({
-      id: `corpus/w64/${b.file}`,
+      id: `corpus/w${w}/${b.file}`,
       engine: 'artifact',
       unit: unitOf(b.name),
       expect: [{ sha256: b.sha256 }],
-      tags: ['corpus', 'w64', 'never-weaken'],
-      doc: `the emitted .ssa of the \`${b.name}\` group (gate manifest entry ${plan.get(b.name).entry})`,
+      tags: ['corpus', `w${w}`, 'never-weaken'],
+      doc: `the emitted .ssa of the \`${b.name}\` group at w${w} (gate manifest entry ${plan.get(b.name).entry})`,
     });
   }
   for (const n of extra) {
     rows.push({
-      id: `corpus/w64/${n}.ssa`,
+      id: `corpus/w${w}/${n}.ssa`,
       engine: 'artifact',
       unit: unitOf(n),
       expect: [],
-      tags: ['corpus', 'w64', 'never-weaken', 'new'],
+      tags: ['corpus', `w${w}`, 'never-weaken', 'new'],
       doc: `a gate group the baseline does not hold yet (--update adds it)`,
     });
   }
