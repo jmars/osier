@@ -1059,7 +1059,7 @@ dispatcherFunc fx ( name, arity ) =
                         ( Just allocIdx, Just hostIdx ) ->
                             Ok
                                 ( arity
-                                , localGroups [ 1 ]
+                                , localGroups [ 2 ]
                                     ++ lget 0
                                     ++ i64c 0
                                     ++ [ 0x53 ] -- i64.lt_s: a HOST closure (see hostCodeMarker)
@@ -1091,6 +1091,23 @@ dispatcherFunc fx ( name, arity ) =
                                     ++ i64c nargs
                                     ++ lget block
                                     ++ callIdx hostIdx
+                                    -- THE ANSWER CROSSES IN A CELL, the `val` ABI
+                                    -- every runtime defun returns: the host hands
+                                    -- back a VALUE WORD (`$boxVal` — at this
+                                    -- layout the word IS the box), while the
+                                    -- callers (`Rt.callArity`, `Rt.apply-at`)
+                                    -- read `vecload(r, 0)` because a table call
+                                    -- returns the callee's cell.  MEASURED
+                                    -- without this box: `vecload` read four bytes
+                                    -- AT the value word's address — the effect
+                                    -- rows dispatched a garbage word and trapped
+                                    -- in the next tag test.
+                                    ++ lset (block + 1)
+                                    ++ i64c c.size
+                                    ++ callIdx allocIdx
+                                    ++ lset block
+                                    ++ store32 (lget block) (w32 (lget (block + 1)))
+                                    ++ lget block
                                     ++ [ 0x05 ]
                                     ++ List.concatMap lget (List.range 2 (arity - 1))
                                     ++ callIndirect (lget 0) ti
@@ -1120,7 +1137,7 @@ twoRangeBody fx =
         |> Result.map
             (\arms ->
                 ( 5
-                , localGroups [ 3 ]
+                , localGroups [ 5 ]
                     ++ twoRangeSetup (cellOf fx.layout)
                     ++ [ 0x02, 0x7E ]
                     ++ twoRangeHost fx
@@ -1152,8 +1169,12 @@ closures still trap at `call_indirect` — fail-closed, never a wrong call.
 -}
 twoRangeHost : Fx -> Bytes
 twoRangeHost fx =
-    case Dict.get "__host_call" fx.imports of
-        Just hostIdx ->
+    let
+        c =
+            cellOf fx.layout
+    in
+    case ( fx.alloc, Dict.get "__host_call" fx.imports ) of
+        ( Just allocIdx, Just hostIdx ) ->
             lget 0
                 ++ i64c 0
                 ++ [ 0x53 ]
@@ -1167,10 +1188,18 @@ twoRangeHost fx =
                 ++ lget 4
                 ++ lget 3
                 ++ callIdx hostIdx
+                -- BOXED IN A CELL, `dispatcherFunc`'s host arm and the reason
+                -- there stated: the caller does `vecload(r, 0)`.
+                ++ lset 8
+                ++ i64c c.size
+                ++ callIdx allocIdx
+                ++ lset 9
+                ++ store32 (lget 9) (w32 (lget 8))
+                ++ lget 9
                 ++ [ 0x0C, 0x01 ]
                 ++ [ 0x0B ]
 
-        Nothing ->
+        _ ->
             []
 
 
@@ -2436,15 +2465,32 @@ helperFuncVal fx cell allocCall name =
                 unboxHelper =
                     Dict.get "__unbox_bool" fx.helpers
 
+                -- ONE VALUE WORD, at the selected layout's width: the entry
+                -- cell `__boot` fills holds exactly one of them.
+                storeWord addr value =
+                    if fx.word32 then
+                        store32 addr (w32 value)
+
+                    else
+                        store64 addr value
+
+                -- ONE VALUE WORD read back, the mirror of `storeWord`.
+                loadWord addr =
+                    if fx.word32 then
+                        load32 addr ++ [ 0xAD ]
+
+                    else
+                        load64 addr
+
                 bootBody =
                     Maybe.map5
                         (\entryIdx unboxIdx pvIdx isProgIdx allocIdx ->
-                            \runIdx boxIdx ->
+                            \runIdx ->
                                 { name = name
                                 , arity = 0
                                 , results = 1
                                 , body =
-                                    localGroups [ 2 ]
+                                    localGroups [ 3 ]
                                         ++ callIdx entryIdx
                                         ++ lset 0
                                         ++ lget 0
@@ -2454,21 +2500,43 @@ helperFuncVal fx cell allocCall name =
                                         ++ [ 0x52 ] -- i64.ne: a Program entry takes the loop arm
                                         ++ ifShape
                                             (-- Rt.main's two arguments are `mknum(..)`
-                                             -- VALUES, and `Rt.hostRun` reads each
-                                             -- with `payload(x, 0)`, so the entry
-                                             -- cell and the model cell are BOXED
-                                             -- here exactly as the QBE arm boxes
-                                             -- them.
+                                             -- of an ADDRESS, and hostRun reads each
+                                             -- with `payload(x, 0)`.  The ENTRY cell
+                                             -- holds the entry's value word; the
+                                             -- MODEL cell is the destination.  Both
+                                             -- cross as fixnums (`<< tagBits`), which
+                                             -- is what the frame LEAVES in each cell
+                                             -- — so both are allocated before the
+                                             -- shift, and the destination is read
+                                             -- back by the printer after the run.
+                                             -- (`__box_int` CANNOT do this: at the
+                                             -- word arm it is the IDENTITY — the word
+                                             -- is the box — so handing it an address
+                                             -- hands hostRun a raw pointer where it
+                                             -- expects a fixnum, and `payload`
+                                             -- decodes the address as a number.)
                                              i64c cell.size
                                                 ++ callIdx allocIdx
                                                 ++ lset 1
-                                                ++ lget 0
-                                                ++ callIdx boxIdx
+                                                ++ i64c cell.size
+                                                ++ callIdx allocIdx
+                                                ++ lset 2
+                                                ++ storeWord (lget 2) (lget 0)
+                                                ++ lget 2
+                                                ++ i64c fx.layout.tagBits
+                                                ++ [ 0x86 ] -- i64.shl: mknum(entry cell)
                                                 ++ lget 1
-                                                ++ callIdx boxIdx
+                                                ++ i64c fx.layout.tagBits
+                                                ++ [ 0x86 ] -- mknum(model cell)
                                                 ++ callIdx runIdx
                                                 ++ [ 0x1A ] -- drop hostRun's nil answer
-                                                ++ lget 1
+                                                -- THE MODEL IS IN the destination
+                                                -- CELL: Rt.main reads it the same
+                                                -- way (`vecload(modelslot, 0)`),
+                                                -- and printing the ADDRESS would
+                                                -- print an untagged word as a
+                                                -- number (MEASURED: 9269).
+                                                ++ loadWord (lget 1)
                                                 ++ callIdx pvIdx
                                             )
                                             (lget 0 ++ callIdx pvIdx)
@@ -2480,10 +2548,9 @@ helperFuncVal fx cell allocCall name =
                         (Dict.get "Rt.printValue" fx.funcs)
                         (Dict.get "Rt.hostIsProgram" fx.funcs)
                         fx.alloc
-                        -- map5, then the other two through andThen: elm/core's
+                        -- map5, then the last one through andThen: elm/core's
                         -- Maybe stops at map5.
                         |> Maybe.andThen (\mk -> Maybe.map mk (Dict.get "Rt.hostRun" fx.funcs))
-                        |> Maybe.andThen (\mk -> Maybe.map mk (Dict.get "__box_int" fx.helpers))
             in
             case bootBody of
                 Just helper ->

@@ -25,7 +25,13 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   green at `QBE_WORDWIDTH=32` (stdout == its pin, rc 0) at js AND through the wasm2js sidecar. The
   arm's FIRST row also runs the boundary probe (`tools/wasm/w32-boundary-probe.js`, 25/25 since the
   closure port) so the marshalling ABI is a gate row, not a hand step.
-- **The frontier, named** (as-built after P2 and P3):
+  THE SEVEN EFFECT ROWS NOW MEASURE GREEN TOO (the EFFECT-HOST unit, todo #22's blocker): `asyncorder
+  asyncpure dirunit fastexec nowunit statplus statunit` each compile at `OSIER_BACKEND=js
+  QBE_WORDWIDTH=32` and print their native twins' own `expected/<name>.txt` byte for byte (measured
+  by hand on this tree, plus the w32 boundary probe 25/25 on one of them). They are NOT yet
+  registered as `jsrun` pairs — a row joins the list by being measured green AND being written into
+  the registry, and the registry is its owner's file, not this doc's.
+- **The frontier, named** (as-built after the EFFECT-HOST unit):
   (a) THE CLOSURE CROSSING IS PORTED (P3). A JS closure crosses as the runtime's own tag-6 cell —
   `[desc, arity<<3, handle+1, cnt<<3]`, with the NEGATIVE host marker at the descriptor's word 0 —
   built by `__box_lambda`, read back by `__unbox_lambda`, and applied from inside wasm by a host arm
@@ -35,14 +41,36 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   `getInt32(argv + 4*i)` — MEASURED, the old 8-byte store at a 4-byte stride answered
   `arg1<<32 | arg0` for argument 0. `$app` unboxes a word-shaped closure read back out of a
   wasm-built structure, and `$unboxVal` maps a tag-6 cell to its `$fnTab` function.
-  (b) SEVEN of the eleven closure-crossing rows are STILL RED and NOT for the closure seat: they get
-  as far as the closing brace and then trap inside the wasm boot (`memory access out of bounds`, no
-  `__host_call` reached) — the effect/timing family (asyncorder asyncpure dirunit fastexec nowunit
-  statplus statunit), whose blocker is the effect host, not the value model.
-  (c) 12 StreamRef rows: the JS half REFUSES `StreamRef` BY NAME with the code-11 `[fd, flags]`
-  shape spelled in the message. Porting the arm alone cannot run them — every one is a
-  `Platform.worker` program whose boot needs `Rt.hostRun`, which this emitter refuses by name
-  (`__osier_no_effect_loop`) — so the arm belongs to the unit that lowers the effect loop.
+  (b) THE EFFECT HOST IS PORTED and the seven effect/timing rows RUN (2026-12-06). The trap that
+  blocked them was `memory access out of bounds` inside the wasm boot, and it was FOUR defects, each
+  found by running one seat further: (i) `Rt.hostInit` sized the host blob at the VALUE stride
+  (`33031 * VALBYTES` = 4 at this width) while `struct Host { slots : word[33031] }` is laid out at
+  the checker's 8-byte word under every knob, so `evals`/`npoll`/`poll` (264304/804976/804984) sat
+  past a 672868-byte allocation — the blob is 804992 bytes at BOTH widths and the whole host family
+  addresses slots at `h + 8 + slot * 8` (the value stride stays the stride of VALUE ARRAYS, i.e.
+  `Rt.apply-at`'s argument buffer); (ii) `__boot` handed `Rt.hostRun` RAW WORDS where the native
+  `Rt.main` passes `mknum(ADDRESS)` of a cell, and `__box_int` is the IDENTITY at this layout (the
+  word IS the box), so `payload(progAddrN, 0)` decoded the entry vector as its own first element —
+  the boot now allocates an ENTRY cell, stores the entry's value word in it and passes `mknum` of
+  both addresses (`<< tagBits`); (iii) `$stageWords` staged constructor arguments raw, so a JS
+  function handed to `$con` became `setInt32(addr, fn)` -> NaN -> 0 (`TaskAndThen`'s continuation
+  arrived as NIL and the loop died on "apply of a non-function value") — every staged word now goes
+  through `$boxVal`; (iv) BOTH host arms of the dispatchers returned the host's VALUE WORD where
+  their callers (`Rt.callArity`, `Rt.apply-at`) do `vecload(r, 0)` because a `call_indirect` returns
+  the callee's cell — each arm now stores the answer in a fresh cell and returns that. The boot also
+  reads the model back OUT of the destination cell (`Rt.main`'s `vecload(modelslot, 0)`); printing
+  the cell address printed an untagged word as a number (MEASURED: `9269`).
+  (c) 12 StreamRef rows: the JS half still REFUSES `StreamRef` BY NAME with the code-11 `[fd, flags]`
+  shape spelled in the message, and the reason is now MEASURED to be TWO seats rather than one.
+  (i) A stream value is looked up through the runtime's values table, which `Rt.boot` installs —
+  and `Rt.main` is the only caller of `Rt.boot`, while the wasm side's boot is `__boot`, so on this
+  lane the table (and the three std streams in it) is never built. (ii) Every one of the twelve is a
+  `Platform.worker` program, and `Platform.worker` is `Runtime.worker`, the ELM-side SYNCHRONOUS
+  driver: its `drive`/`runTask` emits the `exec-plan` prim, which this lane refuses BY NAME (the
+  23-import process-spawning host in `Mid.WasmModule`). Porting the `StreamRef` arm alone (one line:
+  the native lowering is `Symbol varName; Prim "value"`) gets PAST that refusal and then refuses at
+  `exec-plan` — MEASURED on `taskpure`. So the twelve need the worker/sync boot and `exec-plan`'s
+  synchronous runner, which is a unit of its own, not an effect-loop arm.
   (d) the 3 int-literal refusals (arraybasic arraystress bitwise) are NOT the i32 band any more: the
   fixture spells `4294967295`, outside `[-2^31, 2^31)`, i.e. an Int the 4-byte word cannot represent
   at all — refused by name and correctly so. `fdstream` compiles and runs and dies in the host's
