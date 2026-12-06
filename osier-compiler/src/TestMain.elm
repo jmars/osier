@@ -1946,9 +1946,9 @@ checks rt rawMidText =
     , check "every prim-wrapper alias row has a builtin scheme"
     (\() ->
         (Builtins.uncoveredPrimRows == []))
-    , check "54 prim-wrapper schemes registered (+16 float-kernel prims)"
+    , check "57 prim-wrapper schemes registered (+16 float-kernel prims, +3 cp-seat wrappers, dual-string d03ca08)"
     (\() ->
-        (Dict.size Builtins.primWrapperSchemes == 54))
+        (Dict.size Builtins.primWrapperSchemes == 57))
 
     -- Type.Infer: Algorithm W over expressions/patterns, record operations,
     -- let-generalization, top-level group, and the ++/Record.remove rewrites.

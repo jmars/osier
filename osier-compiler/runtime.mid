@@ -8724,11 +8724,19 @@ defun Rt.substring(s : val, st : val, ln : val) -> val {
 // arithmetic the code-point surface needs.  The BYTE seats above are unchanged
 // and ByteString.* keeps pointing at THEM — one body, two namespaces.
 //
-// SEMANTICS: a code point starts at every byte that is not a UTF-8 continuation
-// byte (0x80..0xBF).  Malformed input is never refused: every such byte counts
-// as one code point, which is the only total rule that agrees with a valid
-// encoding.  Chars are UTF-8 strings, so surfaces over ASCII are byte-identical
-// to the old model.
+// SEMANTICS: the walk is EXACTLY Prelude's `utf8WidthAt` — one rule on both
+// sides (w680).  A lead's width is 1 for b < 194 (ASCII, a LONE CONTINUATION
+// byte, 0xC0/0xC1, > 0xF4: malformed bytes are bytes, each its own 1-byte code
+// point), else 2/3/4 for b < 224/240/245 CLAMPED to the bytes that remain — a
+// truncated sequence at the end decodes as far as it can, and a continuation
+// byte left over after a complete sequence counts on its own.  Valid UTF-8 is
+// unchanged.  THIS WAS THE DIVERGENCE (reviewer F2, handoff-dual-string-review):
+// the old count was "a code point starts at every non-continuation byte", which
+// skipped a lone continuation byte entirely, so String.length said 2 and
+// List.length (String.toList) said 3 on b"a\x80b" — the seats and the Prelude
+// must agree, or length/slice/uncons/split/toList contradict each other.
+// Chars are UTF-8 strings, so surfaces over ASCII are byte-identical to the old
+// model.
 //
 // SHAPE: the loops are the ones MEASURED in /tmp/cpbench/cpbench.mid on this
 // host (w64): a count scan at 2.2 ns/byte and a walk at 4.6 ns/byte.  They are
@@ -8740,18 +8748,29 @@ defun Rt.cp-length(s : val) -> val {
   word c = 0;
   while (p < n) {
     word b = strbyte(s, p);
-    word cont = (b >= 128) * (b < 192);
-    c = c + (1 - cont);
-    p = p + 1;
+    // The lead's width — 1 for b < 194 (ASCII, a lone continuation, 0xC0/0xC1,
+    // > 0xF4), else 2/3/4 — CLAMPED to the bytes that remain.  Raw arithmetic
+    // and NOT a ternary on purpose: a ternary yields a VALUE, and a raw word
+    // binder may not be read in a value position (MEASURED refusal: "raw word
+    // binder read in a VALUE position (binder id 6)").
+    word b1 = (b >= 194);
+    word b2 = (b >= 224);
+    word b3 = (b >= 240);
+    word b4 = (b >= 245);
+    word k = (1 - b1) + b1 * ((1 - b2) * 2 + b2 * ((1 - b3) * 3 + b3 * ((1 - b4) * 4 + b4)));
+    word room = n - p;
+    word w = k - (k - room) * (room < k);
+    c = c + 1;
+    p = p + w;
   }
   return mknum(c);
 }
 // The byte offset of the start of code point j (clamped: j <= 0 -> 0, past the
-// end -> len32).  One pass: every byte is consumed, and the walk stops on the
-// FIRST byte that begins a code point once j have been counted.  (The shape
-// /tmp/cpbench/cpbench.mid benchmarks advances only on a counted byte, which is
-// why IT only measures ASCII buffers — on a multi-byte character that shape
-// would stall at the continuation byte.  This one never does.)
+// end -> len32).  One pass with the SAME width walk as cp-length, so the offset
+// and the count can never disagree.  (The shape /tmp/cpbench/cpbench.mid
+// benchmarks advances only on a counted byte, which is why IT only measures
+// ASCII buffers — on a multi-byte character that shape would stall at the
+// continuation byte.  This one advances by the width, so it never does.)
 defun Rt.cp-index(s : val, j : val) -> val {
   word n = len32(s);
   word want = payload(j, 0) * (0 < payload(j, 0));
@@ -8761,12 +8780,20 @@ defun Rt.cp-index(s : val, j : val) -> val {
   word c = 0;
   while (p < n) {
     word b = strbyte(s, p);
-    word cont = (b >= 128) * (b < 192);
-    word pick = (1 - found) * (1 - cont) * (c == want);
+    // The SAME width walk as cp-length (see the comment there for why this is
+    // raw arithmetic rather than a ternary).
+    word b1 = (b >= 194);
+    word b2 = (b >= 224);
+    word b3 = (b >= 240);
+    word b4 = (b >= 245);
+    word k = (1 - b1) + b1 * ((1 - b2) * 2 + b2 * ((1 - b3) * 3 + b3 * ((1 - b4) * 4 + b4)));
+    word room = n - p;
+    word w = k - (k - room) * (room < k);
+    word pick = (1 - found) * (c == want);
     hit = pick * p + (1 - pick) * hit;
     found = found + pick;
-    c = c + (1 - cont);
-    p = p + 1;
+    c = c + 1;
+    p = p + w;
   }
   return mknum(hit);
 }
