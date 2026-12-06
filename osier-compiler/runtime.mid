@@ -155,6 +155,19 @@ extern memcmp(a : ptr, b : ptr, n : i64) -> i32;
 extern strcmp(a : ptr, b : ptr) -> i32;
 extern strcpy(dst : ptr, src : ptr) -> ptr;
 extern strlen(s : ptr) -> i64;
+// `strdup` (STRDUP-EXTERN): the FOUR-BYTE ARM'S LOW COPY.  Three sites —
+// `Rt.argvLowGo`'s per-string copy and the entry-argument/entry-name copies in
+// `Rt.main` — copy a STACK pointer into the C heap before it is boxed as a
+// number Value, and all three are inside QBE_W32-ONLY regions, so the 8-byte
+// arm declares this and never calls it.  It was the LAST rawcall with no
+// declaration and no stated reason (the block header above names one for every
+// other undeclared symbol): green on native, because libc resolves the
+// all-word call at link, but the js/wasm lane compiles the same w32 text and
+// had no `strdup` host seat: w649 MEASURED a draft that reached it failing at
+// instantiation BY NAME (`Import "env" "strdup"`).  C's own prototype, the same rule
+// the bulk primitives above follow; `Ast.rawcallArity`'s row went with it
+// (R-08 refuses a symbol in both tables).
+extern strdup(s : ptr) -> ptr;
 extern poll(fds : ptr, nfds : i64, timeout : i32) -> i32;
 // THE RLIMIT PAIR (width fix, post-Z6 record unit): `getrlimit` returns a C
 // `int` and `setrlimit` takes/returns one.  Rt.main's argv prologue is
