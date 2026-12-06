@@ -833,6 +833,14 @@ rawAbiRetClass key =
     -- `Agg "ret"` arm of lowerFunBody's @ret block below went with it, and
     -- with it the last reader of the `.tail` offsets in Mid.RtLayout.
 
+    else if key == "Rt.applyStatic" then
+        -- (apply-dispatch U5a) the STATIC PARTIAL's seat: three word
+        -- parameters (the static descriptor's address, the caller's staged arg
+        -- block, the count) and the `:val` cell it builds — `Rt.apply`'s
+        -- parameter convention with Rt.globalClosure's result class, because it
+        -- replaces the two of them for one named-under-applied site.
+        Agg "val"
+
     else if key == "Rt.boxInt" then
         -- AREA 4 (perf word-arm-area4): the boxed-integer seat returns the
         -- tagged Value (a code-13 heap pointer) through sret, so the emitter
@@ -14471,6 +14479,45 @@ lowerApp exp dest isTail s =
                             else
                                 directCall ref.key args dest isTail s
 
+                        else if (List.length args >= 1) && (List.length args < n) then
+                            -- (apply-dispatch U5a) THE STATIC PARTIAL.  The
+                            -- callee is a STATICALLY NAMED defun (`gref_under`
+                            -- fires only when |args| /= arity) and the site
+                            -- passes FEWER arguments than it takes, so the
+                            -- generic path would build a partial anyway: it
+                            -- materializes the global closure (`Rt.globalClosure`,
+                            -- one call + a cache load), then Rt.apply's frame +
+                            -- malloc + registry pair, then applyGo's frame +
+                            -- four payload tag ladders + an idiv, then
+                            -- applyPartGo's three `Rt.copyWords` calls (three
+                            -- malloc/free pairs) and a second registry pair —
+                            -- and every one of those steps is a no-op for a
+                            -- global closure, which has no captures and whose
+                            -- `rem` IS the arity.  `Rt.applyStatic` builds the
+                            -- SAME kind-6 cell straight from the descriptor.
+                            --
+                            -- WHY THE GUARDS: `k >= 1` keeps the k = 0 case
+                            -- (`EWordBin` used as a bare value) on the
+                            -- `Rt.globalClosure` path, whose 0-capture cell it
+                            -- is, and `k < n` is the under-application itself
+                            -- (an OVER-applied site saturates and dispatches).
+                            --
+                            -- THE TAIL CASE IS INCLUDED AND IS NOT A TAIL CALL:
+                            -- a partial has no callee to hand the jump to, so
+                            -- the value is built into the return slot and
+                            -- `jumpTo "ret"` returns it — the shape every other
+                            -- value-producing tail arm uses (lowerTail's default
+                            -- arm).  `dest` is 0 here by construction.
+                            rtStaticPart ref.key args dest s
+                                |> Result.map
+                                    (\sx ->
+                                        if isTail then
+                                            jumpTo "ret" sx
+
+                                        else
+                                            sx
+                                    )
+
                         else
                             -- under-/over-applied known head: materialize the
                             -- global closure, then the generic apply path
@@ -14988,6 +15035,46 @@ directCall key args dest isTail s =
                             |> tailClose isTail
                         )
                 )
+
+
+{-| (apply-dispatch U5a) THE STATIC PARTIAL'S CALL SITE — the ONE emission this
+unit adds.
+
+The site shape is `Rt.apply`'s (stage the args into one contiguous ROOTED frame
+block, then call) minus the two things only a dynamic callee needs: the
+`Rt.globalClosure` materialization (the descriptor's ADDRESS is the immediate
+here) and `Rt.apply` itself.  The receiver builds applyPartGo's kind-6 cell from
+(desc, args, nargs) directly — runtime.mid's `Rt.applyStatic` header states the
+arithmetic that makes the two cells identical.
+
+The staged block is inside the caller's frame, and the U-P3 live bump covers it
+at any `Call` (`liveBumpPass`), so the receiver reads a root, never a copy.
+-}
+rtStaticPart : String -> List Exp -> Int -> S -> Result String S
+rtStaticPart key args dest s =
+    let
+        ( rp, s1 ) =
+            freshTmp s
+    in
+    stageArgs args s1
+        |> Result.andThen
+            (\( _, baseSlot, s0 ) ->
+                rawAbiArityAgree "Rt.applyStatic" 3
+                    |> Result.map
+                        (\_ ->
+                            emit
+                                (Call (Just rp)
+                                    (rawAbiRetSigClass s "Rt.applyStatic")
+                                    (Il.Sym ("q_" ++ mangle "Rt.applyStatic"))
+                                    [ ArgVal (Base L) (Il.Sym (globalDescName key))
+                                    , ArgVal (Base L) (Il.Tmp (slotTmp baseSlot))
+                                    , ArgVal (Base L) (Il.Con (List.length args))
+                                    ]
+                                )
+                                s0
+                                |> storeCallResult s rp dest
+                        )
+            )
 
 
 -- Generic application through the runtime (first-class closures, partials,

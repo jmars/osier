@@ -2281,6 +2281,15 @@ rtDeps =
           ( "Rt.applyGo", [ "Rt.callArity", "Rt.copyWords", "Rt.die", "Rt.applyPartGo" ] )
         , ( "Rt.applyTailGo", [ "Rt.callArity", "Rt.copyWords", "Rt.die", "Rt.applyPartGo", "Rt.rootPushPtr", "Rt.rootPop" ] )
         , ( "Rt.applyPartGo", [ "Rt.copyWords", "Rt.rootPushPtr", "Rt.rootPop" ] )
+        , -- (apply-dispatch U5a) THE STATIC PARTIAL's edges: the general seat it
+          -- allocates the kind-6 cell through (a RawCall edge — this defun is
+          -- the only caller that is not an apply loop), and nothing else.  Its
+          -- copy is a machine-word `while` in its own body, not a call, which is
+          -- the point of the seat: no malloc/free and no registry pair per
+          -- entry.  `Rt.allocKind` is what keeps it an `allocating` member on
+          -- both arms (via `allocationSeats`), i.e. what gives its frame the
+          -- root array `capsV` relies on.
+          ( "Rt.applyStatic", [ "Rt.allocKind" ] )
         , ( "Rt.callArity", [] )
         , -- Rt.copyWords is the raw-word WRAPPER (malloc the counter cell,
           -- hand off, free); Rt.copyWordsGo is the raw-word LOOP (wload/wstore
@@ -2704,6 +2713,14 @@ rawAbi =
           -- outright, so NO rawAbi key returns `:ret` any more.
           "Rt.apply"
         , "Rt.apply-tail"
+        , -- (apply-dispatch U5a) THE STATIC PARTIAL's seat.  The same override
+          -- shape as Rt.apply one line up and Rt.globalClosure below: all-word
+          -- parameters (the descriptor's address, the caller's staged arg
+          -- block, the count) with an aggregate `val` result, so
+          -- `Ast.allWordSig` alone would classify it value-ABI and the hand set
+          -- is what keeps it on the word side.  Lower's `rtStaticPart` names it
+          -- directly, which is why it is also a `driverSeeds` root.
+          "Rt.applyStatic"
         , -- ===== the stage-6 B1fix copyWords WORD pair.  Rt.copyWords (the
           -- wrapper: dst/src/n word params, allocates the counter cell) and
           -- Rt.copyWordsGo (the loop: dst/src/cnt word params, self-tail
@@ -2819,6 +2836,10 @@ rawAbiArity =
           -- lowerDefun both check this against the actual param count.
         ( "Rt.apply", 3 )
         , ( "Rt.apply-tail", 3 )
+        , -- (apply-dispatch U5a) the STATIC PARTIAL takes Rt.apply's three
+          -- words (desc address, arg block, count) — the same claim, checked
+          -- the same way at lowerDefun and at Lower's `rtStaticPart`.
+          ( "Rt.applyStatic", 3 )
         , -- U3a: the apply TAIL LOOP takes (state, fslot) — the ApplyState
           -- pointer and the address of the closure cell — both words, which is
           -- what makes it a legal `tcall` target (J16).
@@ -2883,6 +2904,10 @@ driverSeeds =
           -- cannot seed them — the frame-pair precedent.
         "Rt.apply"
         , "Rt.apply-tail"
+        , -- (apply-dispatch U5a) Lower's `rtStaticPart` names this seat directly
+          -- too (a named-under-applied gref site never reaches rtApply), so the
+          -- census cannot seed it — the same argument as the two lines above.
+          "Rt.applyStatic"
         , -- Q1b stage 1: the tcall staging seat, named directly by Lower's
           -- tcall arm — the same "the census cannot seed it" argument.
           "Rt.stage-tail"
