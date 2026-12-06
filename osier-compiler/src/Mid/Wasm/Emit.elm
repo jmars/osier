@@ -393,6 +393,17 @@ emitWith layout boundary rawAbiKeys defuns keys =
                 -- `collectUnsafe` deliberately does NOT contribute a `fork`
                 -- import: no artifact declares a seat the host must supply for
                 -- nothing (W8e's rule at `collectImports`).
+                --
+                -- THE ARGV PAIR (the js lane's boot contract): `__osier_argc`
+                -- and `__osier_argv` are the host's `argc`/`argv` — the two
+                -- words `Rt.main` receives from libc — as two zero-arity
+                -- imports, because a wasm export cannot be handed one.  `argv`
+                -- answers the ADDRESS of a C `char**` the host stages in linear
+                -- memory: slots 0/1 are the program and entry names (which
+                -- `Rt.argvGo` never reads) and slots 2.. hold the arguments, the
+                -- same shape `Rt.main` installs (`Rt.argvLowCopy`'s note).  They
+                -- are unconditional for W8f's reason: `__boot` is a helper, not
+                -- a picked defun, so nothing in the tree names them.
                 imports =
                     if boundary then
                         ("__osier_entry", 0)
@@ -401,6 +412,8 @@ emitWith layout boundary rawAbiKeys defuns keys =
                             :: ("osier_out_of_memory", 0)
                             :: ("__host_call", 3)
                             :: ("__osier_spawn", 2)
+                            :: ("__osier_argc", 0)
+                            :: ("__osier_argv", 0)
                             :: collectImports picked
 
                     else
@@ -2485,12 +2498,51 @@ helperFuncVal fx cell allocCall name =
                 bootBody =
                     Maybe.map5
                         (\entryIdx unboxIdx pvIdx isProgIdx allocIdx ->
-                            \runIdx ->
+                            \runIdx bootIdx installIdx argcIdx argvIdx ->
                                 { name = name
                                 , arity = 0
                                 , results = 1
                                 , body =
                                     localGroups [ 3 ]
+                                        -- THE BOOT CONTRACT, FIRST (this unit):
+                                        -- `Rt.main`'s prologue before its
+                                        -- dispatch ladder is `Rt.boot(mknil)`
+                                        -- (the values table and the three
+                                        -- streams, runtime.mid:10187) and then
+                                        -- `Rt.argvInstall(mode, nargs, argv)`
+                                        -- (:10239).  Everything else in that
+                                        -- prologue is the DRIVER's — the entry
+                                        -- lookup in qbe_meta, the ABI-class
+                                        -- refusals, the argument staging — and
+                                        -- this lane's driver is this boot, so
+                                        -- these two seats are what a js
+                                        -- artifact was missing: without them
+                                        -- `Runtime.argv ()` reaches `Rt.value`
+                                        -- with NO values table and answers the
+                                        -- MISS path (the interned `*argv*`
+                                        -- symbol), and every argv-driven
+                                        -- program dies in the list walk.
+                                        --
+                                        -- `Rt.boot`'s argument is IGNORED (its
+                                        -- `dummy` is unreferenced), so the word
+                                        -- below is never unmarshalled.
+                                        ++ i64c 0
+                                        ++ callIdx bootIdx
+                                        ++ [ 0x1A ] -- drop Rt.boot's nil answer
+                                        -- mode = mknum(1), i.e. AOTRUN_ARGV's
+                                        -- arm: the host's argv IS the program's
+                                        -- (`Rt.main`'s `entry_nargs` is 0 under
+                                        -- that mode — this lane's entry takes
+                                        -- no arguments at all).
+                                        ++ i64c (2 ^ fx.layout.tagBits)
+                                        ++ callIdx argcIdx
+                                        ++ i64c fx.layout.tagBits
+                                        ++ [ 0x86 ] -- i64.shl: mknum(nargs)
+                                        ++ callIdx argvIdx
+                                        ++ i64c fx.layout.tagBits
+                                        ++ [ 0x86 ] -- i64.shl: mknum(argv)
+                                        ++ callIdx installIdx
+                                        ++ [ 0x1A ] -- drop Rt.argvInstall's answer
                                         ++ callIdx entryIdx
                                         ++ lset 0
                                         ++ lget 0
@@ -2548,9 +2600,23 @@ helperFuncVal fx cell allocCall name =
                         (Dict.get "Rt.printValue" fx.funcs)
                         (Dict.get "Rt.hostIsProgram" fx.funcs)
                         fx.alloc
-                        -- map5, then the last one through andThen: elm/core's
-                        -- Maybe stops at map5.
+                        -- map5, then the rest through andThen: elm/core's Maybe
+                        -- stops at map5, and the boot contract's five seats
+                        -- (Rt.hostRun, then Rt.boot/Rt.argvInstall, then the
+                        -- argv pair) each narrow it by one.
                         |> Maybe.andThen (\mk -> Maybe.map mk (Dict.get "Rt.hostRun" fx.funcs))
+                        |> Maybe.andThen
+                            (\mk ->
+                                Maybe.map2 mk
+                                    (Dict.get "Rt.boot" fx.funcs)
+                                    (Dict.get "Rt.argvInstall" fx.funcs)
+                            )
+                        |> Maybe.andThen
+                            (\mk ->
+                                Maybe.map2 mk
+                                    (Dict.get "__osier_argc" fx.imports)
+                                    (Dict.get "__osier_argv" fx.imports)
+                            )
             in
             case bootBody of
                 Just helper ->
@@ -2558,7 +2624,7 @@ helperFuncVal fx cell allocCall name =
 
                 Nothing ->
                     Err
-                        ("wasm: the boot export needs the __osier_entry import, the __unbox_bool helper, the boundary heap, and the Rt.printValue, Rt.hostIsProgram and Rt.hostRun defuns (got "
+                        ("wasm: the boot export needs the __osier_entry, __osier_argc and __osier_argv imports, the __unbox_bool helper, the boundary heap, and the Rt.printValue, Rt.hostIsProgram, Rt.hostRun, Rt.boot and Rt.argvInstall defuns (got "
                             ++ (if Dict.member "__osier_entry" fx.imports then
                                     "the entry import"
 
@@ -2592,6 +2658,27 @@ helperFuncVal fx cell allocCall name =
 
                                 else
                                     "NO effect loop — the reach did not seed Rt.hostRun"
+                               )
+                            ++ ", "
+                            ++ (if Dict.member "Rt.boot" fx.funcs then
+                                    "the boot"
+
+                                else
+                                    "NO boot — the reach did not seed Rt.boot"
+                               )
+                            ++ ", "
+                            ++ (if Dict.member "Rt.argvInstall" fx.funcs then
+                                    "the argv installer"
+
+                                else
+                                    "NO argv installer — the reach did not seed Rt.argvInstall"
+                               )
+                            ++ ", "
+                            ++ (if Dict.member "__osier_argc" fx.imports && Dict.member "__osier_argv" fx.imports then
+                                    "the argv pair"
+
+                                else
+                                    "NO argv pair — the host seats are missing"
                                )
                             ++ (case fx.alloc of
                                     Just _ ->
