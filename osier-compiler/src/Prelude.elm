@@ -568,6 +568,14 @@ join sep strs =
     joinPrim sep strs
 
 
+-- String.concat.  elm/core defines it as `String.join ""`, and the alias row
+-- (`Lower/Resolve.elm`'s `String.concat`) points HERE; it used to point at the
+-- LIST `concat` above, which refused every String program that used it
+-- (`cannot unify List a with String`, MEASURED at Expand.elm:978).
+stringConcat strs =
+    join "" strs
+
+
 
 -- ====================== String =====================
 

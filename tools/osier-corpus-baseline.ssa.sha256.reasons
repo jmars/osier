@@ -5,3 +5,4 @@
 2026-12-06T01:15:19Z	199 artifacts, 153 moved, 1 added, 0 removed	authpass 49e93df: libc sweep + U5a applyStatic + Check per-decl
 2026-12-06T03:31:13Z	199 artifacts, 0 moved, 0 added, 0 removed	
 2026-12-06T03:33:55Z	199 artifacts, 154 moved, 0 added, 0 removed	
+2026-12-06T09:21:45Z	199 artifacts, 1 moved, 0 added, 0 removed	S5 residue: String.concat -> Prelude.stringConcat (the LIST concat was the wrong binding); the strings fixture gained its concat row, so strings.ssa is the one deliberate mover
