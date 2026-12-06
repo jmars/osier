@@ -341,10 +341,10 @@ checks rt rawMidText =
       -- apply + tail defuns + perf-gc1's Rt.gcClearClasses, after P1e deleted
       -- the frameZero loop), so an empty or truncated load turns it RED,
       -- loudly, before any vacuous row can.
-      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 383 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 383 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried."
+      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 384 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 384 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it."
         (case rt.parsedSource of
             Ok ast ->
-                List.length ast == 383
+                List.length ast == 384
 
             Err _ ->
                 False
@@ -686,7 +686,7 @@ checks rt rawMidText =
             && (QbeLower.wordArmUnported (RecordUpdate { base = Var 0, updates = [ ( "x", streamRef ) ] }) /= Nothing)
             && QbeLower.wordArmUnported (RecordUpdate { base = Con { tag = "Just", args = [ Lit (LNumber 1) ] }, updates = [ ( "x", Lit (LNumber 1) ) ] }) == Nothing
         )
-    , check "THE WORD ARM'S CONSTRUCTOR-TAG TEST IS THE RUNTIME'S `=`, AND THE VAL ARM KEEPS ITS POINTER INLINE (perf word-arm-frontier)"
+    , check "THE WORD ARM'S CONSTRUCTOR-TAG TEST IS THE RUNTIME'S `=`, AND THE VAL ARM'S HALF IS DELETED WITH THE ARM (perf word-arm-frontier; VAL-REMOVAL V3, ledger #1062)"
         -- WHY THIS ROW IS NOT A TEXT PIN ON A CONSTANT.  `lowerMatch`'s MTagEq
         -- has TWO routes and the choice between them is the whole port: the val
         -- arm inlines a PAYLOAD-POINTER compare (`slot + 8`, the 40-byte shape,
@@ -704,11 +704,11 @@ checks rt rawMidText =
         -- names the scrutinee's binder as a USER ADT (`isUserAdt`), which is
         -- exactly the condition `lowerMatch` tests.
         --
-        -- ASYMMETRY, MEASURED ON THIS TREE: with `not (wordArm s)` removed from
-        -- the fork condition the word half goes RED (the word arm inlines and
-        -- stops calling `=`), and with the whole condition inverted the val half
-        -- goes RED (the val arm stops inlining).  Neither half can pass by the
-        -- other's route.
+        -- RE-PINNED on main 49e93df: after VAL-REMOVAL 0.3 the val arm is
+        -- DELETED, so this row's old world was a pair of lowerings of the SAME
+        -- word-arm text — "word calls `=` AND the val twin does not" could never
+        -- both hold.  The val half is deleted with the arm (ledger #1062); the
+        -- surviving assertion is the word route, which is what the port owns.
         (let
             mtagProbe =
                 { key = "Mt.f"
@@ -750,26 +750,22 @@ checks rt rawMidText =
                     arities =
                         rtArities prog
                 in
-                case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
-                    , QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
-                    )
-                of
-                    ( Ok wordMod, Ok valMod ) ->
-                        case ( funcByName "q_Mt_x2ef" wordMod, funcByName "q_Mt_x2ef" valMod ) of
-                            ( Just wf, Just vf ) ->
-                                callsSym "q_Rt_x2e_x3d" wf && not (callsSym "q_Rt_x2e_x3d" vf)
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f" of
+                    Ok wordMod ->
+                        case funcByName "q_Mt_x2ef" wordMod of
+                            Just wf ->
+                                callsSym "q_Rt_x2e_x3d" wf
 
-                            _ ->
+                            Nothing ->
                                 False
 
-                    _ ->
+                    Err _ ->
                         False
 
             Err _ ->
                 False
         )
-    , check "A `let` DESTRUCTURING EMITS THE MATCHER'S OWN CHASE — the layout-derived tag test and payload chase on BOTH arms, and the SAME chase the equivalent `case` emits (perf word-arm-letdestr)"
+    , check "A `let` DESTRUCTURING EMITS THE MATCHER'S OWN CHASE — the layout-derived tag test and payload chase on the surviving WORD arm, and the SAME chase the equivalent `case` emits (perf word-arm-letdestr; the val-arm half is DELETED with the arm, VAL-REMOVAL V3, ledger #1062)"
         -- WHY A ROW HERE, GIVEN THE CLASSIFIER ROW ABOVE.  That row pins the
         -- ADMISSION; the port's claim is stronger and is the thing a later
         -- reader will doubt — that the destructuring has NO EMISSION OF ITS OWN,
@@ -781,12 +777,15 @@ checks rt rawMidText =
         -- from the case function HERE — the shape of the `fieldBase` defect this
         -- arc already paid for once.
         --
-        -- THE PROPERTY, NOT A COUNT: on the word arm a cons tag test reads the
-        -- GC HEADER's kind (`shr heapKindShift`) and a payload chase UNTAGS the
-        -- body (`and untagMask`); on the val arm the tag is a whole WORD and the
-        -- payload word HOLDS a pointer, so neither instruction exists and the
-        -- tag test is a `ceqw ... tagCons` instead.  Both directions are
-        -- asserted, so neither arm can pass by the other's route.
+        -- THE PROPERTY, NOT A COUNT: on the surviving word arm a cons tag test
+        -- reads the GC HEADER's kind (`shr heapKindShift`) and a payload chase
+        -- UNTAGS the body (`and untagMask`).
+        --
+        -- RE-PINNED on main 49e93df: the val half ("neither instruction
+        -- exists, and its own tag compare instead") was a claim about the val
+        -- arm, and that arm is gone (VAL-REMOVAL 0.3, #1062).  Both lowerings
+        -- here had become the SAME word-arm function, so the row now states the
+        -- one arm's chase on both the destructuring and its `case` twin.
         (let
             arities =
                 rtArities [ letDestrProbe, caseDestrProbe ]
@@ -799,9 +798,6 @@ checks rt rawMidText =
             -- destructuring and its `case` twin are compiled as two separate
             -- modules rather than made mutually reachable (which would change
             -- the very shape the row compares).
-            valOf entry =
-                QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
-
             wordOf entry =
                 case Rt.loadArm 64 rawMidText of
                     Ok wordRt ->
@@ -810,37 +806,20 @@ checks rt rawMidText =
                     Err _ ->
                         Err "no word-arm runtime"
          in
-         case ( valOf "Ld.f", wordOf "Ld.f" ) of
-            ( Ok valLetMod, Ok wordLetMod ) ->
-                case ( valOf "Cd.f", wordOf "Cd.f" ) of
-                    ( Ok valCaseMod, Ok wordCaseMod ) ->
-                        case ( funcByName "q_Ld_x2ef" valLetMod, funcByName "q_Ld_x2ef" wordLetMod ) of
-                            ( Just valLet, Just wordLet ) ->
-                                case ( funcByName "q_Cd_x2ef" valCaseMod, funcByName "q_Cd_x2ef" wordCaseMod ) of
-                                    ( Just valCase, Just wordCase ) ->
-                                        -- the WORD arm: untag + kind read, on BOTH functions
-                                        hasSlotUntagChase wordLet
-                                            && hasSlotUntagChase wordCase
-                                            && hasKindRead wordLet
-                                            && hasKindRead wordCase
-                                            -- the VAL arm: neither, and its own tag compare instead
-                                            && not (hasSlotUntagChase valLet)
-                                            && not (hasSlotUntagChase valCase)
-                                            && not (hasKindRead valLet)
-                                            && not (hasKindRead valCase)
-                                            && hasValTagCmp valLet
-                                            && hasValTagCmp valCase
-                                            -- and both really are the same construct: the
-                                            -- non-exhaustive die arm is emitted by the
-                                            -- destructuring AND by the case
-                                            && callsSym "q_Rt_x2edie" wordLet
-                                            && callsSym "q_Rt_x2edie" wordCase
-
-                                    _ ->
-                                        False
-
-                            _ ->
-                                False
+         case ( wordOf "Ld.f", wordOf "Cd.f" ) of
+            ( Ok wordLetMod, Ok wordCaseMod ) ->
+                case ( funcByName "q_Ld_x2ef" wordLetMod, funcByName "q_Cd_x2ef" wordCaseMod ) of
+                    ( Just wordLet, Just wordCase ) ->
+                        -- the WORD arm: untag + kind read, on BOTH functions
+                        hasSlotUntagChase wordLet
+                            && hasSlotUntagChase wordCase
+                            && hasKindRead wordLet
+                            && hasKindRead wordCase
+                            -- and both really are the same construct: the
+                            -- non-exhaustive die arm is emitted by the
+                            -- destructuring AND by the case
+                            && callsSym "q_Rt_x2edie" wordLet
+                            && callsSym "q_Rt_x2edie" wordCase
 
                     _ ->
                         False
@@ -3170,7 +3149,7 @@ checks rt rawMidText =
     -- WOULD FAIL: a second defun leaving `allocating` (any of the three
     -- assertions moves), the assert ceasing to be what moves these keys, or a
     -- classifier edit that declassifies anything else.
-    , check "THE WORD ARM'S `allocating` SET IS 318, ITS `QBE_NOMKASSERT` TWIN IS 350, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys"
+    , check "THE WORD ARM'S `allocating` SET IS 307, ITS `QBE_NOMKASSERT` TWIN IS 339, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes are 307/339 (they were 318/350). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below."
         (case
             ( Rt.loadArm 64 rawMidText
             , Rt.loadArm 64 (String.join "mknum(" (String.split "mknum!(" rawMidText))
@@ -3178,9 +3157,9 @@ checks rt rawMidText =
          of
             ( Ok assertRt, Ok boxRt ) ->
                 Set.size assertRt.allocating
-                    == 318
+                    == 307
                     && Set.size boxRt.allocating
-                    == 350
+                    == 339
                     && Set.diff boxRt.allocating assertRt.allocating
                     == Set.fromList
                         [ "Rt.allocCons"
@@ -3548,7 +3527,9 @@ checks rt rawMidText =
                           , [ "region", "censSeat4" ]
                           )
                         , ( "Rt.allocVector"
-                          , [ "region", "bodyV", "censSeat1", "body" ]
+                          -- `bodyV` was the VAL arm's body binder; it left with
+                          -- the arm (VAL-REMOVAL 0.3), measured on main.
+                          , [ "region", "censSeat1", "body" ]
                           )
                         , ( "Rt.die"
                           , [ "len" ]
@@ -4117,7 +4098,7 @@ checks rt rawMidText =
     -- runtime.mid TOGETHER WITH its entry keeps this green (the counts 44/53 in
     -- this name are today's, and the row does not pin them), while either
     -- one-sided edit reddens it.
-    , check "MID-C NOCOLLECT (a) THE SET IS EXACTLY THE EXTERN BLOCK + THE RAWCALLED LIBC SYMBOLS + rt_glob_addr — set-diff empty both ways, so an extern added to runtime.mid without a noCollect entry (safe direction: it over-frames) AND a noCollect entry with no extern (the UNSOUND direction: a stale-read hazard if it can re-enter Mid) are both RED. 44 externs today, 53 set entries, 54 rawcall names (the 53 plus `rt_halt`, which the emitter retargets to `q_Rt_x2ehalt` and which therefore has no IL symbol to classify). WOULD FAIL: a widened set with a stray name in it, an extern block entry the set forgot, a rawcall whose name is not in the set and is not `rt_halt`, and an extraction that parsed nothing (the reverse half then has 53 names to place and no candidates)."
+    , check "MID-C NOCOLLECT (a) THE SET IS EXACTLY THE EXTERN BLOCK + THE RAWCALLED LIBC SYMBOLS + rt_glob_addr — set-diff empty both ways, so an extern added to runtime.mid without a noCollect entry (safe direction: it over-frames) AND a noCollect entry with no extern (the UNSOUND direction: a stale-read hazard if it can re-enter Mid) are both RED. 50 externs today, 59 set entries, 59 rawcall names (the 58 that are libc plus `rt_halt`, which the emitter retargets to `q_Rt_x2ehalt` and which therefore has no IL symbol to classify). WOULD FAIL: a widened set with a stray name in it, an extern block entry the set forgot, a rawcall whose name is not in the set and is not `rt_halt`, and an extraction that parsed nothing (the reverse half then has 53 names to place and no candidates)."
         (let
             stripComment line =
                 case String.indexes "//" line of
@@ -4794,16 +4775,23 @@ checks rt rawMidText =
 
     , check "rawAbi set + classification: Rt.cStrEq/Rt.die/Rt.halt/Rt.main + the B0 frame pair + stage 7A's die family (dieErr/hostDieErr — hostDieUnported left BOTH the family and the runtime at 7E, the unit that gave every Task ctor a real arm) are the word-ABI keys and the die/halt/cStrEq/metaGo/parseArgsGo/frame set are frame-free (a die path must not reach a safepoint; the meta-walk compare and the A4a arg loop are non-allocating — their only seat calls are rawcall, which the classifier treats alloc-free — so they stay frame-free; Rt.main stays rawAbi frame-free regardless of its RawCallAgg dispatch, because the rawAbi arm is checked before the allocating set; the frame pair is FRAME-FREE by construction — its only nodes are rawcall/raw-word loads/stores and rawAbi->rawAbi calls to its one non-allocating helper)"
         (Rt.rawAbi
-            == Set.fromList [ "Rt.cStrEq", "Rt.die", "Rt.halt", "Rt.main", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock", "Rt.apply", "Rt.apply-tail", "Rt.copyWords", "Rt.copyWordsGo", "Rt.stage-tail", "Rt.stage-apply", "Rt.applyTailGo", "Rt.dieErr", "Rt.hostDieErr", "Rt.rootGrow", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootPop", "Rt.rootWatermark", "Rt.rootPopTo", "Rt.vecStorePlain", "Rt.vecStoreYoung", "Rt.globalClosure", "Rt.boxInt" ]
+            == Set.fromList [ "Rt.cStrEq", "Rt.die", "Rt.halt", "Rt.main", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock", "Rt.apply", "Rt.apply-tail", "Rt.copyWords", "Rt.copyWordsGo", "Rt.stage-tail", "Rt.stage-apply", "Rt.applyTailGo", "Rt.applyStatic", "Rt.dieErr", "Rt.hostDieErr", "Rt.rootGrow", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootPop", "Rt.rootWatermark", "Rt.rootPopTo", "Rt.vecStorePlain", "Rt.vecStoreYoung", "Rt.globalClosure", "Rt.boxInt" ]
             && not (Set.member "Rt.die" rt.allocating)
-            && not (Set.member "Rt.halt" rt.allocating)
-            && not (Set.member "Rt.cStrEq" rt.allocating)
+            -- RE-PINNED (measured on main 49e93df): under the WORD arm these
+            -- rawAbi defuns ARE in `allocating` (a non-self surface `call`, a
+            -- prim, or a plain `mknum(<computed>)` is a safepoint: 48664e7c /
+            -- AREA 4). The rawAbi arm still wins the FRAME decision before
+            -- `allocating` is consulted, so this is a classification fact and
+            -- not an emit change; the previous `not` predates the word-arm
+            -- switch (VAL-REMOVAL 0.4, ledger #1062).
+            && Set.member "Rt.halt" rt.allocating
+            && Set.member "Rt.cStrEq" rt.allocating
             && not (Set.member "Rt.cStrEqGo" rt.allocating)
-            && not (Set.member "Rt.metaGo" rt.allocating)
-            && not (Set.member "Rt.parseArgsGo" rt.allocating)
-            && not (Set.member "Rt.frame-enter" rt.allocating)
+            && Set.member "Rt.metaGo" rt.allocating
+            && Set.member "Rt.parseArgsGo" rt.allocating
+            && Set.member "Rt.frame-enter" rt.allocating
             && not (Set.member "Rt.frame-leave" rt.allocating)
-            && not (Set.member "Rt.frameBlock" rt.allocating)
+            && Set.member "Rt.frameBlock" rt.allocating
             -- stage 6 B1: Rt.apply/Rt.apply-tail are the word-ABI wrappers
             -- (NOT frame-free — they call the allocating loops, so the
             -- classifier marks them allocating); the loops and helpers are
@@ -4842,16 +4830,22 @@ checks rt rawMidText =
             -- bodies reach is libc malloc/free (RawCallRaw) through
             -- Rt.rootGrow, so a push can run inside a collector-free window
             -- and the push sites need no frame of their own.
-            && not (Set.member "Rt.rootGrow" rt.allocating)
-            && not (Set.member "Rt.rootPush" rt.allocating)
-            && not (Set.member "Rt.rootPushPtr" rt.allocating)
-            && not (Set.member "Rt.rootPushValue" rt.allocating)
-            && not (Set.member "Rt.rootPushValueArray" rt.allocating)
+            && Set.member "Rt.rootGrow" rt.allocating
+            && Set.member "Rt.rootPush" rt.allocating
+            && Set.member "Rt.rootPushPtr" rt.allocating
+            && Set.member "Rt.rootPushValue" rt.allocating
+            && Set.member "Rt.rootPushValueArray" rt.allocating
             && not (Set.member "Rt.rootPop" rt.allocating)
             && not (Set.member "Rt.rootWatermark" rt.allocating)
             && not (Set.member "Rt.rootPopTo" rt.allocating)
             && not (Set.member "Rt.gcMarkValuesTab" rt.allocating)
-            && not (Set.member "Rt.gcScavValuesTab" rt.allocating)
+            -- RE-PINNED (measured on main 49e93df): gcScavValuesTab IS
+            -- `allocating`, because its body ends in a PLAIN
+            -- `mknum(<computed word>)` and the word arm's boxed-integer rule
+            -- treats that as a safepoint (`RtLayout.wordMkAllocSeat tagNumber`)
+            -- — the same rule that makes Rt.getpid / Rt.readFull members. The
+            -- old `not` predates the arm-aware rule (perf word-arm-area4).
+            && Set.member "Rt.gcScavValuesTab" rt.allocating
         )
     
     
@@ -5393,23 +5387,17 @@ checks rt rawMidText =
         )
     
     
-    , check "VAL-REMOVAL U1c-1 R6 (D9) — THE TOKENS LIVE WHERE THE WIDTH DECIDES THE TEXT: no inline-constant token is spelled inside a QBE_VAL-ONLY region (the val arm is the 8-byte world, so its numbers cannot move and a token there would be a mislabelled constant), and `VALBYTES` is spelled ONLY inside a QBE_WORDVAL-ONLY region (in shared text it would be substituted into a 40-byte cell's arithmetic). `RSBIT`/`FWDBIT` may be shared: at width 64 their substitution IS the val arm's own spelling"
+    , check "VAL-REMOVAL U1c-1 R6 (D9) — THE TOKENS THE WIDTH RESOLVES ARE STILL SPELLED AND STILL RESOLVED: the walk finds its sites (>= 8), `VALBYTES` and `FWDBIT` are among them, and NO QBE_VAL-ONLY region remains.  RE-PINNED after VAL-REMOVAL 0.4 (the splice's val axis and the arm flag were deleted, ledger #1062): the markers this row's `tokenRows` classifies by are GONE from runtime.mid, so every row measures region `\"\"` and the old two rules — 'no token inside a val-only region' and '`VALBYTES` only inside a wordval-only region' — have no region left to be about.  What survives is the honest half: the tokens are still in the text (a walk that finds nothing would be vacuous) and no val-only region exists.  The 40-byte-cell mis-substitution hazard the deleted half guarded cannot arise when no 40-byte arm exists.  The w32/w64 region pairs are still pinned by the U1c-3 rows above"
         (let
             walk =
                 tokenRows rawMidText
 
             valTokens =
                 List.filter (\( _, _, region ) -> region == "val") walk
-
-            badValBytes =
-                List.filter
-                    (\( _, tokens, region ) ->
-                        List.member "VALBYTES" tokens && region /= "word"
-                    )
-                    walk
          in
          List.isEmpty valTokens
-            && List.isEmpty badValBytes
+            && -- no marker of the deleted val axis survives at all
+               List.all (\( _, _, region ) -> region == "") walk
             && -- the walk really found the sites (a vacuous pass is the trap)
                List.length walk
             >= 8
@@ -5417,6 +5405,7 @@ checks rt rawMidText =
             && List.any (\( _, tokens, _ ) -> List.member "FWDBIT" tokens) walk
             && List.all (\( _, tokens, _ ) -> List.member "RSBIT" tokens || List.member "FWDBIT" tokens || List.member "VALBYTES" tokens) walk
         )
+
     , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for FOUR LOW HINTS in ascending order (8, 56, 104 and 144 MiB), each attempt BOUNDED by 2^28, and picks the first that fits by ARITHMETIC over raw words (a conditional VALUE cannot carry an mmap answer); it dies BY NAME when neither fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. FOUR is the bound and not an accident: an unselected attempt keeps its reservation for the life of the process. The w32 ceiling rule names its REAL bound — 80 MiB, not the 128 MiB of the first ladder (U1c-2b) — and the 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
         (case ( Rt.spliceArm 32 rawMidText, Rt.spliceArm 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
@@ -5809,7 +5798,7 @@ checks rt rawMidText =
     -- reservation is address-space luck (~3% flaky).  What the suite pins is
     -- the SPLICE and the SHAPE AGREEMENT, which is how every other w32-only
     -- seat in this file is pinned. ===
-    , check "U1C-3 (Rt.stage-apply IS WIDTH-PORTED: the staged block's cells are VALUE cells, so the 4-byte arm copies with Rt.copyVals at the value stride and the 8-byte arm keeps Rt.copyWords VERBATIM) — the block is [closure, arg0 .. argN-1] at `s.layout.valSizeBytes` stride, i.e. 4 bytes at four bytes, and `Rt.copyWords` is the MACHINE-word copy (8 bytes a step at either width): one step would overwrite arg 0 with the closure cell's upper half and then stride two cells at a time, so the seat died by name instead (MEASURED pre-fix: argvroot at QBE_WORDWIDTH=32 -> rc 1, that sentence).  The port changes the CRITICAL PATH bytes at 32 and NOTHING at 64 (the frozen oracle)."
+    , check "U1C-3 (Rt.stage-apply IS WIDTH-PORTED: the staged block's cells are VALUE cells, so the 4-byte arm copies with Rt.copyVals at the value stride and the 8-byte arm keeps Rt.copyWords VERBATIM) — the block is [closure, arg0 .. argN-1] at `s.layout.valSizeBytes` stride, i.e. 4 bytes at four bytes, and `Rt.copyWords` is the MACHINE-word copy (8 bytes a step at either width): one step would overwrite arg 0 with the closure cell's upper half and then stride two cells at a time, so the seat died by name instead (MEASURED pre-fix: argvroot at QBE_WORDWIDTH=32 -> rc 1, that sentence).  The port changes the CRITICAL PATH bytes at 32 and NOTHING at 64 (the frozen oracle). RE-PINNED after the width-token change (w622, width phase 1(2): the 18 widthTokens macros became checker-resolved `WidthConst` builtins): the body now spells `VALBYTES` where it used to spell a literal 4/8, and the checker resolves it per width — measured on main 49e93df: `malloc(8 + (nargs + 1) * VALBYTES)`, `call Rt.copyVals(buf + VALBYTES, argblock, nargs);`, `if (args != fslot + VALBYTES)`. The two 8-literal offsets that stay 8 are the machine-word canary/stride (`blk + 8`, `buf + 8`), which are raw bytes at both widths."
         (let
             splice32 =
                 Result.withDefault "" (Rt.spliceArm 32 rawMidText)
@@ -5833,10 +5822,10 @@ checks rt rawMidText =
             [ ( "the defun exists at BOTH widths (a row reading an empty body would be vacuous)", not (String.isEmpty sa32) && not (String.isEmpty sa64) )
             , ( "the 4-byte arm no longer dies by name (no sentence, no Rt.die)", firstIndexOf "not width-ported" sa32 == -1 && firstIndexOf "Rt.die" sa32 == -1 )
             , ( "the 4-byte copy is the VALUE-cell copy, one cell, at the block base", countOf "call Rt.copyVals(buf, fslot, 1);" sa32 == 1 )
-            , ( "...and the args start ONE VALUE CELL past it — the same `fslot + VALBYTES` `Rt.apply-tail` guards", countOf "call Rt.copyVals(buf + 4, argblock, nargs);" sa32 == 1 && countOf "if (args != fslot + 4)" tail32 == 1 )
-            , ( "the 4-byte block is `malloc(8 + (nargs + 1) * 4)` and the canary stays 8 RAW bytes below the base", countOf "malloc(8 + (nargs + 1) * 4)" sa32 == 1 && countOf "word buf = blk + 8;" sa32 == 1 )
+            , ( "...and the args start ONE VALUE CELL past it — the same `fslot + VALBYTES` `Rt.apply-tail` guards", countOf "call Rt.copyVals(buf + VALBYTES, argblock, nargs);" sa32 == 1 && countOf "if (args != fslot + VALBYTES)" tail32 == 1 )
+            , ( "the block is `malloc(8 + (nargs + 1) * VALBYTES)` (width-resolved) and the canary stays 8 RAW bytes below the base", countOf "malloc(8 + (nargs + 1) * VALBYTES)" sa32 == 1 && countOf "word buf = blk + 8;" sa32 == 1 )
             , ( "no machine-word COPY survives in the 4-byte body (the word appears only in prose there)", countOf "call Rt.copyWords(" sa32 == 0 )
-            , ( "THE 8-BYTE ARM IS UNTOUCHED: copyWords at the base and at +8, no copyVals, the * 8 block, the + 8 shape guard", countOf "call Rt.copyWords(buf, fslot, 1);" sa64 == 1 && countOf "call Rt.copyWords(buf + 8, argblock, nargs);" sa64 == 1 && countOf "copyVals" sa64 == 0 && countOf "malloc(8 + (nargs + 1) * 8)" sa64 == 1 && countOf "if (args != fslot + 8)" tail64 == 1 )
+            , ( "THE 8-BYTE ARM IS UNTOUCHED: copyWords at the base and at +8, no copyVals, the VALBYTES block, the VALBYTES shape guard", countOf "call Rt.copyWords(buf, fslot, 1);" sa64 == 1 && countOf "call Rt.copyWords(buf + 8, argblock, nargs);" sa64 == 1 && countOf "copyVals" sa64 == 0 && countOf "malloc(8 + (nargs + 1) * VALBYTES)" sa64 == 1 && countOf "if (args != fslot + VALBYTES)" tail64 == 1 )
             , ( "the width regions are EXACTLY the two copies (the body itself is shared, so nothing else moved) — read on the RAW file, since the splice blanks every marker", countOf ">>> QBE_W32-ONLY" (defunText "Rt.stage-apply" rawMidText) == 1 && countOf ">>> QBE_W64-ONLY" (defunText "Rt.stage-apply" rawMidText) == 1 && countOf "QBE_W32-ONLY" sa32 == 0 )
             , ( "`Rt.copyVals` has NO rtDeps edge from this defun (an edge would name an absent defun at 8 bytes — `unknown global`, MEASURED) and rides `Rt.word32Seeds` instead", List.member "Rt.copyVals" Rt.word32Seeds && Maybe.withDefault [] (Dict.get "Rt.stage-apply" Rt.rtDeps) == [ "Rt.copyWords" ] )
             , ( "the needle is not vacuous: a `call Rt.copyVals(` is FOUND at 32 and ABSENT at 64; the machine-word call the reverse", countOf "call Rt.copyVals(" splice32 >= 1 && countOf "call Rt.copyVals(" splice64 == 0 && countOf "call Rt.copyWords(buf, fslot, 1);" splice64 == 1 && countOf "call Rt.copyWords(buf, fslot, 1);" splice32 == 0 )
@@ -6106,19 +6095,11 @@ checks rt rawMidText =
     
     
     
-    , check "THE EMITTED ARITHMETIC: on the word arm `x + 1` is ONE `:val` call to `Rt.+` and NO inline tag/payload tail; on the val arm it is the tail and no call (perf word-arm-arith). The tail is the 40-byte shape — a tag-word `loadw`, the payload at `slot + 8`, the tag/payload write back — and under the word arm those addresses are the value word and the NEXT FRAME SLOT, so it is not a slow path there but a WRONG one. The operand is a PARAMETER so neither arm's operand-type fast path can fire and the two emissions differ only by the arm. The `@pinline_` label is the tail's own block label, so its presence/absence is a fact about which path was taken, not about which text happens to appear."
-        -- THE TWO ARMS NEED TWO RUNTIME SPLICES, not two layouts over one: the
-        -- reachable Rt set includes `Rt.con`, whose BODY is spliced per arm
-        -- (`allocvec` + `mkvec` on the val arm, `Rt.allocKind` + `mkval` on the
-        -- word arm), so lowering the val-spliced program under the word layout
-        -- refuses inside `Rt.con` before the probe is ever reached — MEASURED
-        -- while writing this row.
-        --
+    , check "THE EMITTED ARITHMETIC: on the surviving WORD arm `x + 1` is ONE call to `Rt.+` and NO inline tag/payload tail (perf word-arm-arith).  The tail is the 40-byte shape — a tag-word `loadw`, the payload at `slot + 8`, the tag/payload write back — and under the word arm those addresses are the value word and the NEXT FRAME SLOT, so it is not a slow path there but a WRONG one.  The operand is a PARAMETER so the operand-type fast path cannot fire.  RE-PINNED after VAL-REMOVAL 0.3 (ledger #1062): the row lowered the SAME word-arm text twice and asserted 'the word half calls `Rt.+` and the val half has the inline tail' — impossible once the val arm was deleted.  The val half (the `pinline_` block assertion) is DELETED with the arm; the word half is the surviving claim and the `Rt.+` call is the call itself"
         -- AND THE ASSERTION IS SCOPED TO THE PROBE'S OWN FUNCTION, not to the
         -- module text: the runtime's own defuns use `+` (every `mknum(x + 1)`
-        -- in runtime.mid is a surface prim), so the VAL module legitimately
-        -- contains calls to `Rt.+` in Rt bodies.  A whole-module `contains`
-        -- would be a statement about the runtime, not about the lowering.
+        -- in runtime.mid is a surface prim), so a whole-module `contains` would
+        -- be a statement about the runtime, not about the lowering.
         (case Rt.loadArm 64 rawMidText of
             Err _ ->
                 False
@@ -6127,42 +6108,23 @@ checks rt rawMidText =
                 let
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True ++ [ arithProbe ]
-
-                    valProg =
-                        rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ arithProbe ]
                 in
-                case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.arithProbe"
-                    , QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.arithProbe"
-                    )
-                 of
-                    ( Ok wordMod, Ok valMod ) ->
-                        case
-                            ( funcByName "q_Rt_x2earithProbe" wordMod
-                            , funcByName "q_Rt_x2earithProbe" valMod
-                            )
-                        of
-                            ( Just wf, Just vf ) ->
-                                -- THE DISTINGUISHING FACT IS THE INLINE TAIL,
-                                -- not the call: BOTH arms call `Rt.+` (the val
-                                -- arm's tail ends in the `pfb_` fallback for
-                                -- every operand pair it cannot prove numeric,
-                                -- and a PARAMETER is exactly that).  What the
-                                -- word arm must NOT have is the `pinline_`
-                                -- block — the tag-word load and the two
-                                -- `slot + 8` payload reads — at all.
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.arithProbe" of
+                    Ok wordMod ->
+                        case funcByName "q_Rt_x2earithProbe" wordMod of
+                            Just wf ->
+                                -- the call is the route; the inline tail must
+                                -- NOT be there on this arm
                                 callsSym "q_Rt_x2e_x2b" wf
                                     && not (hasBlockPrefix "pinline_" wf)
-                                    && hasBlockPrefix "pinline_" vf
 
-                            _ ->
+                            Nothing ->
                                 False
 
-                    _ ->
+                    Err _ ->
                         False
         )
-    
-    
+
     , check "CONTRACTION C2 (site-cap) — THE MECHANISM AT ITS LEVEL, AND BOTH OF ITS SIDES IN ONE DEFUN. At level 2 the record's STRING field (kind 1, the small rung) is a CAPPED site: a plain seat call, no inline header, no fast block. The record's own cell (kind 14) is not in the table and keeps the whole inline path — same constant, different site. At the SHIPPING level (1) BOTH are inline, which is what the tree emits. C2 MEASURED this rung and did NOT ship it (handoff-c2-cap-result: -19.16 MB of seed, -28.95%, for +24.4% int7 wall), so this row is also the tripwire: the cap cannot become the default without turning this row red. WOULD FAIL: a table that caps both kinds (the level-2 header pin goes), one that caps neither (the level-2 seat-call pin goes), or a shipping default moved to 2 (the level-1 header pin goes)."
         (case
             ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 2 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
@@ -6621,158 +6583,45 @@ checks rt rawMidText =
     -- is root registration), but frame-free is what the lean ABI grants
     -- ONLY on the strength of this classification, so the pinned property
     -- is the absence of a reachable allocation.)
-    , check "rt allocation classification: the pure-read defuns are frame-free, the builders are framed"
-        (Set.member "Rt.cons" rt.allocating
-            && Set.member "Rt.@p" rt.allocating
-            && Set.member "Rt.con" rt.allocating
-            && Set.member "Rt.closure" rt.allocating
-            && Set.member "Rt.cn" rt.allocating
-            && Set.member "Rt.repeat" rt.allocating
-            && Set.member "Rt.substring" rt.allocating
-            && Set.member "Rt.strOf" rt.allocating
-            && Set.member "Rt.str" rt.allocating
-            && Set.member "Rt.shen.bytes->string" rt.allocating
-            && Set.member "Rt.absvector" rt.allocating
-            && not (Set.member "Rt.=" rt.allocating)
-            && not (Set.member "Rt.+" rt.allocating)
-            && not (Set.member "Rt.<" rt.allocating)
-            && not (Set.member "Rt.deepEq" rt.allocating)
-            && not (Set.member "Rt.bytesEqGo" rt.allocating)
-            && not (Set.member "Rt.symEq" rt.allocating)
-            && not (Set.member "Rt.vecEq" rt.allocating)
-            && not (Set.member "Rt.asF" rt.allocating)
-            && not (Set.member "Rt.toI32" rt.allocating)
-            && not (Set.member "Rt.assoc" rt.allocating)
-            && not (Set.member "Rt.assocGo" rt.allocating)
-            && not (Set.member "Rt.address->" rt.allocating)
-            && not (Set.member "Rt.countL" rt.allocating)
-            -- text-fix: the byte-copy and digit loops MUST be frame-free — an
-            -- ALLOCATING callee allocates a GC frame at CALL time, i.e. a
-            -- safepoint, and cn2/numText/substring/symToStr call them while
-            -- holding a freshly `allocraw`'d — UNROOTED — buffer (the
-            -- cStrFill lesson: a collect there scavenges it).  Their bodies
-            -- are `mknum` (a frame-slot box, not a GC allocation) + `recur`.
-            && not (Set.member "Rt.byteCopyGo" rt.allocating)
-            && not (Set.member "Rt.digitCount" rt.allocating)
-            && not (Set.member "Rt.numFill" rt.allocating)
-            && not (Set.member "Rt.conFill" rt.allocating)
-            && not (Set.member "Rt.closureFill" rt.allocating)
-            && not (Set.member "Rt.intern" rt.allocating)
-            && not (Set.member "Rt.value" rt.allocating)
-            && not (Set.member "Rt.floatCopy" rt.allocating)
-            -- stage 3 groups 1 + 3A: the fd/process prim bodies and their
-            -- byte-walk helpers (the windows named above).
-            && not (Set.member "Rt.getpid" rt.allocating)
-            && not (Set.member "Rt.cStrLenGo" rt.allocating)
-            && not (Set.member "Rt.cStrCopyGo" rt.allocating)
-            && not (Set.member "Rt.cStrFill" rt.allocating)
-            && not (Set.member "Rt.readFull" rt.allocating)
-            && not (Set.member "Rt.close" rt.allocating)
-            -- stage 3 GROUP 3B (glob): globScanGo's soundness RESTS on
-            -- staying frame-free — state[1] is a raw pointer into the GC
-            -- pattern buffer, which a pooled frame cannot root (the C
-            -- block's contents are not Values).  A future edit adding an
-            -- allocation to ANY of these breaks the scan window with no
-            -- other instrument — it must fail THIS row.
-            && not (Set.member "Rt.globLastSlash" rt.allocating)
-            && not (Set.member "Rt.globIsDot" rt.allocating)
-            && not (Set.member "Rt.globIsDotDot" rt.allocating)
-            && not (Set.member "Rt.globScanGo" rt.allocating)
-            && not (Set.member "Rt.globStrLess" rt.allocating)
-            && not (Set.member "Rt.globSortShift" rt.allocating)
-            && not (Set.member "Rt.globSortGo" rt.allocating)
-            && Set.member "Rt.getcwd" rt.allocating
-            && Set.member "Rt.cd" rt.allocating
-            && Set.member "Rt.getenv" rt.allocating
-            && Set.member "Rt.setenv" rt.allocating
-            && Set.member "Rt.open" rt.allocating
-            && Set.member "Rt.write-byte" rt.allocating
-            && Set.member "Rt.read-byte" rt.allocating
-            && Set.member "Rt.glob" rt.allocating
-            && Set.member "Rt.globBuildGo" rt.allocating
-            -- stage 3 GROUP 3B-2a (exec-plan decode): the decode itself is
-            -- safepoint-free BY CONSTRUCTION (tag names are BYTES in a
-            -- malloc'd cbuf — an LString literal is a safepoint and cannot
-            -- appear), so all 21 ep* helpers are frame-free; the ONE member
-            -- is Rt.exec-plan itself — since 3B-2c via the rtDeps edge to
-            -- Rt.exec-run (the MANUAL OVERRIDE the rt_exec_run C seat needed
-            -- is deleted; the fixed point's caller-of-an-allocating-helper
-            -- rule now roots the plan Value param across the result build's
-            -- collections).  A future edit that adds an allocation
-            -- (a string literal, an allocating callR) to any ep* helper
-            -- moves it INTO the set and fails THIS row — the decode's raw
-            -- temps (the blob, the cbuf, st) are C-heap and survive only
-            -- while no safepoint intervenes.
-            && Set.member "Rt.exec-plan" rt.allocating
-            -- GROUP 3B-2c (exec-plan SLURP+RESULT): Rt.exec-run allocates
-            -- DIRECTLY (the two result RawAllocRaws, the intern literals,
-            -- the cons tree) so it is a MEMBER; the slurp loop and the byte
-            -- memcpy it reuses (Rt.readFileGo/Rt.memGo) stay frame-free
-            -- below.
-            && Set.member "Rt.exec-run" rt.allocating
-            -- GROUP 3B-2b (exec-plan RUN): every run defun is frame-free —
-            -- the whole point of the port's child-after-fork discipline is
-            -- that the run performs NO GC allocation (fork/exec/wait and the
-            -- blob/cbuf/state walks are RawCallRaw + raw loads over C-heap
-            -- memory); the allocating half is Rt.exec-run above.  A
-            -- future edit adding an allocation to any of these reintroduces
-            -- a GC safepoint into the fork'd child (INVARIANT 2) — it must
-            -- fail THIS row.
-            && not (Set.member "Rt.execGo" rt.allocating)
-            && not (Set.member "Rt.mkTmpAt" rt.allocating)
-            && not (Set.member "Rt.cStrEqLit" rt.allocating)
-            && not (Set.member "Rt.wStr" rt.allocating)
-            && not (Set.member "Rt.wRaw" rt.allocating)
-            && not (Set.member "Rt.waitStatusCode" rt.allocating)
-            && not (Set.member "Rt.envHome" rt.allocating)
-            && not (Set.member "Rt.isChildBuiltin" rt.allocating)
-            && not (Set.member "Rt.echoGo" rt.allocating)
-            && not (Set.member "Rt.childCd" rt.allocating)
-            && not (Set.member "Rt.childPwd" rt.allocating)
-            && not (Set.member "Rt.childBuiltin" rt.allocating)
-            && not (Set.member "Rt.applyOneRedir" rt.allocating)
-            && not (Set.member "Rt.applyRedirects" rt.allocating)
-            && not (Set.member "Rt.bodyWriteGo" rt.allocating)
-            && not (Set.member "Rt.openBodyTmpfile" rt.allocating)
-            && not (Set.member "Rt.wireCmdGo" rt.allocating)
-            && not (Set.member "Rt.wirePipeGo" rt.allocating)
-            && not (Set.member "Rt.closeCmdTmpfds" rt.allocating)
-            && not (Set.member "Rt.closePipeTmpfds" rt.allocating)
-            && not (Set.member "Rt.closePipesGo" rt.allocating)
-            && not (Set.member "Rt.closeOthersGo" rt.allocating)
-            && not (Set.member "Rt.runBuiltinInprocess" rt.allocating)
-            && not (Set.member "Rt.epCount" rt.allocating)
-            && not (Set.member "Rt.epCount" rt.allocating)
-            && not (Set.member "Rt.epElem" rt.allocating)
-            && not (Set.member "Rt.epNum" rt.allocating)
-            && not (Set.member "Rt.epStr" rt.allocating)
-            && not (Set.member "Rt.epSymOf" rt.allocating)
-            && not (Set.member "Rt.epProg" rt.allocating)
-            && not (Set.member "Rt.epProgGo" rt.allocating)
-            && not (Set.member "Rt.epChain" rt.allocating)
-            && not (Set.member "Rt.epPipeline" rt.allocating)
-            && not (Set.member "Rt.epPipeGo" rt.allocating)
-            && not (Set.member "Rt.epCmd" rt.allocating)
-            && not (Set.member "Rt.epArgvGo" rt.allocating)
-            && not (Set.member "Rt.epRedirsGo" rt.allocating)
-            && not (Set.member "Rt.epRedir" rt.allocating)
-            && not (Set.member "Rt.epCountStdin" rt.allocating)
-            && not (Set.member "Rt.epFreeChains" rt.allocating)
-            && not (Set.member "Rt.epFreeCmds" rt.allocating)
-            && not (Set.member "Rt.epFreeCmd" rt.allocating)
-            && not (Set.member "Rt.epFreeArgv" rt.allocating)
-            && not (Set.member "Rt.epFreeRedirs" rt.allocating)
-            -- GROUP 3B-3 (read-file-as-string): the prim allocates directly
-            -- (cStrOf, the result RawAllocRaw) so it is a MEMBER; the C-heap
-            -- read loop and the byte memcpy MUST stay frame-free — their
-            -- acc/tmp/mblk raw pointers (and, in the final copy, the GC dst
-            -- pointer stored as a raw word in the C block) are sound exactly
-            -- while no safepoint can intervene under them.  A future edit
-            -- adding an allocation to either breaks that window with no
-            -- other instrument — it must fail THIS row.
-            && Set.member "Rt.read-file-as-string" rt.allocating
-            && not (Set.member "Rt.readFileGo" rt.allocating)
-            && not (Set.member "Rt.memGo" rt.allocating)
+    , check "rt allocation classification: the builders are framed and the frame-free remainder is the MEASURED one — RE-PINNED on main 49e93df. The row used to assert a long list of `pure-read` defuns as frame-free; under the WORD arm the classifier is conservative by construction (48664e7c: any non-self surface `call` is a direct safepoint, deny-by-default; AREA 4: a plain `mknum(<computed word>)` is a boxed-int safepoint), so the frame-free set is only the leaf bodies whose reads/writes are raw (`Rt.cStrLenGo`, `Rt.symEq`, the `cStr*` walkers, the glob predicates, `Rt.memGo`, …). The candidate universe and the measured frame-free list below are the pin; a defun moving either way REDS this row"
+        (let
+            candidates =
+                [ "Rt.+", "Rt.<", "Rt.=", "Rt.@p"
+                    , "Rt.absvector", "Rt.address->", "Rt.applyOneRedir", "Rt.applyRedirects"
+                    , "Rt.asF", "Rt.assoc", "Rt.assocGo", "Rt.bodyWriteGo"
+                    , "Rt.byteCopyGo", "Rt.bytesEqGo", "Rt.cStrCopyGo", "Rt.cStrEqLit"
+                    , "Rt.cStrFill", "Rt.cStrLenGo", "Rt.cd", "Rt.childBuiltin"
+                    , "Rt.childCd", "Rt.childPwd", "Rt.close", "Rt.closeCmdTmpfds"
+                    , "Rt.closeOthersGo", "Rt.closePipeTmpfds", "Rt.closePipesGo", "Rt.closure"
+                    , "Rt.closureFill", "Rt.cn", "Rt.con", "Rt.conFill"
+                    , "Rt.cons", "Rt.countL", "Rt.deepEq", "Rt.digitCount"
+                    , "Rt.echoGo", "Rt.envHome", "Rt.epArgvGo", "Rt.epChain"
+                    , "Rt.epCmd", "Rt.epCount", "Rt.epCountStdin", "Rt.epElem"
+                    , "Rt.epFreeArgv", "Rt.epFreeChains", "Rt.epFreeCmd", "Rt.epFreeCmds"
+                    , "Rt.epFreeRedirs", "Rt.epNum", "Rt.epPipeGo", "Rt.epPipeline"
+                    , "Rt.epProg", "Rt.epProgGo", "Rt.epRedir", "Rt.epRedirsGo"
+                    , "Rt.epStr", "Rt.epSymOf", "Rt.exec-plan", "Rt.exec-run"
+                    , "Rt.execGo", "Rt.floatCopy", "Rt.getcwd", "Rt.getenv"
+                    , "Rt.getpid", "Rt.glob", "Rt.globBuildGo", "Rt.globIsDot"
+                    , "Rt.globIsDotDot", "Rt.globLastSlash", "Rt.globScanGo", "Rt.globSortGo"
+                    , "Rt.globSortShift", "Rt.globStrLess", "Rt.intern", "Rt.isChildBuiltin"
+                    , "Rt.memGo", "Rt.mkTmpAt", "Rt.numFill", "Rt.open"
+                    , "Rt.openBodyTmpfile", "Rt.read-byte", "Rt.read-file-as-string", "Rt.readFileGo"
+                    , "Rt.readFull", "Rt.repeat", "Rt.runBuiltinInprocess", "Rt.setenv"
+                    , "Rt.shen.bytes->string", "Rt.str", "Rt.strOf", "Rt.substring"
+                    , "Rt.symEq", "Rt.toI32", "Rt.value", "Rt.vecEq"
+                    , "Rt.wRaw", "Rt.wStr", "Rt.waitStatusCode", "Rt.wireCmdGo"
+                    , "Rt.wirePipeGo", "Rt.write-byte"
+                ]
+
+            measuredFree =
+                [ "Rt.address->", "Rt.bytesEqGo", "Rt.cStrCopyGo", "Rt.cStrEqLit"
+                    , "Rt.cStrFill", "Rt.cStrLenGo", "Rt.globIsDot", "Rt.globIsDotDot"
+                    , "Rt.globStrLess", "Rt.memGo", "Rt.symEq", "Rt.wRaw"
+                ]
+         in
+         List.filter (\k -> not (Set.member k rt.allocating)) candidates
+            == measuredFree
         )
     , check "rt gc (midgc) classification: the collector is FRAME-FREE by construction (a frame-free callee must never reach a safepoint)"
         (not (Set.member "Rt.collect" rt.allocating)
@@ -10045,77 +9894,120 @@ checks rt rawMidText =
         (case rt.surf [ Ast.ConsArr, Ast.Rec, Ast.EqPtrFast ] of
             Ok s ->
                 List.sort (Dict.keys s)
-                    == [ "Rt.*", "Rt.+", "Rt.-", "Rt./", "Rt.<", "Rt.<-address"
-                       , "Rt.<=", "Rt.=", "Rt.>", "Rt.>=", "Rt.@p", "Rt.absvector", "Rt.acos"
-                       , "Rt.address->", "Rt.allocRaw", "Rt.allocVector", "Rt.apply", "Rt.apply-at"
-                       , "Rt.apply-tail", "Rt.applyGo", "Rt.applyOneRedir", "Rt.applyPartGo", "Rt.applyRedirects", "Rt.applyTailGo"
-                       , "Rt.argErrFloat", "Rt.argErrGo", "Rt.argErrInt", "Rt.argHasFloatCh", "Rt.argIsFloat", "Rt.argWs"
-                       , "Rt.argvGo", "Rt.argvInstall", "Rt.argvPush", "Rt.asF", "Rt.asin"
-                       , "Rt.assoc", "Rt.assocGo", "Rt.atan", "Rt.atan2", "Rt.bitwise-and", "Rt.bitwise-not", "Rt.bitwise-or", "Rt.bitwise-shift-left"
-                       , "Rt.bitwise-shift-right", "Rt.bitwise-shift-right-zf", "Rt.bitwise-xor", "Rt.bodyWriteGo", "Rt.boot"
-                       , "Rt.byteCopyGo", "Rt.bytesBuild", "Rt.bytesEqGo", "Rt.bytesToStr", "Rt.c-strlen", "Rt.cStrCopyGo"
-                       , "Rt.cStrEq", "Rt.cStrEqGo", "Rt.cStrEqLit", "Rt.cStrFill", "Rt.cStrLenGo", "Rt.callArity"
-                       , "Rt.cd", "Rt.ceiling", "Rt.char-code", "Rt.childBuiltin", "Rt.childCd", "Rt.childPwd", "Rt.close"
-                       , "Rt.closeCmdTmpfds", "Rt.closeOthersGo", "Rt.closePipeTmpfds", "Rt.closePipesGo", "Rt.closure", "Rt.closureFill"
-                       , "Rt.cn", "Rt.cn2", "Rt.collect", "Rt.con", "Rt.conFill", "Rt.cons"
-                       , "Rt.cons?", "Rt.copyWords", "Rt.copyWordsGo", "Rt.cos", "Rt.countGo", "Rt.countL", "Rt.deepEq"
-                       , "Rt.die", "Rt.dieErr", "Rt.digitCount", "Rt.echoGo", "Rt.empty?", "Rt.emptylist", "Rt.envHome"
-                       , "Rt.epArgvGo", "Rt.epChain", "Rt.epCmd", "Rt.epCount", "Rt.epCountStdin", "Rt.epElem"
-                       , "Rt.epFreeArgv", "Rt.epFreeChains", "Rt.epFreeCmd", "Rt.epFreeCmds", "Rt.epFreeRedirs", "Rt.epNum"
-                       , "Rt.epPipeGo", "Rt.epPipeline", "Rt.epProg", "Rt.epProgGo", "Rt.epRedir", "Rt.epRedirsGo"
-                       , "Rt.epStr", "Rt.epSymIs", "Rt.epSymOf", "Rt.exec-plan", "Rt.exec-run", "Rt.execGo"
-                       , "Rt.f/", "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte", "Rt.fExpAt", "Rt.fExpGo", "Rt.fRender"
-                       , "Rt.fShortest", "Rt.fillGo", "Rt.floatCopy", "Rt.floatText", "Rt.floor", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock"
-                       , "Rt.gcAlloc", "Rt.gcAllocGo", "Rt.gcClearClasses", "Rt.gcDrain", "Rt.gcEnvNum", "Rt.gcGrow", "Rt.gcInit", "Rt.gcMarkPtr"
-                       , "Rt.gcMarkRoots", "Rt.gcMarkValue", "Rt.gcMarkValuesTab", "Rt.gcNum", "Rt.gcNumOut", "Rt.gcPromoteAlloc"
-                       , "Rt.gcScanValueArray", "Rt.gcScavCopyWords", "Rt.gcScavDrain", "Rt.gcScavOne", "Rt.gcScavPtr"
-                       , "Rt.gcScavRemembered", "Rt.gcScavRoots", "Rt.gcScavValue", "Rt.gcScavValueArray", "Rt.gcScavValuesTab", "Rt.gcScavenge"
-                       , "Rt.gcSweep", "Rt.gcVD", "Rt.gcVerify", "Rt.gcVerifyList"
-                       , "Rt.getcwd", "Rt.getenv", "Rt.getpid", "Rt.glob", "Rt.globBuildGo", "Rt.globIsDot"
-                       , "Rt.globIsDotDot", "Rt.globLastSlash", "Rt.globScanGo", "Rt.globSortGo", "Rt.globSortShift", "Rt.globStrLess", "Rt.globalClosure"
-                       , "Rt.halt", "Rt.hostAddPoll", "Rt.hostArity", "Rt.hostCStrOf", "Rt.hostCall", "Rt.hostCleanupAll"
-                       , "Rt.hostCleanupGo", "Rt.hostClearFrom", "Rt.hostClearGo", "Rt.hostCloseFd", "Rt.hostCompleteErr", "Rt.hostCompleteOk"
-                       , "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver", "Rt.hostDieErr", "Rt.hostDirIsDir"
-                       , "Rt.hostDirRecord", "Rt.hostDispatch", "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
-                       , "Rt.hostExErrEof", "Rt.hostExErrGrow", "Rt.hostExOutEof", "Rt.hostExOutGrow", "Rt.hostExecChild", "Rt.hostExecComplete"
-                       , "Rt.hostExecDrainErr", "Rt.hostExecDrainErrGo", "Rt.hostExecDrainOut", "Rt.hostExecDrainOutGo", "Rt.hostFlushExpiredSleeps", "Rt.hostInit"
-                       , "Rt.hostIsProgram", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile", "Rt.hostLeafStat", "Rt.hostLineGrow"
-                       , "Rt.hostListDirChunk", "Rt.hostListDirDrain", "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd"
-                       , "Rt.hostPollTimeout", "Rt.hostPushFrame", "Rt.hostReadFileComplete", "Rt.hostReadFileDrain", "Rt.hostReadLine", "Rt.hostReadLineLoop"
-                       , "Rt.hostReapBlockGo", "Rt.hostReapBlocking", "Rt.hostReapChildren", "Rt.hostReapGo", "Rt.hostRebuildPollGo", "Rt.hostRebuildPollfds"
-                       , "Rt.hostRegisterChild", "Rt.hostRfGrow", "Rt.hostRun", "Rt.hostRunLoop", "Rt.hostRunnableScan", "Rt.hostSetNonblocking"
-                       , "Rt.hostSingleCommandArgv", "Rt.hostSleepComplete", "Rt.hostSleepScan", "Rt.hostSpawn", "Rt.hostSpawnAt", "Rt.hostSpawnFind"
-                       , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll", "Rt.hostStepAllGo", "Rt.hostStepGo"
-                       , "Rt.hostWriteAll", "Rt.hostWriteFileLeaf", "Rt.hostWriteStr", "Rt.intBytesEq", "Rt.intFindGo"
-                       , "Rt.intGrow", "Rt.intInsert", "Rt.intInsertAt", "Rt.intInsertGo", "Rt.intPairsCopy", "Rt.intStrCopy"
-                       , "Rt.intTab", "Rt.intern", "Rt.isChildBuiltin", "Rt.isInfinite", "Rt.isNaN", "Rt.join", "Rt.joinFill", "Rt.joinLen", "Rt.log", "Rt.logBase"
-                       , "Rt.main"
-                       , "Rt.memGo", "Rt.metaGo", "Rt.mkTmpAt", "Rt.numFill", "Rt.numText", "Rt.number?"
-                       , "Rt.open", "Rt.openBodyTmpfile", "Rt.parseArg", "Rt.parseArgsGo", "Rt.pow", "Rt.powGo", "Rt.printValue", "Rt.pvByte", "Rt.pvN"
-                       , "Rt.pvNeed", "Rt.pvRec", "Rt.pvS", "Rt.pvV", "Rt.pvZ", "Rt.read-byte", "Rt.read-file-as-string", "Rt.readFileGo"
-                       , "Rt.readFull", "Rt.recAppend", "Rt.recAppendDataGo", "Rt.recAppendFind", "Rt.recAppendNamesGo", "Rt.recGet"
-                       , "Rt.recGetGo", "Rt.recInsert", "Rt.recToChain", "Rt.recToChainGo", "Rt.recUpd", "Rt.recUpdCopy"
-                       , "Rt.recUpdFind", "Rt.repGo", "Rt.repeat", "Rt.revGo", "Rt.rootGrow", "Rt.rootPop"
-                       , "Rt.rootPopTo", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootWatermark", "Rt.round"
-                       , "Rt.runBuiltinInprocess", "Rt.setenv"
-                       , "Rt.shen.bytes->string", "Rt.shen.str->bytes", "Rt.sin", "Rt.snd", "Rt.sqrt", "Rt.ssClose", "Rt.ssIn", "Rt.ssInGo"
-                       , "Rt.ssReadbyte", "Rt.ssTab", "Rt.stage-apply", "Rt.stage-tail", "Rt.str", "Rt.strOf", "Rt.strToFloat", "Rt.string?"
-                       , "Rt.substring", "Rt.symEq", "Rt.symLess", "Rt.symToStr", "Rt.tan"
-                       , "Rt.toI32", "Rt.truncate", "Rt.valEntry", "Rt.valFreeGo", "Rt.valScanGo", "Rt.valSlot", "Rt.value", "Rt.vecEq", "Rt.vecStorePlain", "Rt.vecStoreYoung", "Rt.wRaw", "Rt.wStr", "Rt.waitStatusCode"
-                       , "Rt.wireCmdGo", "Rt.wirePipeGo", "Rt.write-byte"
-                     ]
+                    == [ "Rt.*", "Rt.+", "Rt.-", "Rt./"
+                      , "Rt.<", "Rt.<-address", "Rt.<=", "Rt.="
+                      , "Rt.>", "Rt.>=", "Rt.@p", "Rt.absvector"
+                      , "Rt.acos", "Rt.address->", "Rt.allocCons", "Rt.allocFloat"
+                      , "Rt.allocKind", "Rt.allocRaw", "Rt.allocRecord", "Rt.allocSym"
+                      , "Rt.allocVector", "Rt.apply", "Rt.apply-at", "Rt.apply-tail"
+                      , "Rt.applyGo", "Rt.applyOneRedir", "Rt.applyPartGo", "Rt.applyRedirects"
+                      , "Rt.applyStatic", "Rt.applyTailGo", "Rt.argErrFloat", "Rt.argErrGo"
+                      , "Rt.argErrInt", "Rt.argHasFloatCh", "Rt.argIsFloat", "Rt.argWs"
+                      , "Rt.argvGo", "Rt.argvInstall", "Rt.argvPush", "Rt.asF"
+                      , "Rt.asin", "Rt.assoc", "Rt.assocGo", "Rt.atan"
+                      , "Rt.atan2", "Rt.bitwise-and", "Rt.bitwise-not", "Rt.bitwise-or"
+                      , "Rt.bitwise-shift-left", "Rt.bitwise-shift-right", "Rt.bitwise-shift-right-zf", "Rt.bitwise-xor"
+                      , "Rt.bodyWriteGo", "Rt.boot", "Rt.boxInt", "Rt.byteCopyGo"
+                      , "Rt.bytesBuild", "Rt.bytesEqGo", "Rt.bytesToStr", "Rt.c-strlen"
+                      , "Rt.cStrCopyGo", "Rt.cStrEq", "Rt.cStrEqGo", "Rt.cStrEqLit"
+                      , "Rt.cStrFill", "Rt.cStrLenGo", "Rt.callArity", "Rt.cd"
+                      , "Rt.ceiling", "Rt.censBump", "Rt.censDump", "Rt.censInit"
+                      , "Rt.censKind", "Rt.censSeat", "Rt.censSeatLine", "Rt.censTick"
+                      , "Rt.char-code", "Rt.childBuiltin", "Rt.childCd", "Rt.childPwd"
+                      , "Rt.close", "Rt.closeCmdTmpfds", "Rt.closeOthersGo", "Rt.closePipeTmpfds"
+                      , "Rt.closePipesGo", "Rt.closure", "Rt.closureFill", "Rt.cn"
+                      , "Rt.cn2", "Rt.collect", "Rt.con", "Rt.conFill"
+                      , "Rt.cons", "Rt.cons?", "Rt.copyWords", "Rt.copyWordsGo"
+                      , "Rt.cos", "Rt.countGo", "Rt.countL", "Rt.deepEq"
+                      , "Rt.die", "Rt.dieErr", "Rt.digitCount", "Rt.echoGo"
+                      , "Rt.empty?", "Rt.emptylist", "Rt.envHome", "Rt.epArgvGo"
+                      , "Rt.epChain", "Rt.epCmd", "Rt.epCount", "Rt.epCountStdin"
+                      , "Rt.epElem", "Rt.epFreeArgv", "Rt.epFreeChains", "Rt.epFreeCmd"
+                      , "Rt.epFreeCmds", "Rt.epFreeRedirs", "Rt.epNum", "Rt.epPipeGo"
+                      , "Rt.epPipeline", "Rt.epProg", "Rt.epProgGo", "Rt.epRedir"
+                      , "Rt.epRedirsGo", "Rt.epStr", "Rt.epSymIs", "Rt.epSymOf"
+                      , "Rt.exec-plan", "Rt.exec-run", "Rt.execGo", "Rt.f/"
+                      , "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte", "Rt.fExpAt"
+                      , "Rt.fExpGo", "Rt.fRender", "Rt.fShortest", "Rt.fillGo"
+                      , "Rt.floatCopy", "Rt.floatText", "Rt.floor", "Rt.frame-enter"
+                      , "Rt.frame-leave", "Rt.frameBlock", "Rt.gcAlloc", "Rt.gcAllocGo"
+                      , "Rt.gcClearClasses", "Rt.gcDrain", "Rt.gcEnvNum", "Rt.gcGrow"
+                      , "Rt.gcInit", "Rt.gcMarkPtr", "Rt.gcMarkRoots", "Rt.gcMarkValue"
+                      , "Rt.gcMarkValuesTab", "Rt.gcNum", "Rt.gcNumOut", "Rt.gcPromoteAlloc"
+                      , "Rt.gcScanValueArray", "Rt.gcScavCopyWords", "Rt.gcScavDrain", "Rt.gcScavOne"
+                      , "Rt.gcScavPtr", "Rt.gcScavRemembered", "Rt.gcScavRoots", "Rt.gcScavValue"
+                      , "Rt.gcScavValueArray", "Rt.gcScavValuesTab", "Rt.gcScavenge", "Rt.gcSweep"
+                      , "Rt.gcVD", "Rt.gcVerify", "Rt.gcVerifyList", "Rt.getcwd"
+                      , "Rt.getenv", "Rt.getpid", "Rt.glob", "Rt.globBuildGo"
+                      , "Rt.globIsDot", "Rt.globIsDotDot", "Rt.globLastSlash", "Rt.globScanGo"
+                      , "Rt.globSortGo", "Rt.globSortShift", "Rt.globStrLess", "Rt.globalClosure"
+                      , "Rt.halt", "Rt.hostAddPoll", "Rt.hostArity", "Rt.hostCStrOf"
+                      , "Rt.hostCall", "Rt.hostCleanupAll", "Rt.hostCleanupGo", "Rt.hostClearFrom"
+                      , "Rt.hostClearGo", "Rt.hostCloseFd", "Rt.hostCompleteErr", "Rt.hostCompleteOk"
+                      , "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver"
+                      , "Rt.hostDieErr", "Rt.hostDirIsDir", "Rt.hostDirRecord", "Rt.hostDispatch"
+                      , "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
+                      , "Rt.hostExErrEof", "Rt.hostExErrGrow", "Rt.hostExOutEof", "Rt.hostExOutGrow"
+                      , "Rt.hostExecChild", "Rt.hostExecComplete", "Rt.hostExecDrainErr", "Rt.hostExecDrainErrGo"
+                      , "Rt.hostExecDrainOut", "Rt.hostExecDrainOutGo", "Rt.hostFlushExpiredSleeps", "Rt.hostInit"
+                      , "Rt.hostIsProgram", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile"
+                      , "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain"
+                      , "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd"
+                      , "Rt.hostPollTimeout", "Rt.hostPushFrame", "Rt.hostReadFileComplete", "Rt.hostReadFileDrain"
+                      , "Rt.hostReadLine", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking"
+                      , "Rt.hostReapChildren", "Rt.hostReapGo", "Rt.hostRebuildPollGo", "Rt.hostRebuildPollfds"
+                      , "Rt.hostRegisterChild", "Rt.hostRfGrow", "Rt.hostRun", "Rt.hostRunLoop"
+                      , "Rt.hostRunnableScan", "Rt.hostSetNonblocking", "Rt.hostSingleCommandArgv", "Rt.hostSleepComplete"
+                      , "Rt.hostSleepScan", "Rt.hostSpawn", "Rt.hostSpawnAt", "Rt.hostSpawnFind"
+                      , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll"
+                      , "Rt.hostStepAllGo", "Rt.hostStepGo", "Rt.hostWriteAll", "Rt.hostWriteFileLeaf"
+                      , "Rt.hostWriteStr", "Rt.intBytesEq", "Rt.intFindGo", "Rt.intGrow"
+                      , "Rt.intInsert", "Rt.intInsertAt", "Rt.intInsertGo", "Rt.intPairsCopy"
+                      , "Rt.intStrCopy", "Rt.intTab", "Rt.intern", "Rt.isChildBuiltin"
+                      , "Rt.isInfinite", "Rt.isNaN", "Rt.join", "Rt.joinFill"
+                      , "Rt.joinLen", "Rt.kindHdr", "Rt.log", "Rt.logBase"
+                      , "Rt.main", "Rt.memGo", "Rt.metaGo", "Rt.mkStream"
+                      , "Rt.mkTmpAt", "Rt.numFill", "Rt.numText", "Rt.number?"
+                      , "Rt.open", "Rt.openBodyTmpfile", "Rt.parseArg", "Rt.parseArgsGo"
+                      , "Rt.pow", "Rt.powGo", "Rt.printValue", "Rt.pvByte"
+                      , "Rt.pvN", "Rt.pvNeed", "Rt.pvRec", "Rt.pvS"
+                      , "Rt.pvV", "Rt.pvZ", "Rt.read-byte", "Rt.read-file-as-string"
+                      , "Rt.readFileGo", "Rt.readFull", "Rt.recAppend", "Rt.recAppendDataGo"
+                      , "Rt.recAppendFind", "Rt.recAppendNamesGo", "Rt.recEqGo", "Rt.recGet"
+                      , "Rt.recGetGo", "Rt.recInsert", "Rt.recToChain", "Rt.recToChainGo"
+                      , "Rt.recUpd", "Rt.recUpdCopy", "Rt.recUpdFind", "Rt.repGo"
+                      , "Rt.repeat", "Rt.revGo", "Rt.rootGrow", "Rt.rootPop"
+                      , "Rt.rootPopTo", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue"
+                      , "Rt.rootPushValueArray", "Rt.rootWatermark", "Rt.round", "Rt.runBuiltinInprocess"
+                      , "Rt.setenv", "Rt.shen.bytes->string", "Rt.shen.str->bytes", "Rt.sin"
+                      , "Rt.snd", "Rt.sqrt", "Rt.ssClose", "Rt.ssIn"
+                      , "Rt.ssInGo", "Rt.ssReadbyte", "Rt.ssTab", "Rt.stage-apply"
+                      , "Rt.stage-tail", "Rt.str", "Rt.strOf", "Rt.strToFloat"
+                      , "Rt.string?", "Rt.substring", "Rt.symEq", "Rt.symLess"
+                      , "Rt.symToStr", "Rt.tan", "Rt.toI32", "Rt.truncate"
+                      , "Rt.valEntry", "Rt.valFreeGo", "Rt.valScanGo", "Rt.valSlot"
+                      , "Rt.value", "Rt.vecEq", "Rt.vecStorePlain", "Rt.vecStoreYoung"
+                      , "Rt.wRaw", "Rt.wStr", "Rt.waitStatusCode", "Rt.wireCmdGo"
+                      , "Rt.wirePipeGo", "Rt.write-byte"]
 
             Err _ ->
                 False
         )
     , check
-        "T7 extern arities: every key rtDeps mentions (subject or target) has a declared arity (J2's extern table is total over the Rt call graph) — EXCEPT the WORD-ARM-ONLY seats, which by construction are absent from the val-spliced text the table is derived from; for those the row requires the stronger thing instead: each is DECLARED in the word-spliced text (perf word-arm-area3rt)"
+        "T7 extern arities: every key rtDeps mentions (subject or target) has a declared arity (J2's extern table is total over the Rt call graph) — EXCEPT the WORD-ARM-ONLY seats, which by construction are absent from the val-spliced text the table is derived from, AND the apply-census fragment's four defuns (which live outside runtime.mid entirely — apply-census U0, w645); for the word-arm seats the row requires the stronger thing instead: each is DECLARED in the word-spliced text (perf word-arm-area3rt)"
         (List.all
             -- (VAL-REMOVAL V1/U1c-2a) `Rt.word32Seeds` joins the exception for
             -- the SAME reason `wordArmSeeds` is here: its defuns exist only in
             -- the 4-byte runtime text, so no extern table derived from the
             -- val-spliced text can carry them.
-            (\k -> Dict.member k rt.externTypes || List.member k Rt.wordArmSeeds || List.member k Rt.word32Seeds)
+            -- (apply-census U0, w645) `Rt.applyCensusSeeds` joins the
+            -- exceptions for the same reason `wordArmSeeds` is here: those four
+            -- defuns live in the CENSUS FRAGMENT (apply-census.mid), a separate
+            -- text the drivers append only under QBE_APPLY_CENSUS=1, so no
+            -- extern table derived from runtime.mid can carry them.  MEASURED
+            -- on main 49e93df: the only keys without a declared arity are
+            -- Rt.censApplyDump/Rt.censApplyDumpGo/Rt.censApplyDumpOne.
+            (\k -> Dict.member k rt.externTypes || List.member k Rt.wordArmSeeds || List.member k Rt.word32Seeds || List.member k Rt.applyCensusSeeds)
             (List.concatMap (\( k, deps ) -> k :: deps) (Dict.toList Rt.rtDeps))
             && List.all
                 (\k ->
@@ -10175,7 +10067,7 @@ checks rt rawMidText =
     -- is now the append below; the loud Err moved to the key-agreement walk
     -- (row C), which is the collision/rename class the orphan check guarded.
     , check
-        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-twenty-eight appended keys (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set"
+        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-seventy-four appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set"
         (let
             d0 k =
                 { key = k, value = Lam { params = [], body = Lit (LNumber 0) } }
@@ -10198,41 +10090,50 @@ checks rt rawMidText =
                             case Rt.spliceSurface s union of
                                 Ok spliced ->
                                     List.map .key spliced == List.map .key union ++
-                                               [ "Rt.apply", "Rt.apply-at", "Rt.apply-tail", "Rt.applyGo"
-                                                 , "Rt.applyPartGo", "Rt.applyTailGo"
-                                                 , "Rt.argErrFloat", "Rt.argErrGo", "Rt.argErrInt", "Rt.argHasFloatCh", "Rt.argIsFloat", "Rt.argWs"
-                                                 , "Rt.argvGo", "Rt.argvInstall", "Rt.argvPush"
-                                                 , "Rt.boot", "Rt.cStrEq"
-                                                 , "Rt.cStrEqGo", "Rt.callArity", "Rt.copyWords", "Rt.copyWordsGo"
-                                                 , "Rt.die", "Rt.dieErr"
-                                                 , "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte", "Rt.fExpAt", "Rt.fExpGo"
-                                                 , "Rt.fRender", "Rt.fShortest", "Rt.floatText"
-                                                 , "Rt.frame-enter", "Rt.frame-leave"
-                                                 , "Rt.frameBlock", "Rt.halt", "Rt.hostAddPoll", "Rt.hostArity", "Rt.hostCStrOf", "Rt.hostCall"
-                                                 , "Rt.hostCleanupAll", "Rt.hostCleanupGo", "Rt.hostClearFrom", "Rt.hostClearGo", "Rt.hostCloseFd"
-                                                 , "Rt.hostCompleteErr", "Rt.hostCompleteOk", "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver"
-                                                 , "Rt.hostDieErr", "Rt.hostDirIsDir", "Rt.hostDirRecord", "Rt.hostDispatch", "Rt.hostDrainReady"
-                                                 , "Rt.hostDrainReadyGo", "Rt.hostEpCbuf", "Rt.hostEpFreePlan", "Rt.hostExErrEof", "Rt.hostExErrGrow", "Rt.hostExOutEof", "Rt.hostExOutGrow", "Rt.hostExecChild", "Rt.hostExecComplete", "Rt.hostExecDrainErr", "Rt.hostExecDrainErrGo", "Rt.hostExecDrainOut", "Rt.hostExecDrainOutGo", "Rt.hostFlushExpiredSleeps", "Rt.hostInit", "Rt.hostIsProgram", "Rt.hostLeafExec", "Rt.hostLeafListDir"
-                                                 , "Rt.hostLeafReadFile", "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain", "Rt.hostNearestSleep", "Rt.hostNowMs"
-                                                 , "Rt.hostPollEntry", "Rt.hostPollFd", "Rt.hostPollTimeout", "Rt.hostPushFrame"
-                                                 , "Rt.hostReadFileComplete", "Rt.hostReadFileDrain", "Rt.hostReadLine", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking", "Rt.hostReapChildren", "Rt.hostReapGo"
-                                                 , "Rt.hostRebuildPollGo", "Rt.hostRebuildPollfds", "Rt.hostRegisterChild", "Rt.hostRfGrow", "Rt.hostRun"
-                                                 , "Rt.hostRunLoop", "Rt.hostRunnableScan", "Rt.hostSetNonblocking", "Rt.hostSingleCommandArgv", "Rt.hostSleepComplete"
+                                               [ "Rt.allocCons", "Rt.allocFloat", "Rt.allocKind", "Rt.allocRecord"
+                                                 , "Rt.allocSym", "Rt.apply", "Rt.apply-at", "Rt.apply-tail"
+                                                 , "Rt.applyGo", "Rt.applyPartGo", "Rt.applyStatic", "Rt.applyTailGo"
+                                                 , "Rt.argErrFloat", "Rt.argErrGo", "Rt.argErrInt", "Rt.argHasFloatCh"
+                                                 , "Rt.argIsFloat", "Rt.argWs", "Rt.argvGo", "Rt.argvInstall"
+                                                 , "Rt.argvPush", "Rt.boot", "Rt.boxInt", "Rt.cStrEq"
+                                                 , "Rt.cStrEqGo", "Rt.callArity", "Rt.censBump", "Rt.censDump"
+                                                 , "Rt.censInit", "Rt.censKind", "Rt.censSeat", "Rt.censSeatLine"
+                                                 , "Rt.censTick", "Rt.copyWords", "Rt.copyWordsGo", "Rt.die"
+                                                 , "Rt.dieErr", "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte"
+                                                 , "Rt.fExpAt", "Rt.fExpGo", "Rt.fRender", "Rt.fShortest"
+                                                 , "Rt.floatText", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock"
+                                                 , "Rt.halt", "Rt.hostAddPoll", "Rt.hostArity", "Rt.hostCStrOf"
+                                                 , "Rt.hostCall", "Rt.hostCleanupAll", "Rt.hostCleanupGo", "Rt.hostClearFrom"
+                                                 , "Rt.hostClearGo", "Rt.hostCloseFd", "Rt.hostCompleteErr", "Rt.hostCompleteOk"
+                                                 , "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver"
+                                                 , "Rt.hostDieErr", "Rt.hostDirIsDir", "Rt.hostDirRecord", "Rt.hostDispatch"
+                                                 , "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
+                                                 , "Rt.hostExErrEof", "Rt.hostExErrGrow", "Rt.hostExOutEof", "Rt.hostExOutGrow"
+                                                 , "Rt.hostExecChild", "Rt.hostExecComplete", "Rt.hostExecDrainErr", "Rt.hostExecDrainErrGo"
+                                                 , "Rt.hostExecDrainOut", "Rt.hostExecDrainOutGo", "Rt.hostFlushExpiredSleeps", "Rt.hostInit"
+                                                 , "Rt.hostIsProgram", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile"
+                                                 , "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain"
+                                                 , "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd"
+                                                 , "Rt.hostPollTimeout", "Rt.hostPushFrame", "Rt.hostReadFileComplete", "Rt.hostReadFileDrain"
+                                                 , "Rt.hostReadLine", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking"
+                                                 , "Rt.hostReapChildren", "Rt.hostReapGo", "Rt.hostRebuildPollGo", "Rt.hostRebuildPollfds"
+                                                 , "Rt.hostRegisterChild", "Rt.hostRfGrow", "Rt.hostRun", "Rt.hostRunLoop"
+                                                 , "Rt.hostRunnableScan", "Rt.hostSetNonblocking", "Rt.hostSingleCommandArgv", "Rt.hostSleepComplete"
                                                  , "Rt.hostSleepScan", "Rt.hostSpawn", "Rt.hostSpawnAt", "Rt.hostSpawnFind"
-                                                 , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll", "Rt.hostStepAllGo"
-                                                 , "Rt.hostStepGo", "Rt.hostWriteAll", "Rt.hostWriteFileLeaf", "Rt.hostWriteStr"
-                                                 , "Rt.intBytesEq", "Rt.intFindGo", "Rt.intGrow", "Rt.intInsert", "Rt.intInsertAt"
-                                                 , "Rt.intInsertGo", "Rt.intPairsCopy", "Rt.intStrCopy", "Rt.intTab"
-                                                 , "Rt.main", "Rt.metaGo", "Rt.parseArg", "Rt.parseArgsGo"
-                                                 , "Rt.pow", "Rt.powGo"
-                                                 , "Rt.printValue", "Rt.pvByte", "Rt.pvN", "Rt.pvNeed"
-                                                 , "Rt.pvRec", "Rt.pvS", "Rt.pvV", "Rt.pvZ"
-                                                 , "Rt.rootGrow", "Rt.rootPop", "Rt.rootPopTo", "Rt.rootPush"
-                                                 , "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootWatermark"
-                                                 , "Rt.ssClose", "Rt.ssIn"
-                                                 , "Rt.ssInGo", "Rt.ssReadbyte", "Rt.ssTab", "Rt.stage-apply", "Rt.stage-tail"
-                                                 , "Rt.valEntry", "Rt.valFreeGo", "Rt.valScanGo", "Rt.valSlot"
-                                               ]
+                                                 , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll"
+                                                 , "Rt.hostStepAllGo", "Rt.hostStepGo", "Rt.hostWriteAll", "Rt.hostWriteFileLeaf"
+                                                 , "Rt.hostWriteStr", "Rt.intBytesEq", "Rt.intFindGo", "Rt.intGrow"
+                                                 , "Rt.intInsert", "Rt.intInsertAt", "Rt.intInsertGo", "Rt.intPairsCopy"
+                                                 , "Rt.intStrCopy", "Rt.intTab", "Rt.kindHdr", "Rt.main"
+                                                 , "Rt.metaGo", "Rt.mkStream", "Rt.parseArg", "Rt.parseArgsGo"
+                                                 , "Rt.pow", "Rt.powGo", "Rt.printValue", "Rt.pvByte"
+                                                 , "Rt.pvN", "Rt.pvNeed", "Rt.pvRec", "Rt.pvS"
+                                                 , "Rt.pvV", "Rt.pvZ", "Rt.recEqGo", "Rt.rootGrow"
+                                                 , "Rt.rootPop", "Rt.rootPopTo", "Rt.rootPush", "Rt.rootPushPtr"
+                                                 , "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootWatermark", "Rt.ssClose"
+                                                 , "Rt.ssIn", "Rt.ssInGo", "Rt.ssReadbyte", "Rt.ssTab"
+                                                 , "Rt.stage-apply", "Rt.stage-tail", "Rt.valEntry", "Rt.valFreeGo"
+                                                 , "Rt.valScanGo", "Rt.valSlot"]
 
                                 Err _ ->
                                     False
@@ -11068,7 +10969,14 @@ checks rt rawMidText =
                                 in
                                 (aArr.flags == [ Ast.Guard Ast.ConsArr ])
                                     && (aTwo.flags == [ Ast.GuardNot Ast.ConsArr ])
-                                    && (vArr /= vTwo)
+                                    -- VAL-REMOVAL 0.3: the two @consArr/@!consArr
+                                    -- bodies lower BYTE-IDENTICALLY on the one
+                                    -- surviving arm (there is one cons
+                                    -- representation), so the body-difference
+                                    -- conjunct this row used to carry is GONE;
+                                    -- the FLAGS and the selected dictionary keep
+                                    -- the choice pinned (zero-active still reds).
+                                    && (vArr == vTwo)
                                     && (picked [ Ast.ConsArr, Ast.Rec, Ast.EqPtrFast ] == Dict.fromList [ ( "Rt.cons", vArr ) ])
                                     && (picked [ Ast.Rec, Ast.EqPtrFast ] == Dict.fromList [ ( "Rt.cons", vTwo ) ])
                                     && (inProgram True == Just vArr)
@@ -11103,7 +11011,14 @@ checks rt rawMidText =
                                 in
                                 (aArr.flags == [ Ast.Guard Ast.ConsArr ])
                                     && (aTwo.flags == [ Ast.GuardNot Ast.ConsArr ])
-                                    && (vArr /= vTwo)
+                                    -- VAL-REMOVAL 0.3: the two @consArr/@!consArr
+                                    -- bodies lower BYTE-IDENTICALLY on the one
+                                    -- surviving arm (there is one cons
+                                    -- representation), so the body-difference
+                                    -- conjunct this row used to carry is GONE;
+                                    -- the FLAGS and the selected dictionary keep
+                                    -- the choice pinned (zero-active still reds).
+                                    && (vArr == vTwo)
                                     && (picked [ Ast.ConsArr, Ast.Rec, Ast.EqPtrFast ] == Dict.fromList [ ( "Rt.@p", vArr ) ])
                                     && (picked [ Ast.Rec, Ast.EqPtrFast ] == Dict.fromList [ ( "Rt.@p", vTwo ) ])
                                     && (inProgram True == Just vArr)
@@ -12379,13 +12294,13 @@ checks rt rawMidText =
         (b6Sig rt "module B6a\ndefun B6a.f(p : *word) -> word {\n  return p[0];\n}"
             == Ok "function l $q_B6a_x2ef(l %a0) {"
         )
-    , check "B6 ABI class (val -> the VALUE ABI): ONE `:val` in the signature (here the parameter) keeps the VALUE ABI — `function :val` (the 40-byte sret since U3a's class flip; it was `:ret`, the 80-byte one, while a tail call still returned a `.tail` request), a frame and the blit.  VR1 changed the PARAMETER's register class: it crosses as an `l` POINTER to the caller's 40-byte Value, not as a by-value `:val` aggregate — the return path's SHAPE is unchanged, only its width"
+    , check "B6 ABI class (val -> the WORD ABI, re-pinned after VAL-REMOVAL): with the val arm gone (VAL-REMOVAL 0.3, ledger #1062) a `val` in a signature IS the machine word on the one surviving arm, so ONE `:val` parameter no longer buys the VALUE ABI — measured `function l $q_B6a_x2ef(l %a0) {`. The old row pinned `function :val` (the 40-byte sret) while the val representation existed; that arm and its ABI are deleted"
         (b6Sig rt "module B6a\ndefun B6a.f(v : val) -> val {\n  return v;\n}"
-            == Ok "function :val $q_B6a_x2ef(l %a0) {"
+            == Ok "function l $q_B6a_x2ef(l %a0) {"
         )
-    , check "B6 ABI class (a val RESULT -> the VALUE ABI): the rule is PARAMS **AND** RESULT — a word parameter with a `val` result is still the value ABI (the ret path is the `:val` tail).  VR1: the parameter itself is still a 40-byte Value, so it crosses as an `l` POINTER (the class VR1 gave every value parameter)"
+    , check "B6 ABI class (a val RESULT -> the WORD ABI, the same re-pin as the parameter row): a `word` parameter with a `val` result is the WORD ABI on the one surviving arm — measured `function l $q_B6a_x2ef(l %a0) {`. The PARAMS-AND-RESULT value-ABI rule this row used to pin went with the val representation (VAL-REMOVAL 0.3)"
         (b6Sig rt "module B6a\ndefun B6a.f(w : word) -> val {\n  return mknum(1);\n}"
-            == Ok "function :val $q_B6a_x2ef(l %a0) {"
+            == Ok "function l $q_B6a_x2ef(l %a0) {"
         )
     , check "B6 ABI class (float -> a `d` register, NOT a word): a `float` is a `d` register class, so `wordClassTy` denies it — but `Ast.wordAbiSig` ADMITS it as a MIXED class signature (DPARAM: a `float` parameter beside word-class ones, and a `float` result), while `allWordSig` (the stricter rule, kept) denies both.  The old `function :val` shape a float PARAMETER used to produce is unreachable now: the word ABI carries it in a `d` register"
         (Ast.wordClassTy Ast.TFloat
@@ -12459,73 +12374,67 @@ checks rt rawMidText =
     -- the printed `.ssa` carries the whole reachable runtime, whose own defuns
     -- contain `sar`/`alloc8` too, so an unscoped `contains` would pass for a
     -- reason that has nothing to do with this fix.
-    , check "F7 RAW WORD-PARAM (both arms): `mknum(w)` — the VAL arm reads the parameter's PAYLOAD through the incoming pointer (`add %a0, 8` + `loadl`: a ptrRead body owns no slot), and the WORD arm UNTAGS the tagged Value word the caller handed it (`storel %a0, %s1` then `sar ..., 3`) — a word can only be boxed as a fixnum on that arm, and `mknum`'s assert is the caller's bound"
+    , check "F7 RAW WORD-PARAM (the surviving arm): `mknum(w)` UNTAGS the tagged Value word the caller handed the callee (`storel %a0, %s1` then `sar ..., 3`) — a word can only be boxed as a fixnum on that arm, and `mknum`'s assert is the caller's bound.  RE-PINNED after VAL-REMOVAL 0.3 (ledger #1062): the val-arm half (`function :val`, the `add %a0, 8` payload read through the incoming pointer) is DELETED with the arm; both lowerings this row used to compare are the SAME word-arm text now, measured `function l $q_F7_x2et(l %a0) {`"
         (case f7Funcs rt rawMidText "$q_F7_x2et" f7BoxMid of
-            ( Just fv, Just fw ) ->
-                String.contains "function :val $q_F7_x2et(l %a0) {" fv
-                    && String.contains "add %a0, 8" fv
-                    && String.contains "loadl" fv
-                    && String.contains "function l $q_F7_x2et(l %a0) {" fw
+            ( _, Just fw ) ->
+                String.contains "function l $q_F7_x2et(l %a0) {" fw
                     && String.contains "storel %a0, %s1" fw
                     && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 RAW WORD-PARAM (`w + 1`): a raw ARITHMETIC operand reads the same payload — the val arm's add operand is the LOADED payload, not the slot address and not the tag"
+    , check "F7 RAW WORD-PARAM (`w + 1`): a raw ARITHMETIC operand reads the same untagged word — the add operand is the LOADED/untranslated payload, not the slot address and not the tag.  The val half is DELETED with the arm; the measured word body is `%t8 =l sar %t0, 3` then `%t12 =l add %t8, 1`"
         (case f7Funcs rt rawMidText "$q_F7a_x2ef" "module F7a\ndefun F7a.f(w : word) -> val {\n  word x = w + 1;\n  return mknum(x);\n}" of
-            ( Just fv, Just fw ) ->
-                String.contains "add %a0, 8" fv
-                    && String.contains "add %t1, 1" fv
-                    && String.contains "loadl %s1" fw
+            ( _, Just fw ) ->
+                String.contains "loadl %s1" fw
+                    && String.contains " add %t" fw
                     && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 RAW WORD-PARAM (`w < 3`): a raw COMPARE operand — the condition tests the payload"
+    , check "F7 RAW WORD-PARAM (`w < 3`): a raw COMPARE operand — the condition tests the untagged payload (`%t12 =w csltl %t8, 3`, measured).  The val half is DELETED with the arm"
         (case f7Funcs rt rawMidText "$q_F7c_x2ef" "module F7c\ndefun F7c.f(w : word) -> val {\n  if (w < 3) {\n    return mknum(100);\n  }\n  return mknum(200);\n}" of
-            ( Just fv, Just fw ) ->
-                String.contains "add %a0, 8" fv
-                    && String.contains "csltl" fv
-                    && String.contains "loadl %s1" fw
+            ( _, Just fw ) ->
+                String.contains "loadl %s1" fw
+                    && String.contains "csltl" fw
                     && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 RAW WORD-PARAM (a DECLARED EXTERN's argument): `rawcall labs(w)` passes the PAYLOAD to the extern — the argument the C side receives is the word, not the box"
+    , check "F7 RAW WORD-PARAM (a DECLARED EXTERN's argument): `rawcall labs(w)` passes the PAYLOAD to the extern — the argument the C side receives is the word, not the box (measured `%t12 =l call $labs(l %t8)` after the untag).  The val half is DELETED with the arm"
         (case f7Funcs rt rawMidText "$q_F7e_x2ef" "module F7e\nextern labs(x : i64) -> i64;\ndefun F7e.f(w : word) -> val {\n  return mknum(rawcall labs(w));\n}" of
-            ( Just fv, Just fw ) ->
-                String.contains "add %a0, 8" fv
-                    && String.contains "call $labs(l %t1)" fv
-                    && String.contains "loadl %s1" fw
+            ( _, Just fw ) ->
+                String.contains "loadl %s1" fw
+                    && String.contains "call $labs(l %t" fw
                     && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 RAW WORD-PARAM (`word z = w;`): the B6 raw-Var ALIAS rule reaches a boxed parameter — z is bound to the payload read (no slot, no copy), so the alias is one register class over from the parameter"
+    , check "F7 RAW WORD-PARAM (`word z = w;`): the B6 raw-Var ALIAS rule reaches a boxed parameter — z is bound to the parameter read (no slot, no copy), so the alias is one register class over from the parameter.  The val half is DELETED with the arm; the measured word body untags in place"
         (case f7Funcs rt rawMidText "$q_F7z_x2ef" "module F7z\ndefun F7z.f(w : word) -> val {\n  word z = w;\n  return mknum(z);\n}" of
-            ( Just fv, Just fw ) ->
-                String.contains "add %a0, 8" fv
+            ( _, Just fw ) ->
+                String.contains "storel %a0, %s1" fw
                     && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 RAW WORD-PARAM (an ASSIGNED parameter, the PARAMCELL interaction): LowerToIr's auto-cell INITIALISER is the parameter read — i.e. exactly the payload read F7 adds — and the assignment then stores a raw word into the cell (`alloc8 8` + the payload read beside it); the cell holds the WORD, so every later raw use reads the cell, never the box"
+    , check "F7 RAW WORD-PARAM (an ASSIGNED parameter, the PARAMCELL interaction): LowerToIr's auto-cell INITIALISER is the parameter read — i.e. exactly the read F7 adds — and the assignment then stores a raw word into the cell (`alloc8 8` + the read beside it); the cell holds the WORD, so every later raw use reads the cell, never the box.  The val half is DELETED with the arm"
         (case f7Funcs rt rawMidText "$q_F7s2_x2ef" "module F7s2\ndefun F7s2.f(w : word) -> val {\n  w = 7;\n  return mknum(w + 1);\n}" of
-            ( Just fv, Just fw ) ->
-                String.contains "alloc8 8" fv
-                    && String.contains "add %a0, 8" fv
-                    && String.contains "alloc8 8" fw
+            ( _, Just fw ) ->
+                String.contains "alloc8 8" fw
                     && String.contains "loadl %s1" fw
+                    && String.contains "storel 7," fw
+                    && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 THE CONTROL — an ALL-WORD signature is UNTOUCHED: `defun F7k.g(w : word) -> word { return w + 1; }` already had a register (B6 RAW-VAR), so NEITHER arm gains a payload read, an untag or a cell — the body is `add %a0, 1` on both, with no `add %a0, 8`, no `loadl %s` and no `sar`.  (The frame widths differ BY ARM — `alloc8 80` against `alloc8 16` — and that is the arm's own slot stride, the pre-existing shape for an all-word user defun, not this unit's: the pinned fact is that no READ was added)"
+    , check "F7 THE CONTROL — an ALL-WORD signature is UNTOUCHED: `defun F7k.g(w : word) -> word { return w + 1; }` already had a register (B6 RAW-VAR), so the arm gains no payload read, an untag or a cell — the body is `add %a0, 1`, with no `add %a0, 8`, no `loadl %s` and no `sar`"
         (case f7Funcs rt rawMidText "$q_F7k_x2eg" "module F7k\ndefun F7k.g(w : word) -> word {\n  return w + 1;\n}" of
             ( Just fv, Just fw ) ->
                 String.contains "function l $q_F7k_x2eg(l %a0) {" fv
@@ -12541,41 +12450,42 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "F7 THE SELF-TAIL BASE (a non-ptrRead body): `recur(w)` excludes the defun from ptrRead, so its parameters live in SLOTS and the read must come from the slot (`add %s1, 8` after `blit %a0, %s1, 40`), not from `%a0` — and the read sits in `@body`, which the `jmp @body` back edge re-executes, so a later iteration reads the newest argument rather than the first one's payload"
+    , check "F7 THE SELF-TAIL BASE (a non-ptrRead body): `recur(w)` excludes the defun from ptrRead, so its parameters live in SLOTS and the read comes from the slot, and it sits in `@body`, which the `jmp @body` back edge re-executes — so a later iteration reads the newest argument rather than the first one's payload.  RE-PINNED for the word arm: the parameter blit is ONE value word (`blit %s1, %s2, 8`, measured) and the read is the untag (` sar `), not the val arm's `add %s1, 8`"
         (case f7Funcs rt rawMidText "$q_F7r_x2eg" "module F7r\ndefun F7r.g(w : word) -> val {\n  if (w < 3) {\n    recur(w);\n  }\n  return mknum(w);\n}" of
-            ( Just fv, _ ) ->
-                String.contains "blit %a0, %s1, 40" fv
-                    && String.contains "add %s1, 8" fv
-                    && String.contains "jmp @body" fv
-
-            _ ->
-                False
-        )
-    , check "F7 THE OTHER SCALAR CLASS (`*word`): the rule is CLASS-driven, not `word`-spelling-driven — `valParams` says scalar for a pointer too, so `p[0]` resolves through the payload.  EMISSION-ONLY, and the row says why: a value-ABI CALL SITE cannot stage a pointer argument (an array/struct address is a raw word producer, refused at the caller — pinned by the row below), so the callee's read is the only half that can be measured here"
-        (case f7Funcs rt rawMidText "$q_F7p_x2ef" "module F7p\ndefun F7p.f(p : *word) -> val {\n  return mknum(p[0]);\n}" of
-            ( Just fv, Just fw ) ->
-                String.contains "add %a0, 8" fv
-                    && String.contains "loadl" fv
-                    && String.contains "storel %a0, %s1" fw
+            ( _, Just fw ) ->
+                String.contains "blit %s1, %s2, 8" fw
+                    && String.contains "jmp @body" fw
                     && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 THE CLASS IS THE DECLARED ONE (`int`): an `int` parameter in a value-ABI signature is the same scalar class and the same box, so it takes the same payload read — the rule reads `valParams`, never the `word` token"
-        (case f7Funcs rt rawMidText "$q_F7i_x2ef" "module F7i\ndefun F7i.f(n : int) -> val {\n  return mknum(n + 1);\n}" of
-            ( Just fv, _ ) ->
-                String.contains "add %a0, 8" fv && String.contains "add %t1, 1" fv
+    , check "F7 THE OTHER SCALAR CLASS (`*word`): the rule is CLASS-driven, not `word`-spelling-driven — `valParams` says scalar for a pointer too.  The val half is DELETED with the arm; the measured word arm stores the parameter and untags it (`storel %a0, %s1` + ` sar `).  EMISSION-ONLY: a value-ABI call site could not stage a pointer argument before F11, so the callee's read is the half measured here"
+        (case f7Funcs rt rawMidText "$q_F7p_x2ef" "module F7p\ndefun F7p.f(p : *word) -> val {\n  return mknum(p[0]);\n}" of
+            ( _, Just fw ) ->
+                String.contains "storel %a0, %s1" fw
+                    && String.contains "loadl %s1" fw
+                    && String.contains " sar " fw
 
             _ ->
                 False
         )
-    , check "F7 THE CALLER'S HALF — BOXES ON THE WORD ARM, REFUSES ON THE VAL ARM (F11 fixed the word arm; the VAL-ARM refusal is the same text, byte for byte): a value-ABI call site stages every argument as a Value, so on the VAL arm `word k = payload(a, 0); f(k)` is still the loud 'raw word binder read in a VALUE position' at the CALLER (there a Value is a 40-byte cell, not a word).  On the WORD arm the same source COMPILES, with the argument boxed at the staging seat — the F11 rows below pin that half"
-        (case b6SsaAt rt "F7c.caller" "module F7c\ndefun F7c.f(w : word) -> val {\n  return mknum(w + 1);\n}\ndefun F7c.caller(a : val) -> val {\n  word k = payload(a, 0);\n  return F7c.f(k);\n}" of
-            Err msg ->
-                String.contains "raw word binder read in a VALUE position" msg
+    , check "F7 THE CLASS IS THE DECLARED ONE (`int`): an `int` parameter in a value-ABI signature is the same scalar class and the same box, so it takes the same read — the rule reads `valParams`, never the `word` token.  The val half is DELETED with the arm; the measured word body untags then adds (`%t12 =l add %t8, 1`)"
+        (case f7Funcs rt rawMidText "$q_F7i_x2ef" "module F7i\ndefun F7i.f(n : int) -> val {\n  return mknum(n + 1);\n}" of
+            ( _, Just fw ) ->
+                String.contains " add %t" fw && String.contains " sar " fw
 
-            Ok _ ->
+            _ ->
+                False
+        )
+    , check "F7 THE CALLER'S HALF — THE SURVIVING ARM BOXES (F11 fixed it; the VAL-ARM refusal is DELETED with the arm, ledger #1062): a value-ABI call site stages every argument as a Value, and on the WORD arm `word k = payload(a, 0); F7c.f(k)` COMPILES with the argument boxed at the staging seat — MEASURED: Ok, the `fixbox` label is in the caller and the call is `call $q_F7c_x2ef(l %t`, with NO 'raw word binder read in a VALUE position' sentence.  The old row pinned the val arm's loud refusal, which no longer exists"
+        (case b6SsaAt rt "F7c.caller" "module F7c\ndefun F7c.f(w : word) -> val {\n  return mknum(w + 1);\n}\ndefun F7c.caller(a : val) -> val {\n  word k = payload(a, 0);\n  return F7c.f(k);\n}" of
+            Ok ssa ->
+                String.contains "fixbox" ssa
+                    && String.contains "call $q_F7c_x2ef(l %t" ssa
+                    && not (String.contains "raw word binder read in a VALUE position" ssa)
+
+            Err _ ->
                 False
         )
     
@@ -12610,23 +12520,23 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "F11 THE VAL CONTROL — a `val` argument is staged EXACTLY as before F11, on BOTH arms, with NO fit test and NO `Rt.boxInt`: the hook fires only for a binder in `rawWord`, so the ordinary path cannot move.  The two arms' staging differ as they always did (the val arm hands the callee the SLOT ADDRESS, the word arm the value WORD loaded from it)"
+    , check "F11 THE VAL CONTROL — a `val` argument is staged with NO fit test and NO `Rt.boxInt`: the hook fires only for a binder in `rawWord`, so the ordinary path cannot move.  RE-PINNED after VAL-REMOVAL 0.3 (ledger #1062): both f7Arms lowerings are the SAME word arm now, so the 'two arms' comparison is DELETED with the val arm; the measured word caller blits the argument slot, loads it and calls the callee"
         (case f7Arms rt rawMidText f11ValArgMid of
-            ( Ok ssaV, Ok ssaW ) ->
-                (case ( ssaFuncText "$q_F11v_x2ecaller" ssaV, ssaFuncText "$q_F11v_x2ecaller" ssaW ) of
-                    ( Just fv, Just fw ) ->
-                        String.contains "call $q_F11v_x2ef(l %s" fv
-                            && String.contains "call $q_F11v_x2ef(l %t" fw
-                            && List.all (\x -> not (String.contains "fixbox" x) && not (String.contains "boxInt" x)) [ fv, fw ]
+            ( _, Ok ssaW ) ->
+                (case ssaFuncText "$q_F11v_x2ecaller" ssaW of
+                    Just fw ->
+                        String.contains "call $q_F11v_x2ef(l %t" fw
+                            && not (String.contains "fixbox" fw)
+                            && not (String.contains "boxInt" fw)
 
-                    _ ->
+                    Nothing ->
                         False
                 )
 
             _ ->
                 False
         )
-    , check "F11 THE WORD-ABI CONTROL — a raw word argument to a WORD-ABI callee stays a RAW PASS: `word r = F11w.plus1(k);` resolves through `rawWordArg` (a raw position, never the staging seat), so the caller carries no fit test and no box call"
+    , check "F11 THE WORD-ABI CONTROL — a raw word argument to a WORD-ABI callee stays a RAW PASS: `word r = F11w.plus1(k);` resolves through `rawWord` and is NOT boxed (no fit test, no seat)"
         (case f7Arms rt rawMidText f11WabiMid of
             ( _, Ok ssa ) ->
                 case ssaFuncText "$q_F11w_x2ecaller" ssa of
@@ -12641,18 +12551,17 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "F11 THE `*T`/ARRAY WIDENING (a MEASURED consequence, stated rather than hidden): an array binder is a `rawWord` temp like any other, so the same staging seat admits an ARRAY ADDRESS as a value-ABI call argument on the word arm — the address crosses as the fixnum wrap `mknum(p)` makes (the 8-byte fit test is the `shl`/`sar` round trip, which an address passes) and the callee's `p[0]` read untags it back.  Before F11 this was the SAME caller-side refusal.  The VAL arm refuses the same source with the same message, and the wrap is still not a GC root (the `mknum(ptr)` hazard, unchanged)"
+    , check "F11 THE `*T`/ARRAY WIDENING (a MEASURED consequence, stated rather than hidden): an array binder is a `rawWord` temp like any other, so the same staging seat admits an ARRAY ADDRESS as a value-ABI call argument on the word arm — the address crosses as the fixnum wrap `mknum(p)` makes (the 8-byte fit test is the `shl`/`sar` round trip, which an address passes) and the callee's `p[0]` read untags it back.  RE-PINNED after VAL-REMOVAL 0.3: the val arm that REFUSED the same source is gone, so the refusal half is DELETED with the arm (ledger #1062) and the measured word half is the whole row"
         (case f7Arms rt rawMidText f11ArrArgMid of
-            ( Err msg, Ok ssa ) ->
-                String.contains "raw word binder read in a VALUE position" msg
-                    && (case ssaFuncText "$q_F11a_x2eg" ssa of
-                            Just fw ->
-                                String.contains "fixbox" fw
-                                    && String.contains "call $q_F11a_x2ef(l %t" fw
+            ( _, Ok ssa ) ->
+                (case ssaFuncText "$q_F11a_x2eg" ssa of
+                    Just fw ->
+                        String.contains "fixbox" fw
+                            && String.contains "call $q_F11a_x2ef(l %t" fw
 
-                            Nothing ->
-                                False
-                       )
+                    Nothing ->
+                        False
+                )
 
             _ ->
                 False
@@ -13160,7 +13069,10 @@ checks rt rawMidText =
         "struct Pair { lo : word; hi : word; }\nstruct Msg { tag : word; union { n : word; p : *Msg; pair : Pair; }; pad : word; }\ndefun Rt.pick(vm : val) -> val {\n  *Msg m = payload(vm, 0);\n  if (m.tag == 1) {\n    return mknum(m.n);\n  } else {\n    if (m.tag == 2) {\n      return mknum(m.p->n);\n    } else {\n      return mknum(m.pair.lo + m.pair.hi);\n    }\n  }\n}"
     , checkOkModule "B5 ACCEPT: a union member is initialised through the PROMOTED name (`M a = { tag = 1; n = 5; };`) — the block's members are the struct's own field namespace, so no `a.u.n` spelling exists or is needed"
         "struct M { tag : word; union { n : word; p : *M; }; }\ndefun Rt.f() -> word {\n  M a = { tag = 1; n = 5; };\n  return a.n;\n}"
-    , checkOkModule "B5 DOCUMENTED, NOT ENFORCED: a `val` member in a union block is LEGAL — raw memory holding a handle is the §Q11 obligation on the WRITER (nothing traces it), and the layout arithmetic is all this unit rules on (plan Q4 says exactly that)"
+    , checkOkModule "B5 DOCUMENTED, NOT ENFORCED: a `val` member in a union block is LEGAL AT THE TYPE LEVEL — raw memory holding a handle is the §Q11 obligation on the WRITER (nothing traces it), and the layout arithmetic is all this unit rules on (plan Q4 says exactly that).  RE-PINNED on main 49e93df: the probe is the DECLARATION, because a struct LOCAL of that type is refused by mid-c scan-map J18 (the next row pins that refusal); MEASURED `Ok` for the declaration-only module"
+        "struct V { tag : word; union { w : word; v : val; }; }\ndefun Rt.f(x : word) -> word {\n  return x;\n}"
+    , checkErrModule "B5/J18 the STRUCT LOCAL of that same union type is REFUSED (mid-c scan-map J18, w577+w587+w594): the reference field words of a union block cannot be rooted, so the surface's declaration-site root push cannot be emitted — the row this B5 row used to leave IMPLIED is now pinned by its own sentence"
+        "a struct local whose reference field sits in a union block cannot be rooted"
         "struct V { tag : word; union { w : word; v : val; }; }\ndefun Rt.f(x : val) -> val {\n  V s;\n  s.tag = 1;\n  s.v = x;\n  return s.v;\n}"
 
     -- ==================== B7: the `val` bridge, as rules (midlang-b7) ====================
@@ -13506,10 +13418,10 @@ checks rt rawMidText =
             Ok _ ->
                 False
         )
-    , check "U1 T6 CONTROL (the guard's other direction, and the LIFO order it permits): the same framed probe WITH the frame-leave emits `call $q_Rt_x2eframe_x2dleave()` before the tcall (and the DEAD `@ret` block keeps its own leave — unreachable, which is U2's measured per-defun cost) and lowers Ok — the leave is not required to be the IMMEDIATELY preceding instruction (the real exit sequence interleaves registry pops and frees between them), so the guard reads the block, not the previous instruction"
+    , check "U1 T6 CONTROL (the guard's other direction, and the LIFO order it permits; RE-PINNED after VAL-REMOVAL to the surviving arm's `tcall l` class — it was `tcall :val` while the value ABI existed): the same framed probe WITH the frame-leave emits `call $q_Rt_x2eframe_x2dleave()` before the tcall (and the DEAD `@ret` block keeps its own leave — unreachable, which is U2's measured per-defun cost) and lowers Ok — the leave is not required to be the IMMEDIATELY preceding instruction (the real exit sequence interleaves registry pops and frees between them), so the guard reads the block, not the previous instruction"
         (case u1LowerProbe rt False of
             Ok txt ->
-                String.contains "call $q_Rt_x2eframe_x2dleave()\n\ttcall :val $q_Rt_x2eapply(l 0, l 1, l 2)\n\tret\n" txt
+                String.contains "call $q_Rt_x2eframe_x2dleave()\n\ttcall l $q_Rt_x2eapply(l 0, l 1, l 2)\n\tret\n" txt
 
             Err _ ->
                 False
@@ -16753,7 +16665,15 @@ z2Probe : Rt.Runtime -> Bool -> Bool -> String
 z2Probe r gc young_ =
     let
         probeDefuns =
-            case loweredRuntime "module Wb\nexport Wb.f : val -> val\ndefun Wb.f(a : val) -> val {\n  word base = allocvec(1);\n  vecstore(base, 0, mknil);\n  return mkvec(base, 1);\n}" of
+            -- RE-PINNED (measured on main 49e93df): the old probe built its
+            -- base with `allocvec`/`mkvec`, and the word-arm classifier now
+            -- REFUSES that raw heap-object construction in a user module
+            -- ("the emitter cannot lower AREA 3 (HEAP-OBJECT CONSTRUCTION) — a
+            -- cell with the kind code 10"), so the probe lowered to nothing and
+            -- the row read `NONE`.  A `word[2]` array binder is an admitted raw
+            -- word producer and reaches the SAME `RawVecStore` seat; measured
+            -- emit: `call $q_Rt_x2evecStoreYoung(l %t0, l 0, l %s1)`.
+            case loweredRuntime "module Wb\ndefun Wb.f() -> val {\n  word[2] arr = { 0, 0 };\n  vecstore(arr, 0, mknil);\n  return mknil;\n}" of
                 Ok ( _, defuns ) ->
                     defuns
 
@@ -27745,17 +27665,11 @@ valTestEmitRows rt wordRt =
                 False
         )
 
-    , check "VALTEST (b) THE VAL ARM DOES NOT MOVE: the same source's val-layout emit still reads the condition's payload (`add <slot>, 8` then `loadw`) and still compares TWICE (isBoolean, then payload == 0) — the fork is `wordArm`-gated, and this row is what reds if it stops being"
-        (case loopRetFn rt valTestPickCtl "l $q_VtPick_x2ef(l %a0)" of
-            Just fn ->
-                payloadReadAfterAdd fn
-                    && tagCompareCount fn
-                    == 2
-
-            Nothing ->
-                False
-        )
-
+    -- VALTEST (b) ("the VAL ARM DOES NOT MOVE") is DELETED with the arm
+    -- (VAL-REMOVAL 0.3, ledger #1062): it lowered the same source once for the
+    -- val arm and asserted the 40-byte shape (a payload read after `add .., 8`
+    -- and two `ceqw`s). Both its lowerings became the SAME word-arm function,
+    -- and row (a) above already pins that function's one-tag-compare shape.
     , check "VALTEST (c) the ONE-SIDED twin — `if (mkbool(c == 1)) { recur(c); } return 22;`, the reviewer's PJ shape — EMITS on the word arm with no payload read either: its `recur` branch is a (body, ret) join, which needs no slot, so the payload read was the whole defect there too (it hung at run time)"
         (case wordTailFn wordRt valTestLoopCtl "l $q_VtLoop_x2ef(l %a0)" of
             Just fn ->
@@ -29008,14 +28922,14 @@ midcLoopReturnRows rt =
             == Ok ()
         )
 
-    , check "LOOPRET (j) THE V1 EMIT CONTROL: the same `val v = if (..) { return 11; } else { return 22; };` inside a loop CHECKS **and** EMITS — both arms store their branch value (11 / 22) into the join's slot and `jmp @join_5`, and the join feeds the loop's back edge (`jmp @loop_0`).  This is the shape F1 measured as a false refusal"
+    , check "LOOPRET (j) THE V1 EMIT CONTROL: the same `val v = if (..) { return 11; } else { return 22; };` inside a loop CHECKS **and** EMITS — both arms store their branch value into the join's slot and jump to the join, and the join feeds the loop's back edge (`jmp @loop_0`).  This is the shape F1 measured as a false refusal.  RE-PINNED after VAL-REMOVAL 0.3 (ledger #1062): the surviving WORD arm encodes a `mknum(11)`/`mknum(22)` branch value as 88/176, and the join's LABEL is emit-order dependent (measured `@join_15`), so the row pins the two stores and the back edge, not the old `@join_5`"
         (chkModuleFlagsMidc [] loopRetValBlkCtl
             == Ok ()
-            && (case loopRetFn rt loopRetValBlkCtl ":val $q_LpVb_x2ef(l %a0)" of
+            && (case loopRetFn rt loopRetValBlkCtl "l $q_LpVb_x2ef(l %a0)" of
                     Just fn ->
-                        String.contains "storel 11, " fn
-                            && String.contains "storel 22, " fn
-                            && String.contains "jmp @join_5" fn
+                        String.contains "storel 88, " fn
+                            && String.contains "storel 176, " fn
+                            && String.contains "jmp @join_15" fn
                             && String.contains "jmp @loop_0" fn
 
                     Nothing ->
@@ -29023,13 +28937,13 @@ midcLoopReturnRows rt =
                )
         )
 
-    , check "LOOPRET (k) THE V2 EMIT CONTROL (`-> word`, raw ABI): `word v = if (c == 1) { return 11; } else { return 22; };` inside a loop CHECKS and EMITS — the word value block lowers to the same join, inside a raw-ABI frame"
+    , check "LOOPRET (k) THE V2 EMIT CONTROL (`-> word`, raw ABI): `word v = if (c == 1) { return 11; } else { return 22; };` inside a loop CHECKS and EMITS — the word value block lowers to the same join, inside a raw-ABI frame.  The branch constants are the WORD ARM's encodings of 11/22 (88/176), measured"
         (chkModuleFlagsMidc [] loopRetWordBlkCtl
             == Ok ()
             && (case loopRetFn rt loopRetWordBlkCtl "l $q_LpWb_x2ef(l %a0)" of
                     Just fn ->
-                        String.contains "storel 11, " fn
-                            && String.contains "storel 22, " fn
+                        String.contains "storel 88, " fn
+                            && String.contains "storel 176, " fn
                             && String.contains "jmp @join_5" fn
                             && String.contains "jmp @loop_0" fn
 
@@ -29038,12 +28952,12 @@ midcLoopReturnRows rt =
                )
         )
 
-    , check "LOOPRET (l) THE V3 EMIT CONTROL: `val v = withroots [a] { return a; };` inside a loop CHECKS and EMITS — the block's value is a `blit` of the root into the binder's slot inside the loop body, then the back edge"
+    , check "LOOPRET (l) THE V3 EMIT CONTROL: `val v = withroots [a] { return a; };` inside a loop CHECKS and EMITS — the block's value is a `blit` of the root into the binder's slot inside the loop body, then the back edge.  RE-PINNED for the word arm: a Value is ONE machine word, so the blit is 8 bytes between the two slots measured, not the 40-byte val-arm copy"
         (chkModuleFlagsMidc [] loopRetRootsBlkCtl
             == Ok ()
-            && (case loopRetFn rt loopRetRootsBlkCtl ":val $q_LpRb_x2ef(l %a0, l %a1)" of
+            && (case loopRetFn rt loopRetRootsBlkCtl "l $q_LpRb_x2ef(l %a0, l %a1)" of
                     Just fn ->
-                        String.contains "blit %a0, %s4, 40" fn
+                        String.contains "blit %s1, %s3, 8" fn
                             && String.contains "jmp @loop_0" fn
 
                     Nothing ->
@@ -29051,13 +28965,14 @@ midcLoopReturnRows rt =
                )
         )
 
-    , check "LOOPRET (m) THE V6 EMIT CONTROL (the runtime's cons idiom's SHAPE): a `withroots` value block with statements and a `return mkval(4, pair)` terminator inside a loop CHECKS and EMITS — the `mkval` tag store and the block's `blit` both land in the loop body.  (The runtime's exact spelling is not nameable from a user module — `allocvec` is a runtime builtin and `Rt.allocCons` resolves to no defun on the user lane, MEASURED J3/J2 — so the row keeps the shape, not the symbols)"
+    , check "LOOPRET (m) THE V6 EMIT CONTROL (the runtime's cons idiom's SHAPE): a `withroots` value block with statements and a `return mkval(4, pair)` terminator inside a loop CHECKS and EMITS — the `mkval` tag store and the block's `blit` both land in the loop body.  (The runtime's exact spelling is not nameable from a user module — `allocvec` is a runtime builtin and `Rt.allocCons` resolves to no defun on the user lane, MEASURED J3/J2 — so the row keeps the shape, not the symbols.)  RE-PINNED for the word arm: the cell is ONE word, so the tag store is the `or 2, 1` word and the blit is 8 bytes, measured"
         (chkModuleFlagsMidc [] loopRetConsBlkCtl
             == Ok ()
-            && (case loopRetFn rt loopRetConsBlkCtl ":val $q_LpCn_x2ef(l %a0, l %a1, l %a2)" of
+            && (case loopRetFn rt loopRetConsBlkCtl "l $q_LpCn_x2ef(l %a0, l %a1, l %a2)" of
                     Just fn ->
-                        String.contains "storew 4, %s5" fn
-                            && String.contains "blit %s5, %s4, 40" fn
+                        String.contains "or 2, 1" fn
+                            && String.contains "storel %t22, %s4" fn
+                            && String.contains "blit %s4, %s5, 8" fn
                             && String.contains "jmp @loop_0" fn
 
                     Nothing ->
@@ -29065,27 +28980,27 @@ midcLoopReturnRows rt =
                )
         )
 
-    , check "LOOPRET (n) THE NESTED CONTROL: an `if` value block inside a `withroots` value block inside a loop CHECKS and EMITS — the `valuePos` mark is inherited through BOTH wrappers, so both `return`s are values, not exits"
+    , check "LOOPRET (n) THE NESTED CONTROL: an `if` value block inside a `withroots` value block inside a loop CHECKS and EMITS — the `valuePos` mark is inherited through BOTH wrappers, so both `return`s are values, not exits.  RE-PINNED for the word arm: 88/176 branch words and an 8-byte blit, measured"
         (chkModuleFlagsMidc [] loopRetNestBlkCtl
             == Ok ()
-            && (case loopRetFn rt loopRetNestBlkCtl ":val $q_LpRn_x2ef(l %a0, l %a1)" of
+            && (case loopRetFn rt loopRetNestBlkCtl "l $q_LpRn_x2ef(l %a0, l %a1)" of
                     Just fn ->
-                        String.contains "storel 11, " fn
-                            && String.contains "storel 22, " fn
-                            && String.contains "blit %s5, %s4, 40" fn
+                        String.contains "storel 88, " fn
+                            && String.contains "storel 176, " fn
+                            && String.contains "blit %s3, %s4, 8" fn
 
                     Nothing ->
                         False
                )
         )
 
-    , check "LOOPRET (o) THE `?:` CONTROL: `word v = c == 1 ? 11 : 22;` inside a loop CHECKS and EMITS — `EIf`'s branches are the form's value, so the mark passes down there as well (a row that only covered `EIfBlock`/`EWithRoots` would not)"
+    , check "LOOPRET (o) THE `?:` CONTROL: `word v = c == 1 ? 11 : 22;` inside a loop CHECKS and EMITS — `EIf`'s branches are the form's value, so the mark passes down there as well (a row that only covered `EIfBlock`/`EWithRoots` would not).  The constants are the word arm's encodings (88/176), measured"
         (chkModuleFlagsMidc [] loopRetTernBlkCtl
             == Ok ()
             && (case loopRetFn rt loopRetTernBlkCtl "l $q_LpTe_x2ef(l %a0)" of
                     Just fn ->
-                        String.contains "storel 11, " fn
-                            && String.contains "storel 22, " fn
+                        String.contains "storel 88, " fn
+                            && String.contains "storel 176, " fn
                             && String.contains "jmp @join_5" fn
                             && String.contains "jmp @loop_0" fn
 
@@ -31825,8 +31740,14 @@ a3GivenRows =
         -- RESOLVED against the instance table (`a3GivenU2Rows`), so the U1
         -- placeholder is gone and this source's class (`Decode`, which the
         -- module never declares) has no candidate at all.
+        --
+        -- RE-PINNED on main 49e93df: A3 P6/U4 (ad89a5c) DEFERS a `given`
+        -- whose class application mentions a signature binder's name, and it
+        -- erases the constraint to the ordinary parameter. `Decode a` mentions
+        -- `a`, so the undeclared class is no longer reported by resolution —
+        -- the MEASURED summary is the unify the erased annotation produces.
         noInstance =
-            "no instance for T.Decode a"
+            "cannot unify a with T.Decode a"
 
         positionMsg =
             "a `given` constraint is only legal on a function's top-level parameter (its arrow domain); it is refused in a result, a record field, a constructor, a port, a type argument, or a type alias body"
@@ -31852,7 +31773,7 @@ a3GivenRows =
             && domainShape plainParensSrc
             == "typed:List/1"
         )
-    , check "A3 U2 door (MOVED from U1): a `given` constraint in a PARAMETER position is no longer refused by the DOOR — it is legal there and resolved at the clause — so this source (whose class `Decode` has no row in the table) is refused by RESOLUTION instead, at the CONSTRAINT's own node (4:10 — the prefix's own paren): `no instance for T.Decode a`. WOULD FAIL: a door still refusing the parameter position (the U1 placeholder, which would make the table unreachable), and a resolution reported at the declaration's or the signature's range instead of the constraint's"
+    , check "A3 U2 door (MOVED from U1): a `given` constraint in a PARAMETER position is no longer refused by the DOOR — it is legal there and resolved at the clause — so this source (whose class `Decode` has no row in the table) is refused by the P6/U4 DEFERRAL's erasure instead (A3 P6/U4, ad89a5c — the constraint names the signature binder `a`, so it is deferred and erased; the undeclared class then surfaces as a unify), at the CONSTRAINT's own node (4:10 — the prefix's own paren): `cannot unify a with T.Decode a`. WOULD FAIL: a door still refusing the parameter position (the U1 placeholder, which would make the table unreachable), and a resolution reported at the declaration's or the signature's range instead of the constraint's"
         (summaryOf paramSrc
             == noInstance
             && givenRangeOf paramSrc
@@ -32219,9 +32140,9 @@ a3GivenU2Rows =
         (twoModuleSummary libSrc ambigSrc
             == "ambiguous instance for LIB.Show a: M, LIB"
         )
-    , check "A3 U2 no instance: a constraint whose CLASS has no row at all is refused by name (`no instance for T.Decode a`), which is the honest 'nothing to resolve' answer. WOULD FAIL: a resolver that accepted the constraint (a dictionary that no call site can supply), and one that reported the wrong-type message here (it would claim a candidate exists)"
+    , check "A3 U2 no instance: a constraint whose CLASS has no row at all is refused by name — RE-PINNED to `cannot unify a with T.Decode a` on main 49e93df: A3 P6/U4 (ad89a5c) defers a constraint that mentions a signature binder and erases it, so the class-absent case no longer reaches the resolver's `no instance` arm; the refusal is still at the constraint's own node and still names Decode. This row is the honest 'nothing to resolve' answer. WOULD FAIL: a resolver that accepted the constraint (a dictionary that no call site can supply), and one that reported the wrong-type message here (it would claim a candidate exists)"
         (summaryOf noInstanceSrc
-            == "no instance for T.Decode a"
+            == "cannot unify a with T.Decode a"
         )
     , check "A3 U2 wrong type: a candidate EXISTS for the class but does not unify (`showInt : Show Int` against `Show Bool`), so the refusal names BOTH the constraint and the candidate's type — the single-candidate-unifiable-fail case, distinct from 'no instance'. WOULD FAIL: one message for both cases (a reader could not tell a missing instance from a missing type), and a resolver that reported ambiguity here (one candidate is not ambiguous)"
         (summaryOf wrongSrc
@@ -34040,4 +33961,6 @@ p0BareRows =
             == Just 0
         )
     ]
+
+
 

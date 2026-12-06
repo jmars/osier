@@ -150,10 +150,12 @@ import Bitwise
 -- touches the Mid heap, so it cannot trigger a collection and no slot can go
 -- stale across it.  The set below is the WHOLE of that class the runtime names:
 --
---   * runtime.mid's `extern` block, 44 entries (runtime.mid:108-252) — every
+--   * runtime.mid's `extern` block, 50 entries (runtime.mid:108-288) — every
 --     signature takes i32/i64/f64/ptr only, so NONE takes a callback
---     (a `qsort`/`atexit`-class extern would be the one entry that breaks the
---     argument, and there is none);
+--     (a `qsort`-class extern would be the one entry that breaks the
+--     argument, and there is none); `atexit` is the one entry that names a
+--     callback-shaped API and it is listed below BY ARGUMENT (registering a
+--     handler cannot re-enter Mid);
 --   * the 8 libc symbols the runtime ALSO rawcalls without a declaration
 --     (`malloc`/`free`/`mmap` are the C/OS heap — never the Mid heap — and
 --     `write`/`exit`/`clock_gettime`/`strdup`/`getpid` call back nowhere;
@@ -175,7 +177,7 @@ import Bitwise
 libcNoCollect : Set String
 libcNoCollect =
     Set.fromList
-        -- runtime.mid's `extern` block (45).  Grouped as the block is.
+        -- runtime.mid's `extern` block (50).  Grouped as the block is.
         [ "__errno_location"
         , "openat"
         , "waitpid"
@@ -199,6 +201,16 @@ libcNoCollect =
         , "read"
         , "lseek"
         , "memset"
+        -- libc sweep (w649): the five byte/string leaves the 17 converted
+        -- seats rawcall.  Each is opaque C over the C/OS heap and none can
+        -- call back into Mid, so a call to one is NOT a safepoint — the same
+        -- argument as the block above, and the reason they belong here and
+        -- not in the deny-by-default class.
+        , "memcpy"
+        , "memcmp"
+        , "strcmp"
+        , "strcpy"
+        , "strlen"
         , "poll"
         , "getrlimit"
         , "setrlimit"
