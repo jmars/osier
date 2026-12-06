@@ -3506,28 +3506,44 @@ defun Rt.valSlot(tabN : val, nameN : val) -> val {
 // pointer walks already treat as "not mine" — gcMarkPtr returns at its range
 // test and gcScavPtr at its young-range test — so the shape is inert to the GC
 // exactly as the val arm's inline stream Value was.
+//
+// THE 2-WORD HEADER IS INSIDE THE ALLOCATION (the reviewer question from w686's
+// W2).  Each cell is `malloc(64 + HDRBYTES)`: word 0/1 of the block ARE the
+// header and the body is the block's THIRD word (`base + HDRBYTES`).  These
+// three cells used to be `malloc(64)` with the header written at `s - 2` /
+// `s - 1` words — 2 words BELOW the block, an out-of-bounds WRITE that libc
+// survives only because its chunk header happens to live there, and that the
+// wasm bump arena does not (MEASURED by w686: the first cell's header landed on
+// the last row of the values table malloc'd just above it, and `Rt.value`'s
+// miss scan read it as that row's name pointer and died in `strlen`).  The
+// relative layout is UNCHANGED — the header is still at `body - HDRBYTES`, so
+// every reader finds it where it always looked — and only the allocation and
+// the base move; `Rt.globalClosure` already allocates its C-heap cell this way.
 defun Rt.boot(dummy : val) -> val {
   word tab = rawcall malloc(4096);
   rawcall memset(tab, 0, 4096);
   wstore(rawcall rt_glob_addr(), 3, tab);
   word e1 = payload(call Rt.valSlot(mknum(tab), mknum(rawstr("*stinput*"))), 0);
-  word s1 = rawcall malloc(64);
-  wstore(s1, -2, payload(call Rt.kindHdr(mknum(11), mknum(1)), 0));
-  wstore(s1, -1, 2);
+  word b1 = rawcall malloc(64 + HDRBYTES);
+  word s1 = b1 + HDRBYTES;
+  wstore(b1, 0, payload(call Rt.kindHdr(mknum(11), mknum(1)), 0));
+  wstore(b1, 1, 2);
   wstore(s1, 0, 0);
   wstore(s1, 1, 1);
   wstore(e1 + 8, 0, s1 + 1);
   word e2 = payload(call Rt.valSlot(mknum(tab), mknum(rawstr("*stoutput*"))), 0);
-  word s2 = rawcall malloc(64);
-  wstore(s2, -2, payload(call Rt.kindHdr(mknum(11), mknum(1)), 0));
-  wstore(s2, -1, 2);
+  word b2 = rawcall malloc(64 + HDRBYTES);
+  word s2 = b2 + HDRBYTES;
+  wstore(b2, 0, payload(call Rt.kindHdr(mknum(11), mknum(1)), 0));
+  wstore(b2, 1, 2);
   wstore(s2, 0, 1);
   wstore(s2, 1, 0);
   wstore(e2 + 8, 0, s2 + 1);
   word e3 = payload(call Rt.valSlot(mknum(tab), mknum(rawstr("*sterror*"))), 0);
-  word s3 = rawcall malloc(64);
-  wstore(s3, -2, payload(call Rt.kindHdr(mknum(11), mknum(1)), 0));
-  wstore(s3, -1, 2);
+  word b3 = rawcall malloc(64 + HDRBYTES);
+  word s3 = b3 + HDRBYTES;
+  wstore(b3, 0, payload(call Rt.kindHdr(mknum(11), mknum(1)), 0));
+  wstore(b3, 1, 2);
   wstore(s3, 0, 2);
   wstore(s3, 1, 0);
   wstore(e3 + 8, 0, s3 + 1);
