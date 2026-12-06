@@ -860,16 +860,19 @@ struct HostEv {
 }
 struct Host {
   nslots : i32;
-  // THE SLOT ARRAY'S ELEMENT TYPE IS THE VALUE STRIDE (perf word-arm-hostpath).
-  // This ONE field is where every `h + 8 + (base * 40)` in the host family comes
-  // from, and it is the site a text scan for `40` cannot see: `Mid.RtLang.Check`
-  // sizes a `val` field at 40 bytes under ANY knob (`fieldTySize`'s
-  // `TVal -> Ok ( 40, 8 )`, no layout parameter), so `evals`/`npoll`/`poll` land
-  // at 1321296/1861968/1861976 because of this line.  Twinning the malloc
-  // literal while leaving the field `val[33031]` would size the blob 804992
-  // bytes with the checker still writing `evals` at 1321296 — the silent
-  // overrun this file's own frontier note (the "NOT TWINNED YET" block's item 2)
-  // names, not a port.
+  // THE SLOT ARRAY'S ELEMENT IS THE MACHINE WORD, NOT THE VALUE WORD (EFFECT-HOST):
+  // `word` is `Mid.RtLang.Check.fieldTySize`'s `TWord -> ( 8, 8 )` under EVERY
+  // knob, while the value unit (`VALBYTES`) is 4 at the 4-byte width.  This ONE
+  // field is where every `h + 8 + (base * STRIDE)` in the host family comes
+  // from, and the stride is therefore 8 at both widths: a slot address is
+  // `h + 8 + index * 8` everywhere.  MEASURED on the wasm arm before the fix:
+  // the family mixed `* 8` (writers) with `* VALBYTES` (readers) for the same
+  // slot index, and `Rt.hostInit`'s malloc literal was `33031 * VALBYTES` = the
+  // 4-byte size, so `lp->poll` was stored 132 KB past the allocation and every
+  // effect program trapped in the wasm boot.  The value unit is still the stride
+  // of VALUE ARRAYS (heap bodies, `Rt.apply-at`'s argument buffer), which is why
+  // the applier's second argument is `(33027 * 8) + VALBYTES`: the SCR_A0 slot's
+  // address plus one value cell.
   //
   // SO THE WORD ARM'S `struct Host` HAS NO `val` FIELD AT ALL, and that is what
   // makes the checker's hardcoded 40 HARMLESS here rather than fixed: nothing in
@@ -12381,9 +12384,12 @@ defun Rt.stage-tail(argblock : word, nargs : word) -> word {
 //            frame stack is push/pop only, so nframes indexes it directly —
 //            the Zig's `cont_slot` is the same index saved one level down)
 //   33026    SCR_CUR   the Cmd cons-walk cursor
-//   33027    SCR_A0    the applier's argument area (contiguous: callArity
-//   33028    SCR_A1    needs buf + 40k, so a slice of the rooted array IS the
-//                       argument buffer — no copy, no second referee)
+//   33027    SCR_A0    the applier's argument area: the SLOT's address plus
+//   33028    SCR_A1    consecutive VALUE cells (Rt.apply-at reads `buf + k *
+//                       VALBYTES`), so at the 4-byte width arg 1 lives in the
+//                       upper half of SCR_A0's word — inside the slot array, no
+//                       copy and no second referee, which is why the two are
+//                       addressed as `(33027 * 8) + k * VALBYTES`
 //   33029    SCR_RES   the applier's result cell
 //   33030    SCR_TMP   the spawn/pushFrame staging cell
 // The last eval block ends at slot 33025, so the five scratch cells are
@@ -13715,7 +13721,7 @@ defun Rt.hostExecComplete(hN : val, iN : val) -> val {
   word h = payload(hN, 0);
   word i = payload(iN, 0);
   *Host lp = [*Host](h);
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
   word code = lp->evals[i].ex.code;
   word olen = lp->evals[i].ex.blen;
   word elen = lp->evals[i].ex.elen;
@@ -13824,7 +13830,7 @@ defun Rt.hostLeafExec(hN : val, iN : val, planN : val) -> val {
     rawcall free(cbuf);
     word chains = [*Prog](progW)->chains;
     call Rt.epFreeChains(mknum(progW), mknum(chains), mknum(0));
-    word tv = vecbody(vecload(h + 8 + (lp->evals[i].base * VALBYTES), 0));
+    word tv = vecbody(vecload(h + 8 + (lp->evals[i].base * 8), 0));
     vecstore(h + 8 + ((lp->evals[i].base + 1) * 8), 0, call Rt.exec-plan(vecload(tv, 1)));
     return call Rt.hostCompleteOk(hN, iN);
   }
@@ -13945,7 +13951,7 @@ defun Rt.hostLeafListDir(hN : val, iN : val, pathN : val) -> val {
   word h = payload(hN, 0);
   word i = payload(iN, 0);
   *Host lp = [*Host](h);
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
   word len = len32(pathN);
   word pb = allocraw(len + 2);
   call Rt.cStrFill(mknum(pb), pathN, mknum(0));
@@ -14021,7 +14027,7 @@ defun Rt.hostListDirChunk(hN : val, iN : val, cellN : val) -> val {
     dd->off = off + rlen;
     recur(hN, iN, cellN);                  // '.' / '..': skipped, not listed
   }
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
   val nm = call Rt.hostCStrOf(mknum(nptr), mknum(nlen));
   val isDirV = call Rt.hostDirIsDir(mknum(dd->fd), mknum(nptr), mknum(dtype));
   vecstore(resAddr, 0, call Rt.hostDirRecord(nm, isDirV, vecload(resAddr, 0)));
@@ -14113,7 +14119,7 @@ defun Rt.hostStatRecord(hN : val, iN : val, stN : val) -> val {
   val fMtime = call Rt.cons(call Rt.@p(call Rt.intern("mtimeMs"), mknum(ms)), fDir);
   val fMode = call Rt.cons(call Rt.@p(call Rt.intern("mode"), mknum(mode)), fMtime);
   val fSize = call Rt.cons(call Rt.@p(call Rt.intern("size"), mknum(sz)), fMode);
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
   vecstore(resAddr, 0, fSize);
   return mknil;
 }
@@ -14136,16 +14142,19 @@ defun Rt.hostStatRecord(hN : val, iN : val, stN : val) -> val {
 // 4 + 512 + 1 + the 11-word effect union, 7D's HostEX growing it by `code`) +
 // 16 (7C's npoll and poll), i.e. 1861984 in stage 7D.
 //
-// THE SLOT ARRAY IS THE ONLY TERM THAT MOVES (perf word-arm-hostpath), and it
-// moves as a FAMILY, not as a literal: the array's element width comes from
-// `struct Host`'s `slots` field, so the size here, the five scratch-cell
-// addresses (`33026..33030`), the eval `base` slots and the applier's argument
-// slice are all the same stride written in different places.  On this arm the
-// blob is 804992 bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16, and
-// `128 * 4224` does NOT move: `struct HostEv` holds no `val` (its 256
+// THE SLOT ARRAY IS THE ONLY TERM THAT MOVES, and it moves as a FAMILY, not as
+// a literal: the array's element width comes from `struct Host`'s `slots` field,
+// which `Check` sizes as a WORD — 8 bytes at EVERY width, so this literal is
+// `33031 * 8` and NOT `33031 * VALBYTES` (which is 4 at the 4-byte width and is
+// the value unit, not the slot unit).  The size here, the five scratch-cell
+// addresses (`33026..33030`), the eval `base` slots and the task/result cells
+// are all that one stride.  The blob is 804992 bytes =
+// 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16 at BOTH widths, and
+// `128 * 4224` does not move: `struct HostEv` holds no `val` (its 256
 // `HostFrame`s are two WORDS each), so the eval table's stride is
-// arm-independent.  Twinning the literal alone would have sized a blob smaller
-// than the offsets `Check` writes into it — see `struct Host`'s `slots` field.
+// width-independent.  Sizing the literal at the value unit would leave the
+// offsets `Check` writes into it past the block — see `struct Host`'s `slots`
+// field and the MEASURED trap it caused.
 //
 // THE fd TABLE IS A SECOND, SEPARATE ALLOCATION (7C) and it DOES use `sizeof`
 // — a fresh block has no established literal-and-pin discipline to inherit, and
@@ -14176,7 +14185,7 @@ defun Rt.hostStatRecord(hN : val, iN : val, stN : val) -> val {
 // while the array is EMPTY — otherwise the window "values written, not yet
 // rooted" would span that allocation.
 defun Rt.hostInit(progAddrN : val) -> val {
-  word bytes = 8 + (33031 * VALBYTES) + (6 * 8) + (128 * 4224) + 16;
+  word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16;
   word blob = rawcall malloc(bytes);
   rawcall memset(blob, 0, bytes);
   *Host lp = [*Host](blob);
@@ -14413,7 +14422,7 @@ defun Rt.apply-at(cN : val, bufN : val, nargsN : val) -> val {
 // is the only thing that reads it.
 defun Rt.hostCall(hN : val, contAddrN : val, nargsN : val) -> val {
   word h = payload(hN, 0);
-  val r = call Rt.apply-at(vecload(vecbody(contAddrN), 0), mknum(h + 8 + (33027 * VALBYTES)), nargsN);
+  val r = call Rt.apply-at(vecload(vecbody(contAddrN), 0), mknum(h + 8 + (33027 * 8)), nargsN);
   vecstore(h + 8 + (33029 * 8), 0, r);
   return mknil;
 }
@@ -14518,7 +14527,7 @@ defun Rt.hostSpawnFromCmd(hN : val, curAddrN : val) -> val {
   } else {
     vecstore(h + 8 + (33030 * 8), 0, vecload(vecbody(cur), 0));
     vecstore(curAddr, 0, vecload(vecbody(cur), 1));
-    call Rt.hostSpawn(hN, mknum(h + 8 + (33030 * VALBYTES)));
+    call Rt.hostSpawn(hN, mknum(h + 8 + (33030 * 8)));
     recur(hN, curAddrN);
   }
 }
@@ -14554,8 +14563,8 @@ defun Rt.hostDispatch(hN : val, iN : val) -> val {
   word i = payload(iN, 0);
   *Host lp = [*Host](h);
   word base = lp->evals[i].base;
-  word taskAddr = h + 8 + (base * VALBYTES);
-  word resAddr = taskAddr + VALBYTES;
+  word taskAddr = h + 8 + (base * 8);
+  word resAddr = taskAddr + 8;
   val task = vecload(taskAddr, 0);
   if (tagis(task, 10) == 0) {
     return call Rt.hostDeactivate(hN, iN);
@@ -14725,7 +14734,7 @@ defun Rt.hostCompleteOk(hN : val, iN : val) -> val {
       vecstore(h + 8 + (cs * 8), 0, mknil);
       recur(hN, iN);
     } else {
-      word contAddr = h + 8 + (cs * VALBYTES);
+      word contAddr = h + 8 + (cs * 8);
       vecstore(h + 8 + (33027 * 8), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 8), 0));
       call Rt.hostCall(hN, mknum(contAddr), mknum(1));
       vecstore(contAddr, 0, mknil);
@@ -14753,7 +14762,7 @@ defun Rt.hostCompleteErr(hN : val, iN : val) -> val {
       vecstore(h + 8 + (cs * 8), 0, mknil);
       recur(hN, iN);
     } else {
-      word contAddr = h + 8 + (cs * VALBYTES);
+      word contAddr = h + 8 + (cs * 8);
       vecstore(h + 8 + (33027 * 8), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 8), 0));
       call Rt.hostCall(hN, mknum(contAddr), mknum(1));
       vecstore(contAddr, 0, mknil);
@@ -14771,16 +14780,16 @@ defun Rt.hostDeliver(hN : val, iN : val) -> val {
   word i = payload(iN, 0);
   *Host lp = [*Host](h);
   vecstore(h + 8 + (33027 * 8), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 8), 0));
-  vecstore(h + 8 + (33028 * 8), 0, vecload(h + 8, 0));
+  vecstore(h + 8 + (33027 * 8) + VALBYTES, 0, vecload(h + 8, 0));
   call Rt.hostCall(hN, mknum(h + 8 + 8), mknum(2));
-  val pair = vecload(h + 8 + (33029 * VALBYTES), 0);
+  val pair = vecload(h + 8 + (33029 * 8), 0);
   if (tagis(pair, 4) == 0) {
     return call Rt.hostDeactivate(hN, iN);
   } else {
     vecstore(h + 8, 0, vecload(vecbody(pair), 0));
     vecstore(h + 8 + (33026 * 8), 0, vecload(vecbody(pair), 1));
     call Rt.hostDeactivate(hN, iN);
-    return call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * VALBYTES)));
+    return call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
   }
 }
 
@@ -14950,7 +14959,7 @@ defun Rt.hostRun(progAddrN : val, outAddrN : val) -> val {
   vecstore(h + 8, 0, vecload(vecbody(prog), 1));
   vecstore(h + 8 + 8, 0, vecload(vecbody(prog), 3));
   vecstore(h + 8 + (33026 * 8), 0, vecload(vecbody(prog), 2));
-  call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * VALBYTES)));
+  call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
   call Rt.hostRunLoop(hN);
   call Rt.hostCleanupAll(hN);
   vecstore(outAddr, 0, vecload(h + 8, 0));
