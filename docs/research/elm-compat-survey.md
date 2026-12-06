@@ -255,7 +255,7 @@ order, each sized to one worker-unit, each with a measured oracle:
 | **U2** | `String.slice` negative bounds | `Prelude.stringSlice` | **S** | the 2 rows `slice-2_-1`, `slice-3_100` |
 | **U3** | `modBy` floor semantics (+ `remainderBy` exist, or the pair is one unit) | `Prelude.modBy`; `Resolve` row for `remainderBy` | **S** | rows `modBy3_-7` = 2, `modBy-3_7` = -2, plus `remainderBy` rows |
 | **U4** | float text at the edges | `runtime.mid`'s float text: exponent ≥ 64 (`1e+63` bug), subnormals, `-0` | **M** (`runtime.mid` is a hot file owned by the mid-c lane — coordinate) | 4 rows: `fromFloat1e300`, `fromFloat5e-324`, `fromFloat-0.0`, `toFloat-str-0`; plus the existing float fixtures |
-| **U5** | **the String model decision** (see §6) — at minimum restore the invariant `"é" == String.fromChar (Char.fromCode 233)` and make `Char.fromCode`/`fromChar`/`toList` round-trip | `Prelude`'s char/string seats + possibly `runtime.mid`'s byte prims | **L** — a model change, and the compiler compiles *itself* with these prims | the 8 String rows of §3.1 + `emit-check` + a re-freeze decision |
+| **U5** | **the String model — DECIDED AND LANDED** (see §6): `String.*` is elm/core's CODE-POINT surface (so `Char.fromCode`/`fromChar`/`toList` round-trip on code points), and the byte layer lives under `ByteString.*` | `Prelude`'s char/string seats + `runtime.mid`'s `cp-*` prims | **LANDED** — dual-string, ledger #1424/#1425, #1452; the ASTRAL row is the part that cannot converge | the `strings` gate row pins both layers on one literal (`"héllo"` → 5 code points, 6 bytes) |
 | **U6** | `String`'s missing 22 names | `Prelude` (+ `Resolve` rows) | **M** (2 workers: the easy 12, then `split`/`replace`/`indexes`/`toInt`) | new probe rows in `run-semantics.sh` + `elm-core-parity.sh` coverage rising |
 | **U7** | the `exposing` spelling of virtual modules | `Resolve.importAliases` / the bare-name lookup: re-resolve an alias whose target is itself a dotted row | **S** | 4 probes in §4 |
 | **U8** | `String.concat` and `List.tail` | `Resolve.elm:231` (add a real string concat), `Resolve.elm:213` (`List.tail` → a `Maybe`-returning seat; this is a **breaking** type change for the tree — needs a migration pass over `tests/`, `examples/`, `osier-compiler/`) | **S** for concat; **M** for `List.tail` | the two type-error probes; TestMain filtered for the tail users |
@@ -278,16 +278,32 @@ running real elm-parser" the plan asked for; it exists now and needs no network 
 
 The measured cost of each, from this census:
 
+> **THE STRING-MODEL LEG IS NO LONGER OPEN.** The owner decided it (dual API, ledger #1424/#1425) and
+> it LANDED (#1452) — see the "expensive part" bullet below, which is now a record of the decision
+> rather than an estimate of its cost. What is still open in this section is the policy for the
+> *name surface* and the *i64-vs-double* class.
+
 **Converge-to-elm.**
 * *Cheap part (≈5 units, S/M):* the name surface — U1, U2, U3, U6, U7, U8, U9 above. This is mostly
   additive work behind an already-complete row table, and `run-semantics.sh` pins each step.
-* *Expensive part (L, and it is the whole question):* the **String model**. Converging means UTF-16
-  code units (or at least: code-point-exact `length`/`slice`/`indexOf`/`toList`/`fromChar`/case). Our
-  compiler **compiles itself** with these prims, `String.length` is `c-strlen` and
-  `Lower/Resolve.elm:128` documents the byte choice as deliberate; the corpus is 196 fixtures, byte-frozen.
-  So this is a model change with a re-freeze, an `--emit-check` confirmation, and a sweep over the
-  compiler's own parser — the most expensive unit in this table by a wide margin, and the one that
-  cannot be done "small".
+* *The String model — DECIDED AND LANDED (it was "the expensive part, L, and the whole question").*
+  Converging used to mean UTF-16 code units (or at least code-point-exact
+  `length`/`slice`/`indexOf`/`toList`/`fromChar`/case) on a compiler that **compiles itself** with
+  these prims, with `String.length` a `c-strlen` and `Lower/Resolve.elm:128` documenting the byte
+  choice as deliberate. The owner's decision (ledger #1424/#1425) resolves it with TWO namespaces
+  instead of one model change:
+  + `String.*` is **true elm/core: the CODE-POINT surface**, drop-in for elm code — converging the
+    behaviour without paying for it in our own hot paths;
+  + `ByteString.*` is the **byte layer** (byte-indexed `length`/`slice`/`indexOf`/… over the existing
+    byte prims) under a name of our own, so both answers are reachable and neither is a lie;
+  + the compiler's own text handling is `ByteString.*` **EXCLUSIVELY** — it never pays a UTF-8 walk on
+    its own text. The real-elm build is the seam (`tools/byte-namespace-rewrite.py` rewrites
+    `ByteString.` back to `String.` in the copy elm sees), so the bootstrap `compiler.js` is the bytes
+    it always was.
+  LANDED as #1452 (the `strings` gate row pins both layers on one non-ASCII literal: 5 code points,
+  6 bytes). **ONE KNOWN REMAINDER that cannot reach zero: astral-plane characters.** elm/core counts
+  UTF-16 CODE UNITS and this tree counts code points, so `String.length "😀"` is 2 in core and 1 here —
+  that is the code-point model, not a defect to fix.
 * *The i64-vs-double rows (4)* are the same shape of decision but smaller: our `Int` is a real i64
   where elm's is a JS double. Converging *down* to double semantics would lose exactness everywhere;
   the honest options are "keep i64 and document" or "keep i64 and fix only the *text* rendering"
@@ -306,6 +322,12 @@ they split exactly three ways — **15 are the cheap bug class** (U1's `chompUnt
 U3's `modBy`×2, U4's float text/parse×6), **14 are the String model** (U5), and **4 are the
 i64-vs-double class**. So "converge" is a cheap 15, an expensive 14, and a 4-row decision that is
 arguably not worth converging at all.
+
+THAT CENSUS IS THE PRE-SPLIT ONE, and the 14 is the number the dual API was decided against: `String.*`
+now answers code points, so the byte-vs-UTF-16 rows of that class are the ones that can move, and the
+astral-row decision above is why the class cannot empty. The report has NOT been re-derived since the
+split landed, so `run-semantics.sh`'s current count is unmeasured here — read this paragraph as the
+census that motivated the decision, not as its result.
 
 ---
 

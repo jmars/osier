@@ -94,11 +94,16 @@ def rewrite(src):
             out.append(src[i:j])
             i = j
             continue
+        # A namespace prefix starts a TOKEN, so it must not END a name: neither
+        # an identifier char (`MyByteString.` would be a different module) nor a
+        # `.` (`a.ByteString.f` is a FIELD of `a`'s record — rewriting it to
+        # `a.String.f` would change the program silently, and F7 of
+        # handoff-dual-string-review is that latent trap).
         if (
             src.startswith(FROM, i)
             and i + len(FROM) < n
             and (src[i + len(FROM)].islower() or src[i + len(FROM)] == "_")
-            and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_"))
+            and not (i > 0 and (src[i - 1].isalnum() or src[i - 1] in "_."))
         ):
             out.append(TO)
             i += len(FROM)
