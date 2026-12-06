@@ -128,6 +128,33 @@ extern fork() -> i32;
 extern read(fd : i32, buf : ptr, count : i64) -> i64;
 extern lseek(fd : i32, offset : i64, whence : i32) -> i64;
 extern memset(dst : ptr, c : i32, n : i64) -> ptr;
+// THE BULK PRIMITIVES (bulkmem): Mid IS C, so a seat whose loop is a C memory
+// operation calls the C routine.  What this replaces is the hand-rolled
+// recurrence — one `recur` per byte or per word, a boxed counter per iteration
+// — where libc runs the same loop vectorised.  Each converted seat took the op
+// that MEANS its loop, by the DATA it touches, not by its name:
+//
+//   * `memcpy`  — a copy into a fresh, non-overlapping block (byteCopyGo,
+//     memGo, intStrCopy, ssInGo, copyWords, copyVals, cStrFill, intPairsCopy);
+//   * `memcmp`  — an equality over a LENGTH-PREFIXED byte range (bytesEqGo,
+//     intBytesEq; a string is `mkstr(data, len)`);
+//   * `strcmp`  — an equality/order over a NUL-TERMINATED C string (symEq,
+//     cStrEqGo, cStrEqLit, epSymIs, globStrLess).  A symbol's name is exactly
+//     that: `Rt.intInsertAt` allocates `allocKind(2, 1)` — ONE body word, the
+//     name pointer — so it carries no length field and `len32(sym)` would read
+//     the next object's word;
+//   * `strlen`  — the terminator walk itself (cStrLenGo, the only seat whose
+//     input is a C string and whose answer is its length).
+//
+// widths are C's own prototypes, the same rule `memset`/`read`/`getcwd` above
+// follow: `ptr` is a machine word, `n` a size_t (`i64`), and `memcmp`/`strcmp`
+// answer a C `int`.  None is in `Ast.rawcallArity` (R-08 refuses a symbol in
+// both tables).
+extern memcpy(dst : ptr, src : ptr, n : i64) -> ptr;
+extern memcmp(a : ptr, b : ptr, n : i64) -> i32;
+extern strcmp(a : ptr, b : ptr) -> i32;
+extern strcpy(dst : ptr, src : ptr) -> ptr;
+extern strlen(s : ptr) -> i64;
 extern poll(fds : ptr, nfds : i64, timeout : i32) -> i32;
 // THE RLIMIT PAIR (width fix, post-Z6 record unit): `getrlimit` returns a C
 // `int` and `setrlimit` takes/returns one.  Rt.main's argv prologue is
@@ -999,16 +1026,12 @@ defun Rt.emptylist(a : val) -> val {
   }
 }
 
+// A C-string equality against a static literal (bulkmem): both sides are
+// NUL-terminated — the call sites pass argv[0] and raw `rawstr` scratch offsets,
+// not strings — and whichever side terminates first decides, which is strcmp's
+// contract exactly.
 defun Rt.cStrEqLit(ptrN : val, litN : val, i : val) -> val {
-  word pb = byteload(payload(ptrN, 0), payload(i, 0));
-  word lb = byteload(payload(litN, 0), payload(i, 0));
-  if (mkbool(lb == 0)) {
-    return mkbool(pb == 0);
-  }
-  if (mkbool(pb == lb)) {
-    recur(ptrN, litN, mknum(payload(i, 0) + 1));
-  }
-  return false;
+  return mkbool(rawcall strcmp(payload(ptrN, 0) + payload(i, 0), payload(litN, 0) + payload(i, 0)) == 0);
 }
 
 defun Rt.wStr(fdN : val, ptrN : val) -> val {
@@ -1030,33 +1053,36 @@ defun Rt.waitStatusCode(st : val) -> val {
   }
 }
 
+// THE TERMINATOR WALK, delegated (bulkmem): the input IS a C string (raw
+// strings, argv strings, readdir names, symbol names — none carries a length),
+// so the libc routine that does exactly this is `strlen`.  `i` is the start
+// offset, which is why the answer is `i + strlen(p + i)`; every caller passes 0
+// and the loop it replaces began its walk at `i` too.
 defun Rt.cStrLenGo(ptrN : val, i : val) -> val {
-  word byte = byteload(payload(ptrN, 0), payload(i, 0));
-  if (mkbool(byte == 0)) {
-    return mknum!(payload(i, 0));
-  }
-  recur(ptrN, mknum!(payload(i, 0) + 1));
+  return mknum!(payload(i, 0) + rawcall strlen(payload(ptrN, 0) + payload(i, 0)));
 }
 
+// A C-string copy INCLUDING the terminator is `strcpy`'s whole contract (it
+// stops at the terminator and writes it), so the byte loop is one call.
 defun Rt.cStrCopyGo(srcN : val, dstN : val, i : val) -> val {
-  word byte = byteload(payload(srcN, 0), payload(i, 0));
-  if (mkbool(byte == 0)) {
-    bytestore(payload(dstN, 0), payload(i, 0), 0);
-    return mknil;
-  } else {
-    bytestore(payload(dstN, 0), payload(i, 0), byte);
-    recur(srcN, dstN, mknum(payload(i, 0) + 1));
-  }
+  rawcall strcpy(payload(dstN, 0) + payload(i, 0), payload(srcN, 0) + payload(i, 0));
+  return mknil;
 }
 
+// The buffer's fill from a LENGTH-PREFIXED string (bytes at payload word 0,
+// length at len32) plus the terminator the seat's name promises: `memcpy` of
+// `len - i` bytes, then the NUL at `len`.  The one text seat whose length comes
+// from the prefix rather than a walk.
 defun Rt.cStrFill(bufN : val, str : val, i : val) -> val {
-  if (mkbool(payload(i, 0) >= payload32(str, 1))) {
-    bytestore(payload(bufN, 0), payload(i, 0), 0);
+  word ln = payload32(str, 1);
+  word st = payload(i, 0);
+  if (mkbool(st >= ln)) {
+    bytestore(payload(bufN, 0), st, 0);
     return bufN;
-  } else {
-    bytestore(payload(bufN, 0), payload(i, 0), strbyte(str, payload(i, 0)));
-    recur(bufN, str, mknum(payload(i, 0) + 1));
   }
+  rawcall memcpy(payload(bufN, 0) + st, payload(str, 0) + st, ln - st);
+  bytestore(payload(bufN, 0), ln, 0);
+  return bufN;
 }
 
 defun Rt.readFull(fdN : val, bufN : val, countN : val) -> val {
@@ -1070,16 +1096,20 @@ defun Rt.readFull(fdN : val, bufN : val, countN : val) -> val {
   return mknum(n);
 }
 
+// A CopyDesc is (src, dst, n) — a plain C memory range — and every caller
+// copies into a FRESH block (the slurps' growth path mallocs the destination
+// before building the descriptor and frees the old one after), so `memcpy` is
+// the op.  `i` stays as the offset the descriptor's walk began at.
 defun Rt.memGo(blkN : val, iN : val) -> val {
   word src = [*CopyDesc](payload(blkN, 0))->src;
   word dst = [*CopyDesc](payload(blkN, 0))->dst;
   word end = [*CopyDesc](payload(blkN, 0))->n;
-  if (mkbool(payload(iN, 0) >= end)) {
+  word i = payload(iN, 0);
+  if (mkbool(i >= end)) {
     return mknil;
   }
-  word b = byteload(src, payload(iN, 0));
-  bytestore(dst, payload(iN, 0), b);
-  recur(blkN, mknum(payload(iN, 0) + 1));
+  rawcall memcpy(dst + i, src + i, end - i);
+  return mknil;
 }
 
 defun Rt.close(stream : val) -> val {
@@ -1193,24 +1223,25 @@ defun Rt.deepEq(a : val, bb : val) -> val {
   return false;
 }
 
+// LENGTH-PREFIXED byte ranges (bulkmem): a string is `mkstr(data, len)`, so
+// equality is `memcmp` over `len - i` bytes from the offset.  (The callers
+// already compare `len32(a) == len32(bb)` before they get here, so `len32(a)`
+// bounds both.)
 defun Rt.bytesEqGo(a : val, bb : val, i : val) -> val {
-  if (mkbool(payload(i, 0) >= len32(a))) {
+  word off = payload(i, 0);
+  word ln = len32(a);
+  if (mkbool(off >= ln)) {
     return true;
   }
-  if (mkbool(strbyte(a, payload(i, 0)) != strbyte(bb, payload(i, 0)))) {
-    return false;
-  }
-  recur(a, bb, mknum(payload(i, 0) + 1));
+  return mkbool(rawcall memcmp(payload(a, 0) + off, payload(bb, 0) + off, ln - off) == 0);
 }
 
+// A SYMBOL'S NAME IS A NUL-TERMINATED C STRING, not a length-prefixed string
+// (allocKind(2, 1): one body word, the name pointer), so the libc op that means
+// this loop is `strcmp` — the walk stopped at the terminator exactly as strcmp
+// does, and there is no `len` to memcmp.
 defun Rt.symEq(a : val, bb : val, i : val) -> val {
-  if (mkbool(strbyte(a, payload(i, 0)) == 0)) {
-    return mkbool(strbyte(bb, payload(i, 0)) == 0);
-  }
-  if (mkbool(strbyte(a, payload(i, 0)) != strbyte(bb, payload(i, 0)))) {
-    return false;
-  }
-  recur(a, bb, mknum(payload(i, 0) + 1));
+  return mkbool(rawcall strcmp(payload(a, 0) + payload(i, 0), payload(bb, 0) + payload(i, 0)) == 0);
 }
 
 // A RECORD'S STRUCTURAL EQUALITY (perf word-arm-records R2), over its DATA
@@ -1635,22 +1666,22 @@ defun Rt.cn2(x : val, y : val) -> val {
 // buffer across it: no safepoint, so nothing can scavenge the unrooted block
 // (the cStrFill lesson).
 //
-// WORD-WIDE (perf U2): 8 bytes per iteration while n >= 8, then the byte tail.
-// The loads/stores stay INSIDE [src, src+n) / [dst, dst+n) by construction
-// (the word step is taken only when 8 bytes remain), so no overrun and no
-// tail-byte special case beyond the original loop; the unaligned case is the
-// x86-64 loadl/storel the emitter already produces.  The RETURN contract is
-// unchanged: the ADVANCED dst (dst+n), which joinFill threads as its offset.
+// THE LOOP WAS WORD-WIDE MID CODE (perf U2: 8 bytes a step while n >= 8, then
+// the byte tail) — a hand-written memcpy, MEASURED at 52.9% of the self-emit's
+// CPU.  It is now the libc routine itself (bulkmem), which is that same loop
+// taken to vector width; `memcpy` is not a GC safepoint either, so the
+// frame-free property and every caller's fresh-buffer assumption are unchanged.
+// The RETURN contract stands: the ADVANCED dst (dst+n), which joinFill threads
+// as its offset.
 defun Rt.byteCopyGo(dst : val, src : val, n : val) -> val {
-  if (mkbool(payload(n, 0) >= 8)) {
-    wstore(payload(dst, 0), 0, wload(payload(src, 0), 0));
-    recur(mknum(payload(dst, 0) + 8), mknum(payload(src, 0) + 8), mknum(payload(n, 0) - 8));
-  }
-  if (payload(n, 0) == 0) {
+  word dw = payload(dst, 0);
+  word sw = payload(src, 0);
+  word cnt = payload(n, 0);
+  if (mkbool(cnt == 0)) {
     return dst;
   }
-  bytestore(payload(dst, 0), 0, byteload(payload(src, 0), 0));
-  recur(mknum(payload(dst, 0) + 1), mknum(payload(src, 0) + 1), mknum(payload(n, 0) - 1));
+  rawcall memcpy(dw, sw, cnt);
+  return mknum(dw + cnt);
 }
 
 // THE LINEAR JOIN (perf U1): join a LIST OF STRINGS around a separator in
@@ -2618,12 +2649,17 @@ defun Rt.ssIn(ptrN : val, lenN : val) -> val {
 // carries its position IN the two pointers and only the remaining count in
 // the third: the index this defun used to take is the difference the
 // pointers already encode, so it never has to be passed.
+// Rt.ssInGo: the string-stream block copy (bulkmem) — `len` bytes from a raw
+// pointer into a raw buffer, i.e. `memcpy`.  Three params stay (the LEAN ABI's
+// budget, Lower.maxDirectArity); the caller passes the whole length once, so
+// the self-tail has no work left to do.
 defun Rt.ssInGo(ptrN : val, dataN : val, lenN : val) -> val {
-  if (mkbool(payload(lenN, 0) <= 0)) {
+  word len = payload(lenN, 0);
+  if (mkbool(len <= 0)) {
     return mknil;
   }
-  bytestore(payload(dataN, 0), 0, byteload(payload(ptrN, 0), 0));
-  return call Rt.ssInGo(mknum(payload(ptrN, 0) + 1), mknum(payload(dataN, 0) + 1), mknum(payload(lenN, 0) - 1));
+  rawcall memcpy(payload(dataN, 0), payload(ptrN, 0), len);
+  return mknil;
 }
 
 // Rt.ssReadbyte: the string-stream read arm as a word (byte 0..255,
@@ -2836,6 +2872,14 @@ defun Rt.intTab(dummy : val) -> val {
 // zeroes every byte the deeper frames copied — the name came back as its first
 // character only (a `(value *argv*)` miss printed `*`).  intInsertAt writes
 // dst[len] once, after the copy returns.
+// Rt.intStrCopy / intPairsCopy: the table's copies (bulkmem) — PLAIN C RANGES,
+// so both are libc calls now.
+// THE TERMINATOR IS THE CALLER'S (O5 seat 3, MEASURED): the old walk descended
+// len-1..0, so a `bytestore(dst, len, 0)` in THIS body would have run on the
+// UNWIND and zeroed every byte the deeper frames copied — the name came back as
+// its first character only (a `(value *argv*)` miss printed `*`).  `memcpy` has
+// no unwind; intInsertAt writes dst[len] once, after the copy returns, and that
+// is unchanged.
 defun Rt.intStrCopy(srcN : val, dstN : val, lenN : val) -> val {
   word src = payload(srcN, 0);
   word dst = payload(dstN, 0);
@@ -2843,21 +2887,23 @@ defun Rt.intStrCopy(srcN : val, dstN : val, lenN : val) -> val {
   if (mkbool(len == 0)) {
     return mknil;
   }
-  word i = len - 1;
-  bytestore(dst, i, byteload(src, i));
-  call Rt.intStrCopy(mknum(src), mknum(dst), mknum(i));
+  rawcall memcpy(dst, src, len);
   return mknil;
 }
+// The pair table's growth copy: `n` entries of 16 bytes (name pointer, length)
+// from the old array into a FRESH malloc'd one — one memcpy of n*16 bytes, which
+// is exactly what the per-entry two-word store loop wrote.
 defun Rt.intPairsCopy(freshN : val, nN : val, iN : val) -> val {
   word glob = rawcall rt_glob_addr();
   word old = wload(glob, 8208);
   word fresh = payload(freshN, 0);
-  if (mkbool(payload(iN, 0) >= payload(nN, 0))) {
+  word n = payload(nN, 0);
+  word i = payload(iN, 0);
+  if (mkbool(i >= n)) {
     return mknil;
   }
-  wstore(fresh + payload(iN, 0) * 16, 0, wload(old + payload(iN, 0) * 16, 0));
-  wstore(fresh + payload(iN, 0) * 16 + 8, 0, wload(old + payload(iN, 0) * 16 + 8, 0));
-  return call Rt.intPairsCopy(mknum(fresh), mknum(payload(nN, 0)), mknum(payload(iN, 0) + 1));
+  rawcall memcpy(fresh + i * 16, old + i * 16, (n - i) * 16);
+  return mknil;
 }
 
 // Rt.intGrow: double the table (a fresh malloc'd array of cap*32 bytes),
@@ -2904,6 +2950,10 @@ defun Rt.intFindGo(nameN : val, lenN : val, iN : val) -> val {
   return call Rt.intFindGo(mknum(name), mknum(len), mknum(i + 1));
 }
 // Rt.intBytesEq: byte-compare self-tail -> 1/0 (frame-free).
+// Rt.intBytesEq: length-prefixed byte equality -> 1/0 (bulkmem).  The downward
+// byte walk is `memcmp`: same length, same bytes, and the answer is the seat's
+// own 1/0 (NOT `mkbool`, which is an immediate the callers read through
+// `payload`).
 defun Rt.intBytesEq(aN : val, bN : val, lenN : val) -> val {
   word a = payload(aN, 0);
   word b = payload(bN, 0);
@@ -2911,11 +2961,11 @@ defun Rt.intBytesEq(aN : val, bN : val, lenN : val) -> val {
   if (mkbool(len == 0)) {
     return mknum(1);
   }
-  word i = len - 1;
-  if (mkbool(byteload(a, i) != byteload(b, i))) {
-    return mknum(0);
+  word c = rawcall memcmp(a, b, len);
+  if (mkbool(c == 0)) {
+    return mknum(1);
   }
-  return call Rt.intBytesEq(mknum(a), mknum(b), mknum(i));
+  return mknum(0);
 }
 
 // Rt.intInsert: the insert half, its own defun because a both-falling
@@ -3588,19 +3638,15 @@ defun Rt.globScanGo(stateN : val) -> val {
   recur(stateN);
 }
 
+// Lexicographic byte order over NUL-terminated C strings is `strcmp`'s
+// contract (it compares as UNSIGNED char, which is what the 0..255 byte compare
+// did), and "strictly less" is `< 0` (bulkmem).  Equal strings answer false on
+// both sides — the old walk's `ca == 0` arm.
 defun Rt.globStrLess(aN : val, bN : val, iN : val) -> val {
-  word ca = byteload(payload(aN, 0), payload(iN, 0));
-  word cb = byteload(payload(bN, 0), payload(iN, 0));
-  if (mkbool(ca < cb)) {
-    return true;
-  }
-  if (mkbool(ca > cb)) {
-    return false;
-  }
-  if (mkbool(ca == 0)) {
-    return false;
-  }
-  recur(aN, bN, mknum(payload(iN, 0) + 1));
+  word a = payload(aN, 0) + payload(iN, 0);
+  word b = payload(bN, 0) + payload(iN, 0);
+  word c = rawcall strcmp(a, b);
+  return mkbool(c < 0);
 }
 
 defun Rt.globSortShift(tblN : val, jN : val, keyN : val) -> val {
@@ -3713,16 +3759,11 @@ defun Rt.glob(pattern : val) -> val {
   }
 }
 
+// A symbol value's C-string name against a NUL-terminated literal is `strcmp`
+// (bulkmem).  The name base is `payload(sym, 0)` on both width arms — the same
+// reader `strbyte` uses.
 defun Rt.epSymIs(sym : val, litN : val, i : val) -> val {
-  word la = strbyte(sym, payload(i, 0));
-  word lb = byteload(payload(litN, 0), payload(i, 0));
-  if (mkbool(lb == 0)) {
-    return mkbool(la == 0);
-  }
-  if (mkbool(la == lb)) {
-    recur(sym, litN, mknum(payload(i, 0) + 1));
-  }
-  return false;
+  return mkbool(rawcall strcmp(payload(sym, 0) + payload(i, 0), payload(litN, 0) + payload(i, 0)) == 0);
 }
 
 defun Rt.epCount(vv : val, stN : val, accN : val) -> val {
@@ -9766,16 +9807,11 @@ defun Rt.cStrEq(a : word, b : word) -> word {
   return payload32(eq, 0);
 }
 
+// A C-string equality (both sides NUL-terminated raw pointers) is `strcmp`
+// (bulkmem).  The walk stopped at `b`'s terminator and required `a`'s byte there
+// to be 0, which IS `strcmp(..) == 0`.
 defun Rt.cStrEqGo(a : val, b : val, i : val) -> val {
-  word xa = byteload(payload(a, 0), payload(i, 0));
-  word xb = byteload(payload(b, 0), payload(i, 0));
-  if (mkbool(xb == 0)) {
-    return mkbool(xa == 0);
-  }
-  if (mkbool(xa == xb)) {
-    recur(a, b, mknum(payload(i, 0) + 1));
-  }
-  return false;
+  return mkbool(rawcall strcmp(payload(a, 0) + payload(i, 0), payload(b, 0) + payload(i, 0)) == 0);
 }
 
 defun Rt.metaGo(blk : val, i : val) -> val {
@@ -11954,13 +11990,20 @@ defun Rt.callArity(disp : val) -> val {
 // copy is still exactly `n` words (indices n-1..0, 8 bytes each — the same
 // reverse order as before; all call sites copy into a fresh non-overlapping
 // buffer, so order is unobservable).
+// THE malloc'd COUNTER CELL IS GONE (bulkmem): the seat used to own ONE
+// malloc(8) cell, hand it to the `Rt.copyWordsGo` self-tail (state in memory,
+// recur on constant params — the frameZero discipline), and free it, so every
+// copy paid a malloc/free PAIR plus a `recur` per word.  `n` WORDS is `n * 8`
+// BYTES, which is `memcpy`'s signature, so the whole seat is one call: no
+// counter, no loop, no per-word store.  The old loop was order-independent
+// (n-1..0; every call site copies into a fresh, non-overlapping buffer, so the
+// direction is unobservable).
 defun Rt.copyWords(dst : word, src : word, n : word) -> word {
-  word cnt = rawcall malloc(8);
-  wstore(cnt, 0, n);
-  call Rt.copyWordsGo(dst, src, cnt);
-  rawcall free(cnt);
+  rawcall memcpy(dst, src, n * 8);
   return 0;
 }
+// UNREACHED since the memcpy conversion (kept because `Mid.Rt.rawAbi` names the
+// key and a user `.mid` may call it): the counter-driven word copy.
 defun Rt.copyWordsGo(dst : word, src : word, cnt : word) -> word {
   word i = wload(cnt, 0);
   if (i == 0) {
@@ -11983,12 +12026,11 @@ defun Rt.copyWordsGo(dst : word, src : word, cnt : word) -> word {
 // and the emit is byte-identical — the corpus is the proof, and the W32 region
 // is what keeps a defun nothing calls at 8 bytes out of the 8-byte .ssa.
 defun Rt.copyVals(dst : word, src : word, n : word) -> word {
-  word cnt = rawcall malloc(8);
-  wstore(cnt, 0, n);
-  call Rt.copyValsGo(dst, src, cnt);
-  rawcall free(cnt);
+  rawcall memcpy(dst, src, n * VALBYTES);
   return 0;
 }
+// UNREACHED since the memcpy conversion (kept for `rawAbi` and a user `.mid`,
+// as `Rt.copyWordsGo` above is).
 defun Rt.copyValsGo(dst : word, src : word, cnt : word) -> word {
   word i = wload(cnt, 0);
   if (i == 0) {

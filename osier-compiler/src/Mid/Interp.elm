@@ -2357,6 +2357,96 @@ ensureCap idx m =
         ensureCap idx { m | mem = Array.append m.mem (Array.repeat (Array.length m.mem) 0) }
 
 
+-- ======================== THE BULK SEATS' MEMORY OPS ========================
+-- `hostCall1`'s `memcpy`/`memcmp`/`strcmp`/`strcpy`/`strlen` arms.  Each walks
+-- the SAME `Mach.mem` the interpreted code addresses, in bytes; the copy reads
+-- its source from the machine it was handed (a foldl over the ORIGINAL `m`), so
+-- an overlapping range moves as memmove would.  The native side calls memcpy
+-- and no call site overlaps, so the two agree everywhere the runtime asks.
+
+
+copyBytesAt : Int -> Int -> Int -> Mach -> Mach
+copyBytesAt d s n m =
+    List.foldl (\i acc -> storeByte (d + i) (byteAt (s + i) m) acc) m (List.range 0 (n - 1))
+
+
+compareBytesAt : Int -> Int -> Int -> Int -> Mach -> Int
+compareBytesAt a b n i m =
+    if i >= n then
+        0
+
+    else
+        let
+            x =
+                byteAt (a + i) m
+
+            y =
+                byteAt (b + i) m
+        in
+        if x /= y then
+            if x < y then
+                -1
+
+            else
+                1
+
+        else
+            compareBytesAt a b n (i + 1) m
+
+
+cStrLenAt : Int -> Int -> Mach -> Int
+cStrLenAt p i m =
+    if byteAt (p + i) m == 0 then
+        i
+
+    else
+        cStrLenAt p (i + 1) m
+
+
+compareCStrAt : Int -> Int -> Mach -> Int
+compareCStrAt a b m =
+    compareCStrGo a b 0 m
+
+
+compareCStrGo : Int -> Int -> Int -> Mach -> Int
+compareCStrGo a b i m =
+    let
+        x =
+            byteAt (a + i) m
+
+        y =
+            byteAt (b + i) m
+    in
+    if x /= y then
+        if x < y then
+            -1
+
+        else
+            1
+
+    else if x == 0 then
+        0
+
+    else
+        compareCStrGo a b (i + 1) m
+
+
+copyCStrAt : Int -> Int -> Int -> Mach -> Mach
+copyCStrAt d s i m =
+    let
+        c =
+            byteAt (s + i) m
+
+        m1 =
+            storeByte (d + i) c m
+    in
+    if c == 0 then
+        m1
+
+    else
+        copyCStrAt d s (i + 1) m1
+
+
 allocWords : Int -> Mach -> ( Int, Mach )
 allocWords n m =
     bump (8 * n) m
@@ -3535,6 +3625,53 @@ hostCall1 sym args k m =
 
                 _ ->
                     Fail "interpreter: memset arity"
+
+        -- THE BULK SEATS (bulkmem).  runtime.mid's copy/compare seats now call
+        -- these five instead of hand-rolling the loop, and this lane runs those
+        -- bodies as code, so the host must answer them.  Every one is a byte
+        -- walk over the SAME `Mach.mem` the interpreted code addresses; the
+        -- copy reads its source from the ORIGINAL machine, so an overlapping
+        -- range moves as memmove would (the native side calls memcpy, and no
+        -- call site overlaps).
+        "memcpy" ->
+            case args of
+                [ d, s, n ] ->
+                    Ret d k (copyBytesAt d s n m)
+
+                _ ->
+                    Fail "interpreter: memcpy arity"
+
+        "memcmp" ->
+            case args of
+                [ a, b, n ] ->
+                    Ret (compareBytesAt a b n 0 m) k m
+
+                _ ->
+                    Fail "interpreter: memcmp arity"
+
+        "strcmp" ->
+            case args of
+                [ a, b ] ->
+                    Ret (compareCStrAt a b m) k m
+
+                _ ->
+                    Fail "interpreter: strcmp arity"
+
+        "strcpy" ->
+            case args of
+                [ d, s ] ->
+                    Ret d k (copyCStrAt d s 0 m)
+
+                _ ->
+                    Fail "interpreter: strcpy arity"
+
+        "strlen" ->
+            case args of
+                [ p ] ->
+                    Ret (cStrLenAt p 0 m) k m
+
+                _ ->
+                    Fail "interpreter: strlen arity"
 
         "write" ->
             case args of
