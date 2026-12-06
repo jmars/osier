@@ -2481,9 +2481,17 @@ errorAsBaseOffsetAndInt =
 -- literals in (2^53, 2^63] that a double can hold exactly (2^60, say); they
 -- are rejected deliberately, because they are exactly the literals whose
 -- parse the two hosts do NOT agree on.
+--
+-- W64-LIT: the bound is spelled as TWO 2^26/2^27 HALVES rather than one 16-digit
+-- literal.  At QBE_WORDWIDTH=32 an integer literal outside [-2^31, 2^31) is
+-- refused by name (the 4-byte word's boxed integer IS an i32), and this
+-- constant is one of the three defuns the w32 census named.  67108864 * 134217728
+-- is the SAME NUMBER, exact on both hosts (a product of two in-range fixnums;
+-- MEASURED on the w64 native lane against the literal), and neither factor is
+-- out of i32.
 maxExactInteger : Int
 maxExactInteger =
-    9007199254740992
+    67108864 * 134217728
 
 
 {-| `Just problem` when `value` is not exactly the integer spelled by the

@@ -89,16 +89,23 @@ need() { command -v "$1" >/dev/null 2>&1 || { printf 'layout-census: %s not foun
 # VR3c AREA 1 row parses runtime.mid's own `// KIND-CONTRACT:` rows and compares
 # them with these constants, so a stale duplicate is a RED row rather than a
 # silently different offset.
-# (VR3d) `wordFixnumLimit` JOINED THIS LIST WITH ITS RE-SPELLING.  It was
-# invisible to the census before: the parse takes `name =` followed IMMEDIATELY
-# by `    <digits>`, and the old spelling put a comment line between them, so the
-# constant fell out of the parse (and out of the name set, silently).  Written as
-# one literal it parses, which is the point: the boxing boundary the flip turns
-# on is now a NUMBER IN THE ABI MARKER rather than a product the marker could not
-# see.  MID_ONLY because (ZIGHOST Z6) there is no Zig declaration to attest it
-# against any more.
+# (VR3d -> W64-LIT) `wordFixnumLimit` LEFT THIS LIST AT W64-LIT.  VR3d put it
+# here because the parse takes `name =` followed IMMEDIATELY by `    <digits>`,
+# and writing 2^60 as one literal made the boxing boundary a NUMBER IN THE ABI
+# MARKER.  W64-LIT then had to spell that constant as a PRODUCT of two 2^30
+# halves (`1073741824 * 1073741824`): a 19-digit literal has no body word at
+# QBE_WORDWIDTH=32 and was one of the three refusals that kept the self-host
+# manifest from emitting at w32 (`word32UnportedList` in Mid/Qbe/Lower.elm).
+# The parse therefore cannot see the constant any more, and the name set has to
+# say so — the alternative is a census that demands a spelling the w32 lane
+# refuses.  CONSEQUENCE, stated rather than implied: `gc:layout` (and therefore
+# the ABI marker, `--marker`) MOVES.  The marker is derived from the tree and
+# nothing in-tree pins it (`tools/bootstrap/` carries no .abi seed); the NUMBER
+# did not move, 2^60 either way, and TestMain still pins the boxing boundary
+# where it is READ.  A future spelling that is both parseable and w32-legal
+# should put this name back.
 MID_ONLY_NAMES="descArityOffset descCacheOffset descCodeOffset descNcapsOffset descTotalBytes \
-heapKindMask heapKindShift wordFixnumLimit \
+heapKindMask heapKindShift \
 direntNameOffset maxArity \
 metaArityOffset metaClassOffset metaCodeOffset metaNameOffset metaSizeBytes \
 epChainOpIdx epChainPipeIdx epChainWords epCmdArgcIdx epCmdArgvIdx epCmdNredirsIdx epCmdRedirsIdx epCmdSubIdx epCmdWords epKindAppend epKindDup epKindHdoc epKindHstr epKindIn epKindOut epOpAnd epOpOr epOpSeq epPipeCmdArrIdx epPipeCmdCountIdx epProgChainsIdx epProgCountIdx epRedirBodyIdx epRedirDupfdIdx epRedirFdIdx epRedirKindIdx epRedirPathIdx epRedirTmpfdIdx epRedirWords"
@@ -137,7 +144,9 @@ mid_values() {
     # so a 19-digit constant would be PRINTED as 1.15292e+18 — a lossy value in
     # a block whose whole job is to state the numbers.  The field is the digits
     # verbatim, which is also what makes the digest a digest of the DECLARED
-    # text (2^60 as 1152921504606846976, not as a float).
+    # text (a 19-digit constant as its digits, not as a float).  W64-LIT note:
+    # `wordFixnumLimit` is now spelled as a product, so it no longer matches this
+    # rule — see the MID_ONLY_NAMES note above.
     pend && /^    [0-9]+$/   { print name "=" $1; pend = 0; next }
     { pend = 0 }
   ' "$MID" | sort

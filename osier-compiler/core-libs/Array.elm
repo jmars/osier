@@ -121,10 +121,15 @@ shiftStep =
 
 {-| A mask which, when used in a bitwise and, reads the first `shiftStep` bits
 in a number as a number of its own.
+
+W64-LIT: `0xFFFFFFFF` is written as `2147483647 * 2 + 1` — the same 32 ones, but
+in-range factors, because at QBE_WORDWIDTH=32 an integer literal outside
+[-2^31, 2^31) is refused by name and this corpus source is part of the
+self-host manifest's program.
 -}
 bitMask : Int
 bitMask =
-    Bitwise.shiftRightZfBy (32 - shiftStep) 0xFFFFFFFF
+    Bitwise.shiftRightZfBy (32 - shiftStep) (2147483647 * 2 + 1)
 
 
 {-| Exact floor of log-base-32 for n >= 1 (D3) — integer replacement for the

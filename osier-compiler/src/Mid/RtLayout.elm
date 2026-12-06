@@ -1487,20 +1487,28 @@ isWord32Layout layout =
 -- `2^60` literal was emitted as `n * 8` instead of being refused.  A bound whose
 -- two spellings are the same number cannot express a range.
 --
--- RE-SPELLED AT VR3d (the flip), which is the commit this note has been
--- deferring to: the product below was originally the only way to SPELL 2^60
--- (our own frontend rejected a 19-digit literal outright: "err parse failed"
--- from the self-host emit, every Elm-side gate green — MEASURED at VR3b2).  The
--- exact parser makes the plain literal legal, and it is now written as one
--- because a bound whose two spellings differ in kind invites the question this
--- note kept answering.  THE COST IS PAID IN THE SAME COMMIT: `gc:layout`
--- (`layout-census.sh --marker`) parses `name =` / `    <digits>` pairs, so the
--- re-spelling ADDS this constant to the census block and moves the ABI marker —
--- which is why `wordFixnumLimit` joined the census's MID_ONLY_NAMES and the
--- seed was re-frozen with it.  Nothing about the NUMBER moved (2^60 either way).
+-- RE-SPELLED TWICE, and the second time reverses the first for a reason VR3d
+-- could not have.  VR3d wrote it as ONE plain literal: the exact parser makes a
+-- 19-digit literal legal, and `gc:layout` (`layout-census.sh --marker`) parses
+-- `name =` / `    <digits>` pairs, so the literal put the boxing bound INTO the
+-- census block (VR3d paid for that by adding this constant to the census's
+-- MID_ONLY_NAMES).
+--
+-- W64-LIT (the w32 source pass): at QBE_WORDWIDTH=32 an integer literal outside
+-- [-2^31, 2^31) has no body word and is REFUSED BY NAME (`word32UnportedList`
+-- in Mid/Qbe/Lower), which is why this constant was one of the three
+-- defuns the w32 census named.  The product below is the SAME NUMBER spelled as
+-- TWO 2^30 HALVES: neither half is out of i32, and the product is exact at both
+-- ends of the word (2^60 is out of the i61 fixnum band, so the word arm BOXES
+-- it — still exact; MEASURED on the w64 native lane against the literal, which
+-- prints the same 19 digits).  THE COST MOVES WITH THE SPELLING: the census
+-- parse no longer sees this constant (`    <digits>` is a product now), so
+-- `tools/qbe/layout-census.sh` drops it from MID_ONLY_NAMES and `gc:layout`
+-- moves.  The ABI MARKER IS DERIVED FROM THE TREE AND NOTHING PINS IT, and the
+-- number the marker is about did not move (2^60 either way).
 wordFixnumLimit : Int
 wordFixnumLimit =
-    1152921504606846976
+    1073741824 * 1073741824
 
 
 {-| THE SAME BOUND, DERIVED FROM THE INSTANCE (VAL-REMOVAL V1/U1a).

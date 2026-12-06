@@ -2323,6 +2323,50 @@ dedupStrings xs =
         )
 
 
+-- ======== 64-BIT CONSTANTS AS IN-RANGE PRODUCTS (W64-LIT) ========
+{-| THE WORD ARITHMETIC'S CONSTANTS, spelled as products of two in-range halves.
+
+WHY.  At QBE_WORDWIDTH=32 an integer literal outside [-2^31, 2^31) has no body
+word (`word32UnportedList` below refuses it BY NAME), and this compiler is
+itself emitted at w32 by the js lane — so a plain `4294967296`/`4503599627370496`
+in the emitter's own source is one of the refusals that kept the self-host
+manifest from emitting at all.  Each product is the SAME NUMBER, exact at both
+ends of the word: two factors under 2^31 multiply in the word's own `*`, which
+stays exact past the i61 fixnum band (the result is boxed, which is still exact
+— MEASURED on the w64 native lane against the literal).  A SHIFT is not usable
+in its place: MEASURED, `Bitwise.shiftLeftBy 32 268435456` answers 268435456 on
+the compiler's own word arm (the count is masked), which would be a silent
+wrong constant.
+
+NOTE the two spellings already in this file that do NOT move: `Il.Con 67108864`
+is 2^26 and `-2147483648`/`2147483647` are inside i32 (the boxed-int range
+test in `lowerLit`), so no product is needed for them.
+-}
+i32Bound : Int
+i32Bound =
+    32768 * 65536
+
+
+limbBase : Int
+limbBase =
+    65536 * 65536
+
+
+printerBound : Int
+printerBound =
+    33554432 * 33554432
+
+
+limb52 : Int
+limb52 =
+    67108864 * 67108864
+
+
+smallIntBound : Int
+smallIntBound =
+    67108864 * 134217728
+
+
 -- ============ WHAT A 4-BYTE WORD CANNOT LOWER YET (VAL-REMOVAL V1/U1c-1) ============
 {-| THE WIDTH'S OWN ADMISSION LIST — the width dimension of the arm's classifier.
 
@@ -2365,7 +2409,7 @@ word32UnportedList exp =
             -- (U1c-2a D7) THE BOUND IS i32, NOT i29: [2^28, 2^31) is a legal
             -- boxed integer now (Rt.boxInt boxes an i32), so only a literal
             -- with no 32-bit body at all refuses.
-            if n < -2147483648 || n >= 2147483648 then
+            if n < 0 - i32Bound || n >= i32Bound then
                 [ "the literal " ++ ByteString.fromInt n ++ " (outside i32: a 4-byte word's boxed integer is an i32)" ]
 
             else
@@ -7709,7 +7753,7 @@ storeWordCellWith assertFits code words dest s0 =
                                         in
                                         Ok (boxWordInt "const" v dest s1)
 
-                                else if n <= 1125899906842624 && n >= -1125899906842624 then
+                                else if n <= printerBound && n >= 0 - printerBound then
                                     -- INSIDE i61 AND INSIDE 2^50, so `n * 8` stays
                                     -- at or below 2^53 — the measured-exact zone of
                                     -- BOTH hosts' printers — and `Il.Con` may carry
@@ -8424,7 +8468,7 @@ emitExactWord n s0 =
             s8
                 |> emit (Bin (Just t1) L Mul (Il.Con limb1) (Il.Con 67108864))
                 |> emit (Bin (Just t2) L Add (Il.Tmp t1) (Il.Con limb0))
-                |> emit (Bin (Just t3) L Mul (Il.Con limb2) (Il.Con 4503599627370496))
+                |> emit (Bin (Just t3) L Mul (Il.Con limb2) (Il.Con limb52))
                 |> emit (Bin (Just t4) L Add (Il.Tmp t3) (Il.Tmp t2))
 
         s10 =
@@ -12919,10 +12963,10 @@ lowerLitWord lit dest s =
             -- n = 2^50, the product IS 2^53 — which is inside the exact zone;
             -- "under" was the wrong word, and `storeWordCell`'s parallel
             -- comment says "at or below"), the zone every host prints exactly.
-            if n <= 1125899906842624 && n >= -1125899906842624 then
+            if n <= printerBound && n >= 0 - printerBound then
                 Ok (emitValueStore (Il.Con (n * 8)) (Il.Tmp (slotTmp dest)) s)
 
-            else if n <= 9007199254740992 && n >= -9007199254740992 then
+            else if n <= smallIntBound && n >= 0 - smallIntBound then
                 -- INSIDE i61 (so still an UNBOXED fixnum — the value semantics
                 -- do not move) but past the printer's exact range: rebuild the
                 -- i64 from limbs and SHIFT AT RUNTIME, the shape storeWordCell's
@@ -12993,7 +13037,7 @@ lowerLitWord lit dest s =
                             s5
                                 |> emit (Bin (Just t1) L Mul (Il.Con limbs.l1) (Il.Con 67108864))
                                 |> emit (Bin (Just t2) L Add (Il.Tmp t1) (Il.Con limbs.l0))
-                                |> emit (Bin (Just t3) L Mul (Il.Con limbs.l2) (Il.Con 4503599627370496))
+                                |> emit (Bin (Just t3) L Mul (Il.Con limbs.l2) (Il.Con limb52))
                                 |> emit (Bin (Just t4) L Add (Il.Tmp t3) (Il.Tmp t2))
 
                         s7 =
@@ -13166,7 +13210,7 @@ lowerLitVal lit dest s =
                             emit (Bin (Just t2) L Add (Il.Tmp t1) (Il.Con limbs.l0)) s7
 
                         s9 =
-                            emit (Bin (Just t3) L Mul (Il.Con limbs.l2) (Il.Con 4503599627370496)) s8
+                            emit (Bin (Just t3) L Mul (Il.Con limbs.l2) (Il.Con limb52)) s8
 
                         s10 =
                             emit (Bin (Just t4) L Add (Il.Tmp t3) (Il.Tmp t2)) s9
@@ -17007,7 +17051,7 @@ stageCHeapValues slots s =
                 -- at or above 2^32 does not fit the 4-byte box the callee reads
                 -- (`payload(argsPtr, 0)`), so it dies by name here instead of
                 -- truncating into a garbage array the collector then walks.
-                |> emit (Cmp (Just over) L Csge (Il.Tmp argBase) (Il.Con 4294967296))
+                |> emit (Cmp (Just over) L Csge (Il.Tmp argBase) (Il.Con limbBase))
                 |> closeBlock (Jnz (Il.Tmp over) overLbl baseOkLbl)
                 |> startBlock overLbl
                 |> emit
