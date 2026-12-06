@@ -1685,30 +1685,7 @@ the struct's size.
 -}
 structsOf : List Decl -> Result MidcError StructTable
 structsOf decls =
-    structsFold decls (structNames decls) Dict.empty
-
-
-structNames : List Decl -> List String
-structNames decls =
-    List.foldl
-        (\d acc ->
-            case d of
-                StructDecl s ->
-                    s.name :: acc
-
-                EnumDecl _ ->
-                    acc
-
-                ExternDecl _ ->
-                    acc
-        )
-        []
-        decls
-
-
-structsFold : List Decl -> List String -> StructTable -> Result MidcError StructTable
-structsFold decls names acc =
-    structsFoldAll decls decls names acc
+    structsFoldAll decls decls Dict.empty
 
 
 {-| The walk keeps the WHOLE declaration list beside the remaining one: a
@@ -1717,8 +1694,8 @@ nested-struct field resolves its SIZE by re-reading the declarations, so
 being laid out (MEASURED — passing the case scrutinee type-checked and
 then rejected every nested struct as "names no declared struct").
 -}
-structsFoldAll : List Decl -> List Decl -> List String -> StructTable -> Result MidcError StructTable
-structsFoldAll all remaining names acc =
+structsFoldAll : List Decl -> List Decl -> StructTable -> Result MidcError StructTable
+structsFoldAll all remaining acc =
     case remaining of
         [] ->
             Ok acc
@@ -1726,18 +1703,18 @@ structsFoldAll all remaining names acc =
         d :: rest ->
             case d of
                 EnumDecl _ ->
-                    structsFoldAll all rest names acc
+                    structsFoldAll all rest acc
 
                 ExternDecl _ ->
-                    structsFoldAll all rest names acc
+                    structsFoldAll all rest acc
 
                 StructDecl s ->
-                    case layoutOf all names s.name s.members of
+                    case layoutOf all s.name s.members of
                         Err msg ->
                             Err msg
 
                         Ok ( fields, size, align ) ->
-                            structsFoldAll all rest names (Dict.insert s.name { fields = fields, size = size, align = align } acc)
+                            structsFoldAll all rest (Dict.insert s.name { fields = fields, size = size, align = align } acc)
 
 
 {-| One struct's layout — cffi U6: BYTE offsets with PER-FIELD ALIGNMENT, and
@@ -1788,8 +1765,8 @@ Nothing else in the pipeline knows what a union is: the lowerer reads the same
 table and a union member lowers to the ordinary `RawWordLoad`/address at the
 shared offset.
 -}
-layoutOf : List Decl -> List String -> String -> List StructMember -> Result MidcError ( List StructField, Int, Int )
-layoutOf decls names structName members =
+layoutOf : List Decl -> String -> List StructMember -> Result MidcError ( List StructField, Int, Int )
+layoutOf decls structName members =
     case duplicateMemberName members of
         Just f ->
             -- J11 RATIONALE: the field namespace is the FLATTENED one — a
@@ -1804,7 +1781,7 @@ layoutOf decls names structName members =
                 )
 
         Nothing ->
-            case layoutOfSeen decls names [ structName ] structName members of
+            case layoutOfSeen decls [ structName ] structName members of
                 Err msg ->
                     Err msg
 
@@ -1863,9 +1840,9 @@ layoutOf decls names structName members =
                                 Ok ( fields, size, align )
 
 
-layoutOfSeen : List Decl -> List String -> List String -> String -> List StructMember -> Result MidcError ( List StructField, Int, Int )
-layoutOfSeen decls names seen structName members =
-    membersWalk decls names seen structName members 0 1 []
+layoutOfSeen : List Decl -> List String -> String -> List StructMember -> Result MidcError ( List StructField, Int, Int )
+layoutOfSeen decls seen structName members =
+    membersWalk decls seen structName members 0 1 []
 
 
 {-| The layout cursor walk: `cursor` is the BYTE offset the next field starts
@@ -1873,8 +1850,8 @@ at (before alignment), `alignSoFar` the widest field alignment seen.  Each
 field is placed at `alignUp cursor fieldAlign` and the cursor moves to the end
 of the field's bytes.
 -}
-membersWalk : List Decl -> List String -> List String -> String -> List StructMember -> Int -> Int -> List StructField -> Result MidcError ( List StructField, Int, Int )
-membersWalk decls names seen structName members cursor alignSoFar acc =
+membersWalk : List Decl -> List String -> String -> List StructMember -> Int -> Int -> List StructField -> Result MidcError ( List StructField, Int, Int )
+membersWalk decls seen structName members cursor alignSoFar acc =
     case members of
         [] ->
             Ok
@@ -1886,7 +1863,7 @@ membersWalk decls names seen structName members cursor alignSoFar acc =
         m :: rest ->
             case m of
                 MField f ->
-                    case fieldSizeOf decls names seen structName f of
+                    case fieldSizeOf decls seen structName f of
                         Err msg ->
                             Err msg
 
@@ -1895,15 +1872,15 @@ membersWalk decls names seen structName members cursor alignSoFar acc =
                                 off =
                                     alignUp cursor al
                             in
-                            membersWalk decls names seen structName rest (off + sz) (max alignSoFar al) ({ name = f.name, ty = f.ty, width = f.width, offset = off } :: acc)
+                            membersWalk decls seen structName rest (off + sz) (max alignSoFar al) ({ name = f.name, ty = f.ty, width = f.width, offset = off } :: acc)
 
                 MUnion ms ->
-                    case unionAlignOf decls names seen structName ms of
+                    case unionAlignOf decls seen structName ms of
                         Err msg ->
                             Err msg
 
                         Ok blockAlign ->
-                            case unionAt decls names seen structName ms (alignUp cursor blockAlign) of
+                            case unionAt decls seen structName ms (alignUp cursor blockAlign) of
                                 Err msg ->
                                     Err msg
 
@@ -1911,7 +1888,7 @@ membersWalk decls names seen structName members cursor alignSoFar acc =
                                     -- the block's members were laid out in
                                     -- declaration order, so prepending them REVERSED keeps `acc`
                                     -- (the reversed accumulator) in field order.
-                                    membersWalk decls names seen structName rest (alignUp cursor al + sz) (max alignSoFar al) (List.reverse placed ++ acc)
+                                    membersWalk decls seen structName rest (alignUp cursor al + sz) (max alignSoFar al) (List.reverse placed ++ acc)
 
 
 {-| The alignment of a union block: its widest member's, read through
@@ -1935,19 +1912,19 @@ never skipped — skipping is what let the weaker rule look total.  (The walk
 reports the same error a moment later via `unionWalk`; doing it here means the
 block's OFFSET is never derived from a partial table.)
 -}
-unionAlignOf : List Decl -> List String -> List String -> String -> List Field -> Result MidcError Int
-unionAlignOf decls names seen structName ms =
+unionAlignOf : List Decl -> List String -> String -> List Field -> Result MidcError Int
+unionAlignOf decls seen structName ms =
     case ms of
         [] ->
             Ok 1
 
         f :: rest ->
-            case fieldSizeOf decls names seen structName f of
+            case fieldSizeOf decls seen structName f of
                 Err msg ->
                     Err msg
 
                 Ok ( _, al ) ->
-                    case unionAlignOf decls names seen structName rest of
+                    case unionAlignOf decls seen structName rest of
                         Err msg ->
                             Err msg
 
@@ -2003,8 +1980,8 @@ block's reach) and its alignment.  An EMPTY block is a reject: it has no
 member to place and no size, and silently contributing 0 would let a later
 field sit at an offset nothing declares.
 -}
-unionAt : List Decl -> List String -> List String -> String -> List Field -> Int -> Result MidcError ( List StructField, Int, Int )
-unionAt decls names seen structName ms off =
+unionAt : List Decl -> List String -> String -> List Field -> Int -> Result MidcError ( List StructField, Int, Int )
+unionAt decls seen structName ms off =
     case ms of
         [] ->
             Err
@@ -2014,22 +1991,22 @@ unionAt decls names seen structName ms off =
                 )
 
         _ ->
-            unionWalk decls names seen structName ms off 0 1 []
+            unionWalk decls seen structName ms off 0 1 []
 
 
-unionWalk : List Decl -> List String -> List String -> String -> List Field -> Int -> Int -> Int -> List StructField -> Result MidcError ( List StructField, Int, Int )
-unionWalk decls names seen structName ms off widest alignSoFar placed =
+unionWalk : List Decl -> List String -> String -> List Field -> Int -> Int -> Int -> List StructField -> Result MidcError ( List StructField, Int, Int )
+unionWalk decls seen structName ms off widest alignSoFar placed =
     case ms of
         [] ->
             Ok ( List.reverse placed, widest, alignSoFar )
 
         f :: rest ->
-            case fieldSizeOf decls names seen structName f of
+            case fieldSizeOf decls seen structName f of
                 Err msg ->
                     Err msg
 
                 Ok ( sz, al ) ->
-                    unionWalk decls names seen structName rest off (max widest sz) (max alignSoFar al) ({ name = f.name, ty = f.ty, width = f.width, offset = off } :: placed)
+                    unionWalk decls seen structName rest off (max widest sz) (max alignSoFar al) ({ name = f.name, ty = f.ty, width = f.width, offset = off } :: placed)
 
 
 {-| `alignUp n a` — `n` rounded up to the next multiple of `a` (a power of two
@@ -2086,8 +2063,8 @@ Otherwise the `Type` decides: `word`/pointer/bool = 1 word (8 bytes, align 8);
 array = element bytes × count, its element's alignment; `float` is the
 existing J11 reject (Mid.Ir has no raw-memory f64 load node).
 -}
-fieldSizeOf : List Decl -> List String -> List String -> String -> Field -> Result MidcError ( Int, Int )
-fieldSizeOf decls names seen structName f =
+fieldSizeOf : List Decl -> List String -> String -> Field -> Result MidcError ( Int, Int )
+fieldSizeOf decls seen structName f =
     case f.width of
         Just w ->
             case widthSizeAlign w of
@@ -2128,14 +2105,14 @@ fieldSizeOf decls names seen structName f =
                         )
 
         Nothing ->
-            fieldTySize decls names seen structName f.ty
+            fieldTySize decls seen structName f.ty
 
 
 {-| A field TYPE's (bytes, alignment) — the `width = Nothing` half of
 `fieldSizeOf`, with the J11 type rejections.
 -}
-fieldTySize : List Decl -> List String -> List String -> String -> Type -> Result MidcError ( Int, Int )
-fieldTySize decls names seen structName ty =
+fieldTySize : List Decl -> List String -> String -> Type -> Result MidcError ( Int, Int )
+fieldTySize decls seen structName ty =
     case ty of
         TWord ->
             Ok ( 8, 8 )
@@ -2150,15 +2127,16 @@ fieldTySize decls names seen structName ty =
             Ok ( 8, 8 )
 
         TPtr (PStruct sname) ->
-            if List.member sname names then
-                Ok ( 8, 8 )
+            case membersOfDecl decls sname of
+                Just _ ->
+                    Ok ( 8, 8 )
 
-            else
-                Err
-                    (bare "J11"
-                        ("struct '" ++ structName ++ "' field type '*" ++ sname ++ "' names no declared struct") |> withTitle "UNKNOWN STRUCT"
-                        |> withHint ("a pointer field must resolve in the file's struct table — declare `struct " ++ sname ++ "`")
-                    )
+                Nothing ->
+                    Err
+                        (bare "J11"
+                            ("struct '" ++ structName ++ "' field type '*" ++ sname ++ "' names no declared struct") |> withTitle "UNKNOWN STRUCT"
+                            |> withHint ("a pointer field must resolve in the file's struct table — declare `struct " ++ sname ++ "`")
+                        )
 
         TPtr _ ->
             Ok ( 8, 8 )
@@ -2167,7 +2145,7 @@ fieldTySize decls names seen structName ty =
             Ok ( 40, 8 )
 
         TStruct sname ->
-            structSizeOf decls names seen sname
+            structSizeOf decls seen sname
 
         TArray elem n ->
             -- B3: an array field is `n` contiguous copies of its element
@@ -2189,7 +2167,7 @@ fieldTySize decls names seen structName ty =
                     )
 
             else
-                case fieldTySize decls names seen structName elem of
+                case fieldTySize decls seen structName elem of
                     Err msg ->
                         Err msg
 
@@ -2215,8 +2193,8 @@ spells.  B5: the size is read off the SAME `layoutOfSeen` walk the top-level
 table uses — there is no second size rule, so a union block's `max`
 contribution is a fact in exactly one place.
 -}
-structSizeOf : List Decl -> List String -> List String -> String -> Result MidcError ( Int, Int )
-structSizeOf decls names seen sname =
+structSizeOf : List Decl -> List String -> String -> Result MidcError ( Int, Int )
+structSizeOf decls seen sname =
     if List.member sname seen then
         Err
             (bare "J11"
@@ -2239,7 +2217,7 @@ structSizeOf decls names seen sname =
                     )
 
             Just members ->
-                case layoutOfSeen decls names (sname :: seen) sname members of
+                case layoutOfSeen decls (sname :: seen) sname members of
                     Err msg ->
                         Err msg
 
@@ -2279,31 +2257,59 @@ a union member colliding with a sibling field, are the same reject.
 -}
 duplicateMemberName : List StructMember -> Maybe String
 duplicateMemberName members =
-    firstRepeat (List.concatMap memberFieldNames members)
+    firstRepeat Dict.empty members
 
 
-memberFieldNames : StructMember -> List String
-memberFieldNames m =
-    case m of
-        MField f ->
-            [ f.name ]
-
-        MUnion ms ->
-            List.map .name ms
-
-
-firstRepeat : List String -> Maybe String
-firstRepeat names =
-    case names of
+{-| The FLATTENED member walk behind `duplicateMemberName`: the first name that
+has ALREADY been seen, in declaration order (a union block's members in their
+own order, in place of the block).  `seen` is a `Dict`-keyed set (this module imports `Dict` only — the `Mid.Rt`
+contract's backend-neutral import list), so the judgment costs
+O(n log n) name comparisons and allocates nothing per name — the earlier
+spelling built the flattened `List String` and asked `List.member` for every
+element, which is O(n^2) comparisons AND a list allocation per lookup, and it
+was 27% of a one-source compile (w648's anatomy: `firstRepeat` 16.8% +
+`duplicateMemberName` 10.2%).
+-}
+firstRepeat : Dict String () -> List StructMember -> Maybe String
+firstRepeat seen members =
+    case members of
         [] ->
             Nothing
 
-        n :: rest ->
-            if List.member n rest then
-                Just n
+        m :: rest ->
+            case m of
+                MField f ->
+                    if Dict.member f.name seen then
+                        Just f.name
+
+                    else
+                        firstRepeat (Dict.insert f.name () seen) rest
+
+                MUnion ms ->
+                    case firstRepeatFields seen ms of
+                        ( seen1, Just dup ) ->
+                            Just dup
+
+                        ( seen1, Nothing ) ->
+                            firstRepeat seen1 rest
+
+
+{-| One union block's members, in the SAME flattened order — the block's names
+join the struct's own `seen` set, so a member colliding with a sibling FIELD
+and a repeat inside one block are the same answer the flattened walk gave.
+-}
+firstRepeatFields : Dict String () -> List Field -> ( Dict String (), Maybe String )
+firstRepeatFields seen fields =
+    case fields of
+        [] ->
+            ( seen, Nothing )
+
+        f :: rest ->
+            if Dict.member f.name seen then
+                ( seen, Just f.name )
 
             else
-                firstRepeat rest
+                firstRepeatFields (Dict.insert f.name () seen) rest
 
 
 {-| The enum table: name -> (constant name -> value), rejecting a
@@ -2412,14 +2418,46 @@ structFields decls name =
     Maybe.map .fields (structInfo decls name)
 
 
+{-| One struct's layout — the READER half of the table, and the reason a
+lookup is cheap.
+
+PER-DECL, NOT PER-FILE (w652, the measured 81%-of-compile mass).  This used to
+build the WHOLE table (`structsOf`) and `Dict.get` the one name, so every field
+access — `fieldOffset`, `fieldWidth`, `sizeofStruct`, `structSizeBytes`,
+`structFields`, and through them the lowerer's twelve read sites over
+`runtime.mid`'s ~1,000 field accesses — paid a full 28-struct layout build
+(node lane: `structsOf` 41.5% responsible + `firstRepeat` 16.1% +
+`duplicateMemberName` 12.7%, w652's before-anatomy).  It now lays out the ONE
+struct the caller asked for.
+
+WHY THE ANSWER IS THE SAME.  `layoutOf` derives a struct's layout from THAT
+struct's members and the declaration list alone — a nested field's size is
+recomputed by `structSizeOf`, never read from another struct's table entry —
+so the per-struct result is identical to its entry in the whole-table build.
+The whole-table build is still what the CHECKER runs (`declTables` ->
+`structsOf`), so a J11 reject anywhere still fails the compile with the same
+text and the same accept/reject set.  The single observable difference is a
+reader asked about a VALID struct in a file whose OTHER struct is invalid: the
+table build answered `Nothing` for every name, this answers `Just`.  No
+pipeline caller can see it (the checker rejects such a file before anything
+lowers), and `LowerToIr`'s reads are on a module the checker already passed.
+
+ONE TABLE, ONE LAYOUT RULE, still: every reader funnels through here and
+`layoutOf`, so `fieldOffset`'s value is still what the lowerer emits.
+-}
 structInfo : List Decl -> String -> Maybe StructInfo
 structInfo decls name =
-    case structsOf decls of
-        Err _ ->
+    case membersOfDecl decls name of
+        Nothing ->
             Nothing
 
-        Ok table ->
-            Dict.get name table
+        Just members ->
+            case layoutOf decls name members of
+                Err _ ->
+                    Nothing
+
+                Ok ( fields, size, align ) ->
+                    Just { fields = fields, size = size, align = align }
 
 
 {-| A struct field's BYTE offset, from the table — cffi U6 made the unit bytes
@@ -2458,7 +2496,7 @@ fieldWidth decls structName fieldName =
             Nothing
 
         Just f ->
-            case fieldSizeOf decls (structNames decls) [ structName ] structName f of
+            case fieldSizeOf decls [ structName ] structName f of
                 Ok ( bytes, _ ) ->
                     Just (wordsOf bytes)
 
