@@ -2489,9 +2489,38 @@ errorAsBaseOffsetAndInt =
 -- is the SAME NUMBER, exact on both hosts (a product of two in-range fixnums;
 -- MEASURED on the w64 native lane against the literal), and neither factor is
 -- out of i32.
+--
+-- WIDTH-AWARE (w692/W5): THE BOUND IS THE HOST'S OWN WORD, NOT A FIXED 2^53.
+-- The exactness this constant vouches for is the HOST's, so at a 4-byte word
+-- the honest bound is the signed i32 word.  2^53 mod 2^32 is 0, so the fixed
+-- constant refused EVERY positive literal in the w32 SELF-HOSTED compiler
+-- (w690 MEASURED `integer literal 256 ... (0)` at runtime.mid:857); the wrap
+-- that produces that 0 is this constant's own spelling.
+--
+-- HOW THE WIDTH IS READ.  No width fact reaches this module (its imports are
+-- Char.Extra, Elm.Syntax.Range, IntegerLiteral and Parser) and the mid parse
+-- entry (`Mid.RtLang.Parse.parseModule`) carries none, so threading one would
+-- parameterise the whole mid grammar and add a top-level for it.  The bound is
+-- about ARITHMETIC, so it is decided by arithmetic: `2147483647 + 1` is
+-- 2147483648 on an 8-byte word and WRAPS to -2147483648 on a 4-byte one.
+-- MEASURED on both lanes with one probe (native QBE and the js door, each at
+-- QBE_WORDWIDTH=64 and =32): `2147483648|9007199254740992|w64` and
+-- `-2147483648|0|w32`.  The w32 answer is 2147483647 and not 2^31: 2^31 is not
+-- a positive i32, and the test is `value <= maxExactInteger` on a DECIMAL
+-- MAGNITUDE (a `-` literal is parsed as its digits and negated by
+-- `Mid.RtLang.Parse`), so the inclusive bound is exactly the representable
+-- positive half.  2^53 is unchanged on every 8-byte host — node, the VM/AOT
+-- hosts, and the self-hosted w64 compiler.  QBE_WORDWIDTH is the TARGET's
+-- width, not the host's, so it is deliberately not consulted here: on the
+-- stock double host a w32-target literal above i32 is still parsed exactly and
+-- then refused BY NAME by the lowerer.
 maxExactInteger : Int
 maxExactInteger =
-    67108864 * 134217728
+    if 2147483647 + 1 < 0 then
+        2147483647
+
+    else
+        67108864 * 134217728
 
 
 {-| `Just problem` when `value` is not exactly the integer spelled by the
