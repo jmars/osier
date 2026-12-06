@@ -3052,7 +3052,19 @@ literal the substitution wrote.
 
 `width /= 32` answers the eight-byte values, the same test `Rt.spliceArm`
 made (`at32 = width == 32`).
+
+W64-LIT: the operand 2^31 is WRITTEN as a product (`twoPow31`) because an
+integer literal outside [-2^31, 2^31) has no body word at QBE_WORDWIDTH=32 and
+would make THIS COMPILER un-emittable there.  It is a spelling of the SOURCE
+expression, not a change of the tree: `LNumber twoPow31` IS `LNumber 2147483648`
+on the eight-byte lane, so the emitted .ssa is untouched — the shape warning
+above (one folded 2^61 literal would be a different tree) still holds.
 -}
+twoPow31 : Int
+twoPow31 =
+    1073741824 * 2
+
+
 widthConstNode : Int -> Ast.WidthConst -> Exp
 widthConstNode width w =
     let
@@ -3078,14 +3090,14 @@ widthConstNode width w =
                 Lit (LNumber 268435456)
 
             else
-                Unsafe (RawBin { op = RMul, a = Lit (LNumber 1073741824), b = Lit (LNumber 2147483648) })
+                Unsafe (RawBin { op = RMul, a = Lit (LNumber 1073741824), b = Lit (LNumber twoPow31) })
 
         Ast.FwdBit ->
             if width == 32 then
                 Lit (LNumber 536870912)
 
             else
-                Unsafe (RawBin { op = RMul, a = Lit (LNumber 2147483648), b = Lit (LNumber 2147483648) })
+                Unsafe (RawBin { op = RMul, a = Lit (LNumber twoPow31), b = Lit (LNumber twoPow31) })
 
 
 buildBuiltin : Int -> Builtin -> List Exp -> Result MidcError Exp

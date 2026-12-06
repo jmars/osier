@@ -1752,6 +1752,39 @@ litMatches lit v m =
 
 -- ============================ VALUES ============================
 
+{-| THE POWER-OF-TWO CONSTANTS OF THE 64-BIT WORD, spelled as products of two
+in-range halves (W64-LIT).
+
+WHY THEY ARE NOT PLAIN LITERALS.  At QBE_WORDWIDTH=32 an integer literal outside
+[-2^31, 2^31) has no body word and is REFUSED BY NAME (`word32UnportedList`
+in Mid/Qbe/Lower), so every 2^32/2^52/2^60 in this module's word
+arithmetic made the self-host manifest un-emittable at w32.  Each product below
+is the SAME NUMBER: two factors, neither out of i32, multiplied in the word's own
+`*` — exact at the top of the i61 band too (2^60 is out of band and the word arm
+BOXES it, which is still exact; MEASURED on the w64 native lane against the
+literal, 19 digits either way).  TOP-LEVEL, not re-derived at each use:
+`lowHalf`/`highHalf`/`divPow2` run per interpreted word, and the derivation at
+those sites must cost nothing.
+-}
+limbBase : Int
+limbBase =
+    65536 * 65536
+
+
+signBit32 : Int
+signBit32 =
+    32768 * 65536
+
+
+wordFixnumBound : Int
+wordFixnumBound =
+    1073741824 * 1073741824
+
+
+exactDivBound : Int
+exactDivBound =
+    67108864 * 67108864
+
 
 mod8 : Int -> Int
 mod8 w =
@@ -1794,17 +1827,17 @@ divPow2 : Int -> Int -> Int -> Int
 divPow2 lowDiv highMul m =
     let
         lo =
-            modBy 4294967296 m
+            modBy limbBase m
 
         hi =
-            (m - lo) // 4294967296
+            (m - lo) // limbBase
     in
     hi * highMul + (lo // lowDiv)
 
 
 mknum : Int -> Int
 mknum n =
-    if n >= -1152921504606846976 && n < 1152921504606846976 then
+    if n >= 0 - wordFixnumBound && n < wordFixnumBound then
         n * 8
 
     else
@@ -1888,10 +1921,10 @@ signExtend32 : Int -> Int
 signExtend32 w =
     let
         lo =
-            modBy 4294967296 w
+            modBy limbBase w
     in
-    if lo >= 2147483648 then
-        lo - 4294967296
+    if lo >= signBit32 then
+        lo - limbBase
 
     else
         lo
@@ -1952,7 +1985,7 @@ litValue : Lit -> Mach -> ( Int, Mach )
 litValue l m =
     case l of
         LNumber n ->
-            if n >= -1152921504606846976 && n < 1152921504606846976 then
+            if n >= 0 - wordFixnumBound && n < wordFixnumBound then
                 ( n * 8, m )
 
             else
@@ -2629,7 +2662,7 @@ mkValue tag words m =
     if tag == 0 then
         case words of
             [ w ] ->
-                if w >= -1152921504606846976 && w < 1152921504606846976 then
+                if w >= 0 - wordFixnumBound && w < wordFixnumBound then
                     ( w * 8, m )
 
                 else
@@ -2724,7 +2757,7 @@ evalUnsafe node env k m =
                 (\vals _ m1 ->
                     case vals of
                         [ w ] ->
-                            if w >= -1152921504606846976 && w < 1152921504606846976 then
+                            if w >= 0 - wordFixnumBound && w < wordFixnumBound then
                                 Ret (w * 8) k m1
 
                             else
@@ -3209,7 +3242,7 @@ divWord a b =
     if b == 0 || a == 0 then
         0
 
-    else if a >= 4503599627370496 || a <= -4503599627370496 || b >= 4503599627370496 || b <= -4503599627370496 then
+    else if a >= exactDivBound || a <= 0 - exactDivBound || b >= exactDivBound || b <= 0 - exactDivBound then
         a // b
 
     else
@@ -3350,7 +3383,7 @@ shiftLeftWord v count =
         -- the high half; the low half keeps the rest, so the two parts land in
         -- disjoint bit fields and `+` IS the or.
         joinHalves
-            (modBy 4294967296 (hi * pow2 k + lo // pow2 (32 - k)))
+            (modBy limbBase (hi * pow2 k + lo // pow2 (32 - k)))
             (modBy (pow2 (32 - k)) lo * pow2 k)
 
     else
@@ -3367,14 +3400,14 @@ shiftRightZeroWord v count =
             lowHalf v
 
         hi =
-            modBy 4294967296 (highHalf v)
+            modBy limbBase (highHalf v)
     in
     if k == 0 then
         v
 
     else if k < 32 then
         joinHalves (hi // pow2 k)
-            (lo // pow2 k + modBy 4294967296 (highHalf v * pow2 (32 - k)))
+            (lo // pow2 k + modBy limbBase (highHalf v * pow2 (32 - k)))
 
     else if k == 32 then
         joinHalves 0 hi
@@ -3402,7 +3435,7 @@ lowHalf v =
     -- Two's-complement low half, `0 <= lo < 2^32` for EITHER sign of `v`
     -- (`modBy` is floored, which is what makes the negative case's bit pattern
     -- right instead of zero).
-    modBy 4294967296 v
+    modBy limbBase v
 
 
 highHalf : Int -> Int
@@ -3410,12 +3443,12 @@ highHalf v =
     -- `v - lowHalf v` is a multiple of 2^32 and the quotient of a word this
     -- lane can hold is under 2^21, so `//`'s 32-bit truncation on the node
     -- lane cannot bite (the case `floorDiv256` documents).
-    (v - lowHalf v) // 4294967296
+    (v - lowHalf v) // limbBase
 
 
 joinHalves : Int -> Int -> Int
 joinHalves hi lo =
-    signExtend32 hi * 4294967296 + lo
+    signExtend32 hi * limbBase + lo
 
 
 pow2 : Int -> Int
@@ -3431,10 +3464,10 @@ toInt32 : Int -> Int
 toInt32 n =
     let
         lo =
-            modBy 4294967296 n
+            modBy limbBase n
     in
-    if lo >= 2147483648 then
-        lo - 4294967296
+    if lo >= signBit32 then
+        lo - limbBase
 
     else
         lo
@@ -3450,7 +3483,7 @@ unOp op v =
             signExtend32 v
 
         RUext ->
-            modBy 4294967296 v
+            modBy limbBase v
 
         RFToI32 ->
             -- NOT REACHED: `evalUnsafe`'s RawUn arm answers RFToI32 itself,
