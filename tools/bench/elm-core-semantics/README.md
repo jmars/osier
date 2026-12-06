@@ -32,5 +32,14 @@ from the package corpus (`tools/bench/fetch-elm-corpus.sh`, or `--parser-dir`).
 the byte-model/float classes (byte vs UTF-16 indexing, `fromFloat` text, the int32 bitwise family);
 the S5 rows — every `String.contains/split/lines/words/indexes/trim/trimLeft/trimRight/replace/
 repeat/left/right/toInt/all/filter` and `String.indices` edge case, plus `List.sort/sortBy/map3`
-— agree with the oracle. The survey that reads them, ranks them and costs the fixes:
+— agree with the oracle.
+
+**THE BYTE-VS-UTF-16 HALF OF THAT CLASS IS DECIDED, NOT OPEN.** The dual string API landed (ledger
+#1424/#1425, #1452): `String.*` is elm/core's **CODE-POINT** surface — drop-in for elm code — and
+`ByteString.*` is the byte layer under a name of its own, so a probe that asks a `String.*` spelling is
+compared against a code-point answer and a probe that wants bytes says `ByteString.*`. **One remainder
+that cannot close: astral-plane characters** (core counts UTF-16 code units, we count code points, so
+`String.length "😀"` is 2 against the oracle and 1 here). The 28 above is the **PRE-SPLIT** census —
+this report has not been re-derived since the split, and `run-semantics.sh` is what measures the
+current number. The survey that reads them, ranks them and costs the fixes:
 `docs/research/elm-compat-survey.md`.

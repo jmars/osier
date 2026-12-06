@@ -3378,6 +3378,28 @@ runmid sh64sign main "$(read_expected sh64sign)" Shift64Mid.mid
 # is the ordinary one and the js verdict is transitive through it.
 run w32clos main "$(read_expected w32clos)"
 
+# ============ THE DUAL STRING LAYERS AT THE BOX BOUNDARY (W5b) ==============
+#
+# Box kind STRING with NON-ASCII BYTES: "héllo" is 6 UTF-8 bytes and 5 code
+# points, so ONE artifact pins both layers of the dual API — ByteString.length
+# reads the cell's byte-length word (the byte copy __box_string makes),
+# String.length walks code points — behind `isString`, the tag-1 string? test
+# (Lower/Resolve.elm:602).  The pin is `"6:5"` (bytes:code points).
+#
+# WHY A `runmid` ROW AND NOT A `run` ROW: it is registered for BOTH lanes (it
+# joins the JS arm's list below), and a jsrow must resolve against a no-arg
+# `natrun` twin registered ABOVE it.  A `run` row would add a compile group to
+# the corpus baseline's artifact set; a `runmid` row builds its binary on demand
+# (PHASE 2.5) and the js arm compiles it in its own batch, so the corpus stays
+# byte-identical.
+#
+# WHY IT IS REGISTERED AT ALL: W5b left the file orphaned — it pinned
+# `String.length "héllo" == 6` (the byte model, which the code-point String
+# surface answers 5 for) and no driver referenced it, so the stale pin could not
+# go red.  It is re-pinned on both layers and wired here (F5 of
+# handoff-dual-string-review).
+runmid wasm2string main "$(read_expected wasm2string)"
+
 # ==================== THE JS/WASM ARM'S ROWS (J4/J6) ====================
 # THE WORD MODEL'S END-TO-END ROWS.  Each row below is a `name fn` PAIR, and
 # every pair names a NO-ARG `natrun` row registered ABOVE: the pair's sources
@@ -3484,6 +3506,7 @@ sh64shr main
 sh64cnt main
 sh64shl main
 sh64sign main
+wasm2string main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROW (U4b, a canary since 2026-12-06) ===
