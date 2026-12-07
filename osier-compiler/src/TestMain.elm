@@ -3501,10 +3501,41 @@ checks rt rawMidText =
     -- defun makes NO call at all, holds only `word`s after `payload(i, 0)`, and
     -- w730's loop carries its index in a C-heap auto-cell.
     --
+    -- CLOSURE-FILL HOIST (w745) MOVES ONE DEFUN, AND IT MOVES BOTH SIDES —
+    -- THE SHAPE THE 32-NAME DIFF CANNOT SEE, WHICH IS WHY THE TWO SIZES ARE
+    -- HERE (w748's triage, MEASURED).  The row now reads 309 / 341 with the SAME
+    -- 32 names: `Rt.closureFill` is the ONE mover and it left the SHIPPING set
+    -- AND the twin TOGETHER, so `Set.diff` cannot name it; what catches this
+    -- shape is the pair of sizes, and what keeps it a MOVER rather than an
+    -- unexplained drop is that the REVERSE diff is EMPTY (`assertOnly == []`) —
+    -- nothing entered either set.
+    -- A/B BY MEASUREMENT, the runtime text this row reads spliced both ways on
+    -- this tree (md5 f6965e36 restored and re-checked afterwards): with w745's
+    -- hoisted body (`while (i > 0) { vecstore(…); i = i - 1; } return mknil;`)
+    -- the row reads 309 / 341 and `Rt.closureFill` is in NEITHER set; with the
+    -- pre-hoist recursion spliced back (`return call Rt.closureFill(mknum(dataW),
+    -- mknum(capW), mknum(idxW - 1));`) it reads 310 / 342 and the defun is in
+    -- BOTH — i.e. the old pin was RIGHT for the old text, and the deltas are
+    -- that ONE defun, not a classifier edit and not a second mover.
+    -- WHY IT IS LEGITIMATE — THE ALLOCATING SITE WAS DELETED, NOT DECLASSIFIED.
+    -- The two `mknum(<computed word>)` arguments went with the recursive CALL
+    -- that carried them (`wordMkAllocSeat tagNumber` -> `Rt.boxInt`, the AREA 4
+    -- boxed-int safepoint; the emitted artifact carried THREE `boxInt` calls in
+    -- this body, and carries NONE now).  What remains is `RawPayload32`,
+    -- `RawVecLoad`, `RawVecStore` (malloc-class by its own arm: "NOT a GC
+    -- safepoint") and `mknil`, which lowers to `RawMkValue tagNil []` — and
+    -- `wordMkAllocSeat tagNil` answers `Nothing`, so `return mknil` is NOT a
+    -- boxing seat on either arm (the check the hoist's review asked for).  The
+    -- defun's `rtDeps` row is a SELF edge, inert in the fixed point.  Emit A/B
+    -- (Closure.main, both widths, function blocks compared by name): exactly ONE
+    -- block differs, `q_Rt_x2eclosureFill` — w64 3 boxInt calls -> 0 and a
+    -- linked frame (alloc8 80, `%lp`) -> a frame-free block (alloc8 40, no link);
+    -- w32 0 boxInt either way, the self-tail call becomes the loop.
     -- WOULD FAIL: a second defun leaving `allocating` (any of the three
     -- assertions moves), the assert ceasing to be what moves these keys, or a
     -- classifier edit that declassifies anything else.
-    , check "THE WORD ARM'S `allocating` SET IS 310, ITS `QBE_NOMKASSERT` TWIN IS 342, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below. GC U4c RE-PIN (w735): the twin reads 342 and the diff is 32 names because `Rt.gcClearClasses` left the twin's set — w730's loop removed the ONLY expression that put it there (`mknum!(iW + 1)`, an assert the hatch rewrites to a box); the assert arm is UNCHANGED at 310, no allocating site lost a box, and the defun makes no call at all, so frame-free is correct. MEASURED A/B: pre-U4c body -> 310/343 + the 33 names."
+    , check "THE WORD ARM'S `allocating` SET IS 309, ITS `QBE_NOMKASSERT` TWIN IS 341, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below. GC U4c RE-PIN (w735): the twin reads 342 and the diff is 32 names because `Rt.gcClearClasses` left the twin's set — w730's loop removed the ONLY expression that put it there (`mknum!(iW + 1)`, an assert the hatch rewrites to a box); the assert arm is UNCHANGED at 310, no allocating site lost a box, and the defun makes no call at all, so frame-free is correct. MEASURED A/B: pre-U4c body -> 310/343 + the 33 names. CLOSURE-FILL HOIST RE-PIN (w748): 309/341 with the SAME 32 names — `Rt.closureFill` left BOTH sides, because w745's loop deleted the recursive call that carried the two `mknum(<computed word>)` boxed-int args (`return mknil` is not a boxing seat: `wordMkAllocSeat tagNil` is `Nothing`), so the two SIZES catch what the diff cannot and the REVERSE diff is EMPTY; MEASURED A/B: pre-hoist body -> 310/342 + the same 32 "
+
     (\() ->
         (case
             ( wordArmResult rt
@@ -3513,9 +3544,9 @@ checks rt rawMidText =
          of
             ( Ok assertRt, Ok boxRt ) ->
                 Set.size assertRt.allocating
-                    == 310
+                    == 309
                     && Set.size boxRt.allocating
-                    == 342
+                    == 341
                     && Set.diff boxRt.allocating assertRt.allocating
                     == Set.fromList
                         [ "Rt.allocCons"
@@ -7099,6 +7130,23 @@ checks rt rawMidText =
     -- is root registration), but frame-free is what the lean ABI grants
     -- ONLY on the strength of this classification, so the pinned property
     -- is the absence of a reachable allocation.)
+    --
+    -- w748 (closure-fill hoist triage): `Rt.closureFill` JOINS THE FRAME-FREE
+    -- REMAINDER, AND IT IS A MOVER, NOT A DROPPED ROOT.  w745 replaced the
+    -- per-capture recursion with a descending `while`, so the two
+    -- `mknum(<computed word>)` arguments that made it allocating (the boxed-int
+    -- safepoint this row's own rule names) went with the recursive CALL, and the
+    -- body that remains has NO allocating node: `RawPayload32`/`RawVecLoad` walk
+    -- their operands, `RawVecStore` is malloc-class by its arm ("the write-barrier
+    -- seat ... NOT a GC safepoint"), and `return mknil` lowers to
+    -- `RawMkValue tagNil []` whose `wordMkAllocSeat` answer is `Nothing` — so the
+    -- `mknil` is not a boxing seat either.  MEASURED both ways: with the pre-hoist
+    -- recursion spliced into `runtime-float.mid` the defun is an `allocating`
+    -- member again; with w745's loop it is not, and the emitted w64 block carries
+    -- 0 `boxInt` calls (3 before) with ONE `vecStoreYoung` call — the
+    -- non-collecting barrier — and no frame link.  midcval's R3 count stayed
+    -- 84/82/78 on the seat-bearing rows (w745, MEASURED), which is the same fact
+    -- from the validator's side.
     , check "rt allocation classification: the builders are framed and the frame-free remainder is the MEASURED one — RE-PINNED on main 49e93df. The row used to assert a long list of `pure-read` defuns as frame-free; under the WORD arm the classifier is conservative by construction (48664e7c: any non-self surface `call` is a direct safepoint, deny-by-default; AREA 4: a plain `mknum(<computed word>)` is a boxed-int safepoint), so the frame-free set is only the leaf bodies whose reads/writes are raw (`Rt.cStrLenGo`, `Rt.symEq`, the `cStr*` walkers, the glob predicates, `Rt.memGo`, …). The candidate universe and the measured frame-free list below are the pin; a defun moving either way REDS this row"
     (\() ->
         (let
@@ -7133,7 +7181,7 @@ checks rt rawMidText =
 
             measuredFree =
                 [ "Rt.address->", "Rt.bytesEqGo", "Rt.cStrCopyGo", "Rt.cStrEqLit"
-                    , "Rt.cStrFill", "Rt.cStrLenGo", "Rt.globIsDot", "Rt.globIsDotDot"
+                    , "Rt.cStrFill", "Rt.cStrLenGo", "Rt.closureFill", "Rt.globIsDot", "Rt.globIsDotDot"
                     , "Rt.globStrLess", "Rt.memGo", "Rt.symEq", "Rt.wRaw"
                 ]
          in
