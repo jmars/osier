@@ -700,6 +700,12 @@ emitWith layout boundary rawAbiKeys defuns keys =
                                                 statics
                                                 cHeapBase
                                                 gcBase
+                                                (if RtLayout.isWord32Layout layout then
+                                                    Just (frameBase + frameRegionBytes)
+
+                                                 else
+                                                    Nothing
+                                                )
                                                 typeKeys
                                                 synthetic
                                                 tableEntries
@@ -826,11 +832,12 @@ assemble :
     -> List ( String, Int, List Int )
     -> Int
     -> Int
+    -> Maybe Int
     -> List Int
     -> List ( Int, Bytes )
     -> List ( String, Int )
     -> Result String Bytes
-assemble boundary imports helpers funcs picked statics cHeapBase gcBase typeKeys synthetic tableEntries =
+assemble boundary imports helpers funcs picked statics cHeapBase gcBase frameTopMaybe typeKeys synthetic tableEntries =
     let
         helperKeys =
             List.map (\h -> typeKey h.arity h.results) helpers
@@ -964,9 +971,11 @@ assemble boundary imports helpers funcs picked statics cHeapBase gcBase typeKeys
                         -- decide whether to record a block start).
                         ]
                             ++ List.map (\_ -> [ 0x7F, 0x01 ] ++ i32c 0 ++ [ 0x0B ]) (List.range 1 13)
+                            ++ frameGlobals frameTopMaybe
                         )
                     )
                 ]
+
 
             else
                 []
@@ -1149,6 +1158,213 @@ region's first 24 bytes as a header scans the same shape a frame has.
 stagingSlot : Int -> Int -> Bytes -> Bytes
 stagingSlot frameBase i value =
     store32 (i64c (frameBase + 24 + 8 * i)) value
+
+-- ================= GC U4/PART B: THE WASM-SIDE FRAME =================
+-- WHAT IT FIXES, MEASURED (U2/U3's poison table): a Value the MODULE holds in a
+-- wasm LOCAL across an allocating call is invisible to every root walk — wasm
+-- locals cannot be scanned — so the stress collector poisons it and the six
+-- fixtures that reach such a window print garbage or trap.  The JS side's frame
+-- (U3) covers the host's locals; this is the module's half.
+--
+-- THE SHAPE IS U3's, because the walker is the SAME code: {live@0, next@8} and
+-- `live` VALUE SLOTS at +24, at the runtime's 8-byte host stride
+-- (`stressCollectBody`'s `frameChain` reads exactly `load32(f,0)`,
+-- `load32(f,8)` and `scanWords 0 gw (f+24) live`).
+--
+-- AND ITS HEAD IS ITS OWN WORD (`frameBase + 0`), NOT the globals block's word 1.
+-- That word IS the runtime's frame head, and `Rt.frame-enter`/`frame-leave`
+-- write it with the OLD FrameHdr shape (`next` at BYTE 16); a module frame
+-- landing on top of a runtime frame makes that `frame-leave` restore a stale
+-- slot word as the head — MEASURED (the w32 boundary probe's apply property
+-- came back with a FRAME ADDRESS as the closure handle).  So the collector
+-- walks TWO chains, one per shape, and neither side can unlink the other.
+--
+-- WHERE IT LIVES: the module's frames grow DOWN from the frame region's end
+-- while the JS chain grows UP from `__fr_base`; `__fr_end` is moved to the
+-- MIDPOINT so each side's existing exhaustion check bounds the other by
+-- construction, with no shared cursor.
+--
+-- WHICH LOCALS ARE COVERED: every PARAMETER (stored at entry) and every
+-- LET-BOUND binder (stored at its `local.set`), which is the plan's U2 rule.
+-- An expression TEMPORARY (`emitExpsInto`'s slot, a compound expression's
+-- intermediate) is NOT covered — it is not a binder and the emitter has no
+-- environment for it; a value that lives only in such a local across an
+-- allocating call is a known, named hole rather than a silent one, and the
+-- stress run at every allocation is the instrument that finds it.
+--
+-- A slot is NEVER cleared and `live` is the frame's SLOT COUNT, so a dead
+-- binder (or a slot never written this call) is still scanned: the marker reads
+-- it as a Value and a word that is not a heap pointer names nothing, i.e. the
+-- error is RETENTION, never a wrong mark — the same direction U3 chose.
+
+frameHeaderBytes : Int
+frameHeaderBytes =
+    24
+
+
+frameSlotStride : Int
+frameSlotStride =
+    -- the runtime's host word (`wordWidth`), NOT the value word: the walker
+    -- reads a frame's slots at this stride at both widths.
+    8
+
+
+{-| The WASM frame cursor (i64): the base of the innermost MODULE frame, bumped
+down by each entry and restored by each exit.  Appended AFTER U2's twelve stress
+words, so no existing global index moves. -}
+frameCursorGlobal : Int
+frameCursorGlobal =
+    -- U2's stress block is globals 4..16 (the List.range 1 13 sites), so the
+    -- cursor follows them rather than reusing a number.
+    17
+
+
+{-| The MIDPOINT of the frame region: the JS chain's end and the module frames'
+floor.  Encoded once, read by `__fr_end` and by the push's exhaustion check. -}
+frSplitAt : Int -> Int
+frSplitAt frameBase =
+    alignUp (frameBase + stagingSpan + (frameRegionBytes - stagingSpan) // 2)
+
+
+{-| GC U4/PART B: the module frame cursor's global entry (index 17, after U2's
+thirteen stress words), or nothing on the val arm (no frame discipline there). -}
+frameGlobals : Maybe Int -> List Bytes
+frameGlobals frameTopMaybe =
+    case frameTopMaybe of
+        Just frameTop ->
+            [ [ 0x7E, 0x01 ] ++ i64c frameTop ++ [ 0x0B ] ]
+
+        Nothing ->
+            []
+
+
+frameOn : Fx -> Bool
+frameOn fx =
+    fx.word32 && (fx.depth /= Nothing) && Dict.member "rt_glob_addr" fx.imports
+
+
+{-| The depth guard's entry half, as `wrapBody` calls it — named here so the
+framed wrapper (`emitFuncFromTree`) and the unframed one emit the same bytes. -}
+guardForFx : Fx -> Bytes
+guardForFx fx =
+    case fx.depth of
+        Just depthIdx ->
+            guardBody fx depthIdx
+
+        Nothing ->
+            []
+
+
+{-| THE MODULE CHAIN'S OWN HEAD WORD, at `frameBase + 0` — the one word of the
+staging block's 24-byte pseudo-header nothing writes (the slots start at +24).
+
+WHY NOT THE GLOBALS BLOCK'S WORD 1 (the native frame head): that word is ALSO
+written by the runtime's own `Rt.frame-enter`/`Rt.frame-leave`, whose header is
+the OLD shape (`{live@0, wm@8, next@16}`, slots at +40 — runtime.mid:534-556's
+FrameHdr, and gcMarkRoots's note at :7849-7854 says it must be re-aimed).  Two
+shapes on one chain is not merely a walk that misreads: `Rt.frame-leave` reads
+`wload(glob,1)` and restores `hdr->next` — BYTE 16 — so a module frame landing
+on top of a runtime frame makes the runtime's leave restore a stale slot word as
+the head.  MEASURED, and it cost a commit: `Rt.apply-at`'s closure handle came
+back as a frame address (17898632) and the w32 boundary probe's property 25 went
+red.  So the module keeps its OWN chain and the collector walks BOTH.
+-}
+frameHeadAt : Fx -> Bytes
+frameHeadAt fx =
+    i64c fx.frameBase
+
+
+{-| `slot[i] = value`, where `value` is an i64 word expression: the address is
+the CURRENT frame (`frameCursorGlobal`) plus the slot's offset. -}
+frameSlotStore : Fx -> Int -> Bytes -> Bytes
+frameSlotStore fx slot value =
+    if frameOn fx then
+        store32
+            (gget frameCursorGlobal
+                ++ i64c (frameHeaderBytes + frameSlotStride * slot)
+                ++ [ 0x7C ]
+            )
+            (w32 value)
+
+    else
+        []
+
+
+{-| THE ENTRY: `tmp = cursor - size`, the floor check, the header, the chain
+link and the parameter stores.  `tmp` is a local ABOVE every body local. -}
+framePushBytes : Fx -> Int -> Int -> Int -> Bytes
+framePushBytes fx tmp arity slots =
+    if frameOn fx then
+        let
+            size =
+                frameHeaderBytes + frameSlotStride * slots
+
+        in
+        List.concat
+            [ gget frameCursorGlobal
+            , i64c size
+            , [ 0x7D ]
+            , lset tmp
+            , -- A FRAME BELOW THE JS CHAIN'S CEILING IS THE NAMED DIE, not an
+              -- overwrite of the JS side's frames: the region is split, so the
+              -- check is a constant compare.
+              ifVoid
+                (lget tmp
+                    ++ i64c (frSplitAt fx.frameBase)
+                    ++ [ 0x53 ]
+                )
+                (case Dict.get "osier_stack_overflow" fx.imports of
+                    Just diagIdx ->
+                        -- every import answers an i64, so the die's result is DROPPED
+                        -- (`guardBody` does the same at its own call).
+                        callIdx diagIdx ++ [ 0x1A ]
+
+                    Nothing ->
+                        []
+                )
+            , store32 (lget tmp) (i32c slots)
+            , store32 (lget tmp ++ i64c frameSlotStride ++ [ 0x7C ]) (load32 (frameHeadAt fx))
+            , store32 (frameHeadAt fx) (w32 (lget tmp))
+            , -- THE CURSOR MOVES BEFORE THE PARAMETER STORES: `frameSlotStore`
+              -- addresses the frame through the GLOBAL, so a store emitted
+              -- before this line would land in the PARENT's frame (or, at the
+              -- top of the region, in the GC heap's first block — MEASURED: it
+              -- did, and dictbasic's pinned -1956 came back as a `non-exhaustive
+              -- case` because a block header was overwritten).
+              lget tmp
+            , gset frameCursorGlobal
+            , List.concat (List.map (\i -> frameSlotStore fx i (lget i)) (List.range 0 (arity - 1)))
+            ]
+
+    else
+        []
+
+
+{-| THE EXIT: restore the chain head from this frame's `next` and give the
+region back.  Emitted before the body's result is re-read, so a return value in
+the wrapper's local is untouched (the pop writes memory only). -}
+framePopBytes : Fx -> Int -> Bytes
+framePopBytes fx slots =
+    if frameOn fx then
+        let
+            size =
+                frameHeaderBytes + frameSlotStride * slots
+        in
+        store32
+            (frameHeadAt fx)
+            (load32 (gget frameCursorGlobal ++ i64c frameSlotStride ++ [ 0x7C ]))
+            ++ gget frameCursorGlobal
+            ++ i64c size
+            ++ [ 0x7C ]
+            ++ gset frameCursorGlobal
+
+    else
+        []
+
+
+frameSlotOf : St -> Int -> Maybe Int
+frameSlotOf st id =
+    Dict.get id st.slots
 
 
 {-| GC U1: THE LAYOUT'S OWN GUARD.  Every address this emitter hands out must
@@ -3157,7 +3373,11 @@ helperFuncVal fx cell allocCall name =
             Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (fx.frameBase + stagingSpan) ++ [ 0x0B ] }
 
         "__fr_end" ->
-            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (fx.frameBase + frameRegionBytes) ++ [ 0x0B ] }
+            -- GC U4/PART B: the JS chain's end is now the region's MIDPOINT,
+            -- not its top: the MODULE's own frames (`framePushBytes`) grow DOWN
+            -- from the top, and a static split is what makes each side's
+            -- exhaustion check bound the other without a shared cursor.
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (frSplitAt fx.frameBase) ++ [ 0x0B ] }
 
         _ ->
             -- GC U2: the stress collector's four seats (see the stress section).
@@ -4109,8 +4329,8 @@ stressCollectBody fx markIdx =
         -- holds.  It does NOT cover a value the MODULE holds in a wasm local:
         -- that is the plan's U2 remainder, and the staging slot below is the
         -- short half of it (the cell writers' operands only).
-        frames =
-            (load32 (addr32 (lget 10) gw) ++ lset 15)
+        frameChain head =
+            (head ++ lset 15)
                 ++ loopWhile
                     (lget 15 ++ [ 0x45 ])
                     (gget gStressFrames
@@ -4122,6 +4342,16 @@ stressCollectBody fx markIdx =
                         ++ scanWords 0 gw (i64e (lget 15) ++ i64c 24 ++ [ 0x7C ]) (lget 21)
                         ++ (lget 19 ++ lset 15)
                     )
+
+        frames =
+            -- 2c(i) THE HOST CHAIN (glob word 1): the JS host's frames and the
+            -- runtime's own frame-enter blocks.
+            frameChain (load32 (addr32 (lget 10) gw))
+                -- 2c(ii) GC U4/PART B: THE MODULE CHAIN (frameBase + 0), the wasm
+                -- defuns' frames.  It is a SECOND chain on purpose — see
+                -- `frameHeadAt`: the runtime's FrameHdr is the OLD shape, so one
+                -- shared chain lets its `frame-leave` restore a stale word.
+                ++ frameChain (load32 (i64e (i32c fx.frameBase)))
 
         -- 2d. GC U3: THE WASM-SIDE STAGING SLOTS.  The module's own cell writers
         -- (`cell`'s per-box bodies, `__box_lambda`'s descriptor, the emitter's
@@ -4507,6 +4737,14 @@ type alias St =
       -- `argc`/`argv` operands at a site where the runtime passes neither (see
       -- that arm for why the name, and not a struct offset, is the anchor).
       names : Dict String Int
+    , -- GC U4/PART B: the MODULE frame's slot state — every binder this defun
+      -- binds (parameter or `let`) maps to one SLOT in the frame the entry
+      -- pushes, and `nextSlot` is the next free one (it starts at the arity,
+      -- because the parameters take slots 0..arity-1).  The frame's SIZE is
+      -- this counter at the end of the body, which is why the push is emitted
+      -- AFTER the body is built and prepended to it.
+      slots : Dict Int Int
+    , nextSlot : Int
     }
 
 
@@ -4553,6 +4791,8 @@ letStepSt st st1 binder value =
         | next = idx + 1
         , index = Dict.insert binder.id idx st1.index
         , names = Dict.insert binder.name idx st1.names
+        , slots = Dict.insert binder.id st1.nextSlot st1.slots
+        , nextSlot = st1.nextSlot + 1
         , tail = st.tail
         , rawWords =
             if isRawWordExp st.fx st.rawWords value then
@@ -4609,6 +4849,8 @@ emitFuncFromTree fx defun =
                     , selfArity = arity
                     , rawWords = Dict.empty
                     , names = Dict.fromList (List.indexedMap (\i b -> ( b.name, i )) lambda.params)
+                    , slots = Dict.empty
+                    , nextSlot = arity
                     }
             in
             emitExp st0 lambda.body
@@ -4660,8 +4902,41 @@ emitFuncFromTree fx defun =
                                 else
                                     bodyBytes
 
+                            -- GC U4/PART B: THE MODULE FRAME.  The push is
+                            -- built HERE, after the body, because its size is
+                            -- the slot count the body turned out to need; it is
+                            -- prepended, so the emitted order is
+                            -- locals, guard, push, body, pop, result.
+                            frameSlots =
+                                st1.nextSlot
+
+                            frameOnHere =
+                                frameOn fx
+
+                            frameTmp =
+                                st1.next + 1
+
                             ( extra, wrapped ) =
-                                wrapBody fx st1.next core
+                                if frameOnHere then
+                                    ( 2
+                                    , guardForFx fx
+                                        ++ framePushBytes fx frameTmp arity frameSlots
+                                        ++ core
+                                        ++ lset st1.next
+                                        ++ (case fx.depth of
+                                                Just depthIdx ->
+                                                    [ 0x23 ] ++ Bin.u32 depthIdx ++ i64c 1 ++ [ 0x7D, 0x24 ] ++ Bin.u32 depthIdx
+
+                                                Nothing ->
+                                                    []
+                                           )
+                                        ++ framePopBytes fx frameSlots
+                                        ++ lget st1.next
+                                        ++ [ 0x0B ]
+                                    )
+
+                                else
+                                    wrapBody fx st1.next core
 
                             locals =
                                 st1.next - arity + extra
@@ -5519,6 +5794,11 @@ emitSelfTail st args =
                             (\i slot -> lget slot ++ lset i)
                             slots
                         )
+                    ++ List.concat
+                        (List.indexedMap
+                            (\i _ -> frameSlotStore st.fx i (lget i))
+                            slots
+                        )
                     ++ [ 0x0C ]
                     ++ Bin.u32 (st.blocks + 2 * List.length st.loopBases)
                 , st1
@@ -5590,7 +5870,23 @@ emitIf st block =
                                                     ++ lset slot
                                                     ++ isFalse st.fx.layout slot
                                                     ++ ifShape elseBytes thenBytes
-                                                , { st3 | blocks = st.blocks }
+                                                , -- GC U4/PART B: THE FRAME'S SIZE IS
+                                                  -- THE MAX OVER BOTH BRANCHES.  The two
+                                                  -- arms bind their OWN slots from the
+                                                  -- same starting counter (they are
+                                                  -- exclusive, so a shared number is
+                                                  -- correct), but the state this merge
+                                                  -- keeps is the ELSE arm's — so without
+                                                  -- the max, a THEN arm with more binders
+                                                  -- than the ELSE arm stores slots PAST
+                                                  -- the frame the entry reserved, which
+                                                  -- lands in the parent frame (MEASURED:
+                                                  -- `Rt.apply-at`'s handle came back as a
+                                                  -- frame address).
+                                                  { st3
+                                                    | blocks = st.blocks
+                                                    , nextSlot = max st2.nextSlot st3.nextSlot
+                                                  }
                                                 )
                                             )
                                 )
@@ -5610,7 +5906,10 @@ emitIf st block =
                                                 -- false", the same shape the boxed
                                                 -- arm feeds the `if`.
                                                 ( condBytes ++ [ 0x50 ] ++ ifShape elseBytes thenBytes
-                                                , { st3 | blocks = st.blocks }
+                                                , { st3
+                                                    | blocks = st.blocks
+                                                    , nextSlot = max st2.nextSlot st3.nextSlot
+                                                  }
                                                 )
                                             )
                                 )
@@ -6666,10 +6965,23 @@ emitLet st binders body =
                                     st2 =
                                         letStepSt st st1 bind.binder bind.value
                                 in
+                                let
+                                    -- GC U4/PART B: the binder's slot mirror.  ONE
+                                    -- store, right after the `local.set` that names
+                                    -- it, so a collect at ANY later point in this
+                                    -- defun finds the value in memory.
+                                    slotStore =
+                                        case Dict.get bind.binder.id st2.slots of
+                                            Just slot ->
+                                                frameSlotStore st.fx slot (lget idx)
+
+                                            Nothing ->
+                                                []
+                                in
                                 emitLet st2 rest body
                                     |> Result.map
                                         (\( bodyBytes, st3 ) ->
-                                            ( valueBytes ++ [ 0x21 ] ++ Bin.u32 idx ++ bodyBytes, st3 )
+                                            ( valueBytes ++ [ 0x21 ] ++ Bin.u32 idx ++ slotStore ++ bodyBytes, st3 )
                                         )
                             )
 
