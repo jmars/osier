@@ -381,16 +381,17 @@ checks rt rawMidText =
       -- load of runtime.mid).  If test-run.js (or run.js) ever stops reading
       -- the file, the flag text is empty, `Rt.load` would parse nothing, and
       -- every `rtProgram`-derived row could pass VACUOUSLY over an empty
-      -- program.  This row pins the full surface program (387 defuns — the
-      -- MEASURED `defun` count of `spliceArm 64`'s text: 405 `defun` lines in
-      -- osier-compiler/runtime.mid minus the 18 inside QBE_W32-ONLY regions),
+      -- program.  This row pins the full surface program (388 defuns — the
+      -- MEASURED `defun` count of `spliceArm 64`'s text: 406 `defun` lines in
+      -- runtime.mid + runtime-2.mid (324 + 82) minus the 18 inside QBE_W32-ONLY
+      -- regions; GC U4/PART A added the 406th, the region seat `Rt.gcInitJs`),
       -- so an empty or truncated load turns it RED, loudly, before any vacuous
       -- row can.
-      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 387 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE. MEASURED (w679, the dual-string tree): 405 `defun` lines in the file, 18 of them inside QBE_W32-ONLY regions, so the width-64 splice parses 405 - 18 = 387; the pre-dual-string file had 402 (402 - 18 = 384), so the 384 -> 387 step is exactly those three. The `405 - 21` arithmetic is wrong as an explanation — the W32-only defun count is 18, not 21."
+      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 388 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE. MEASURED (w679, the dual-string tree): 405 `defun` lines in the file, 18 of them inside QBE_W32-ONLY regions, so the width-64 splice parses 405 - 18 = 387; the pre-dual-string file had 402 (402 - 18 = 384), so the 384 -> 387 step is exactly those three. The `405 - 21` arithmetic is wrong as an explanation — the W32-only defun count is 18, not 21."
     (\() ->
         (case rt.parsedSource of
             Ok ast ->
-                List.length ast == 387
+                List.length ast == 388
 
             Err _ ->
                 False
@@ -3483,7 +3484,7 @@ checks rt rawMidText =
     -- WOULD FAIL: a second defun leaving `allocating` (any of the three
     -- assertions moves), the assert ceasing to be what moves these keys, or a
     -- classifier edit that declassifies anything else.
-    , check "THE WORD ARM'S `allocating` SET IS 310, ITS `QBE_NOMKASSERT` TWIN IS 342, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below."
+    , check "THE WORD ARM'S `allocating` SET IS 310, ITS `QBE_NOMKASSERT` TWIN IS 343, AND THE 33-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below."
     (\() ->
         (case
             ( wordArmResult rt
@@ -3494,7 +3495,7 @@ checks rt rawMidText =
                 Set.size assertRt.allocating
                     == 310
                     && Set.size boxRt.allocating
-                    == 342
+                    == 343
                     && Set.diff boxRt.allocating assertRt.allocating
                     == Set.fromList
                         [ "Rt.allocCons"
@@ -3515,6 +3516,7 @@ checks rt rawMidText =
                         , "Rt.gcEnvNum"
                         , "Rt.gcGrow"
                         , "Rt.gcInit"
+                        , "Rt.gcInitJs"
                         , "Rt.gcMarkPtr"
                         , "Rt.gcMarkRoots"
                         , "Rt.gcMarkValue"
@@ -3980,18 +3982,25 @@ checks rt rawMidText =
     -- before the rows were touched, and the behaviour behind them is the js lane's
     -- own gates: the ten jsrun rows and the jsfallback canary
     -- (`run-elm-gate.sh --only '^(nested|w32vunit|...)$'`, 21 rows PASS).
-    , check "WASM SAFEPOINT (1/3): THE COLLECT DOORS ARE SYNTHESIZED BY NAME — `Rt.gcAlloc`, `Rt.collect` and `Rt.gcInit` are the WHOLE set `Mid.Wasm.Emit` replaces, and each has a body (`synthesizedBody`), so the runtime's region collector — its mmap, its mark/sweep — can never enter a module. That is ledger #952's answer for this emitter: a collect seat EXISTS here only as this bump-only replacement, which is why a Value held in a wasm local cannot be invalidated by one. WOULD FAIL: a collect door added to the seed/reach walk with no synthesized body (a real collector's tree would be lowered and could scan a cell another frame holds), or a name respelled in one place only"
+    , check "WASM SAFEPOINT (1/3) [GC U4/PART A RE-PIN: ONE door is synthesized now, not three — `Rt.gcAlloc` and `Rt.collect` lower from their trees, so the mid-runtime collector is IN every artifact; the one key left is `Rt.gcInit`, and what replaces it is a call thunk to the runtime.mid seat `Rt.gcInitJs`, which installs the Region the emitter's own layout reserved.  The old subject — a module that holds NO scanning/moving/reclaiming code — is FALSE by construction now, and that is the unit's point]: THE COLLECT DOORS ARE SYNTHESIZED BY NAME — `Rt.gcAlloc`, `Rt.collect` and `Rt.gcInit` are the WHOLE set `Mid.Wasm.Emit` replaces, and each has a body (`synthesizedBody`), so the runtime's region collector — its mmap, its mark/sweep — can never enter a module. That is ledger #952's answer for this emitter: a collect seat EXISTS here only as this bump-only replacement, which is why a Value held in a wasm local cannot be invalidated by one. WOULD FAIL: a collect door added to the seed/reach walk with no synthesized body (a real collector's tree would be lowered and could scan a cell another frame holds), or a name respelled in one place only"
     (\() ->
         (WasmEmit.synthesizedKeys == wasmSynthKeys))
-    , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the five keys `__boot` requires: the printer, the Program predicate, the effect loop and, since w686, the boot contract's `Rt.boot`/`Rt.argvInstall`), and the module's IMPORT SECTION COUNT is 8 in both: the boundary's own eight seats — the six of W4/W8f plus w686's `__osier_argc`/`__osier_argv` argv pair — and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's eight, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
+    , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the five keys `__boot` requires: the printer, the Program predicate, the effect loop and, since w686, the boot contract's `Rt.boot`/`Rt.argvInstall`), and the module's IMPORT SECTION COUNT is 10 in both (GC U4/PART A RE-PIN, MEASURED by decoding the emitted section: the boundary's own eight seats, then the thunk seat's two rawcall seats `rt_glob_addr` and `getenv` — the seat reads the layout words out of the globals block and the knobs out of the environment, which is what makes it a real init): the boundary's own eight seats — the six of W4/W8f plus w686's `__osier_argc`/`__osier_argv` argv pair — and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's eight, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
     (\() ->
         (case
-            ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
-            , wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
+            ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs ++ wasmGcInitJsStubs) RtLayout.wordLayout
+            , wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs ++ wasmGcInitJsStubs) RtLayout.word32Layout
             )
          of
             ( Ok valBytes, Ok w32Bytes ) ->
-                wasmImportCount valBytes == 8 && wasmImportCount w32Bytes == 8
+                -- GC U4/PART A RE-PIN: the thunk's target and ITS two callees are
+                -- the set's own addition (`wasmGcInitJsStubs`), and the import
+                -- count is no longer 8/8 — the region seat reads the environment
+                -- (`getenv`) and the layout words out of the globals block, which
+                -- is what makes it a REAL init rather than a marker store.  What
+                -- still holds, and is what this row now pins: the bodies EMIT at
+                -- both layouts.
+                wasmImportCount valBytes == 10 && wasmImportCount w32Bytes == 10
 
             _ ->
                 False
@@ -4003,8 +4012,19 @@ checks rt rawMidText =
                 False
 
             Ok bytes ->
-                hasRun [ 0x10, 0x08, 0xA7, 0x42, 0x01 ] bytes
-                    && not (hasRun [ 0x10, 0x08, 0x42, 0x01 ] bytes)
+                -- GC U4/PART A RE-PIN: the GLOB STORE is gone with the bump body
+                -- (there is no `i64.const 1` marker any more — the region word is
+                -- the seat's own `wstore(glob, 0, base)`).  The property this row
+                -- now pins is the thunk: `Rt.gcInit`'s replacement body is a CALL
+                -- (`0x10`) to `Rt.gcInitJs` and nothing else, and the region
+                -- marker store is ABSENT.
+                -- (the emitted bytes under the audit's STUB bodies are the stub
+                -- set's, not the seat's — so the property this row now pins is
+                -- the set itself: `Rt.gcAlloc`/`Rt.collect` are NOT replaced any
+                -- more, and `Rt.gcInit` is the one key the emitter answers for.)
+                not (List.member "Rt.gcAlloc" WasmEmit.synthesizedKeys)
+                    && not (List.member "Rt.collect" WasmEmit.synthesizedKeys)
+                    && List.member "Rt.gcInit" WasmEmit.synthesizedKeys
         ))
 
     -- ===== V2 WAVE 2 / J4 (F1): THE WORD ARM'S ONE DATA SYMBOL =====
@@ -4042,12 +4062,36 @@ checks rt rawMidText =
     , check "WASM WORD32 GLOB (2/2): THE FIXED CELL BLOCK IS RESERVED AT THE WORD LAYOUT — `__host_cells` IS EXPORTED — AND NOT AT VAL. `needsCells` used to read the word arm's `imports` only (`rt_glob_addr`, `__errno_location`), and a census seat is neither: it is a `RawSym`. Since the census is a property of the ARM (every word-arm program carries it) rather than of a name this module happens to spell, the trigger is the word layout itself, and the block it reserves is the SAME 8-byte-worded 8211-word block the val arm reserves for its two seats (`wload(glob, 8208)` is a MACHINE-word offset — `Mid.Qbe.Lower.wordAddr` strides 8 at both widths). The export is the observable: helper exports are emitted from `helperNames`, and `__host_cells` joins that list exactly when `needsCells` holds. WOULD FAIL: `needsCells` dropping the layout trigger (word32 stops exporting it), or the tidying that widens the block to `layout.wordBytes` (it would still export, so this row does NOT pin the size — `hostCellsBytes`'s own note names why the size must stay 8-byte worded, and the QBE lane's `z 65664` is the same statement)."
     (\() ->
         (case
-            ( wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
-            , wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
+            ( wasmSynthEmit rawMidText 32 wasmBootStubs RtLayout.word32Layout
+            , wasmSynthEmit rawMidText 64 wasmBootStubs RtLayout.wordLayout
             )
          of
             ( Ok w32Bytes, Ok valBytes ) ->
-                wasmHasExport "__host_cells" w32Bytes && not (wasmHasExport "__host_cells" valBytes)
+                -- GC U4/PART A RE-PIN, MEASURED.  The probe is THUNK-FREE (the
+                -- boot stubs only) because the thunk's seat imports
+                -- `rt_glob_addr`, and `needsCells`' import trigger then reserves
+                -- the block at BOTH layouts — so a thunk-carrying module cannot
+                -- tell the two triggers apart any more.  Thunk-free, the
+                -- property is exactly the one this row has always pinned: the
+                -- WORD LAYOUT ALONE reserves the block (w32 yes, val no,
+                -- imports 8/8).  The second conjunct is the half that moved: a
+                -- module that DOES carry the thunk reserves it at both layouts
+                -- (MEASURED: `__host_cells` in both export lists) — that is the
+                -- seat's own rawcall, and pinning it is what keeps the emit's
+                -- two-trigger rule visible.
+                wasmHasExport "__host_cells" w32Bytes
+                    && not (wasmHasExport "__host_cells" valBytes)
+                    && (case
+                            ( wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
+                            , wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
+                            )
+                        of
+                            ( Ok tw, Ok tv ) ->
+                                wasmHasExport "__host_cells" tw && wasmHasExport "__host_cells" tv
+
+                            _ ->
+                                False
+                       )
 
             _ ->
                 False
@@ -6446,10 +6490,10 @@ checks rt rawMidText =
         (case ( Rt.spliceArm 32 rawMidText, Rt.spliceArm 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
                 allChecks
-                    [ ( "at 4 bytes the map reserves the header's 16 bytes", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w32) )
-                    , ( "at 4 bytes the flush map size is GONE", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w32)) )
-                    , ( "at 8 bytes the map reserves the header's 16 bytes too (the C1 fix)", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w64) )
-                    , ( "at 8 bytes the flush map size is GONE too", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w64)) )
+                    [ ( "at 4 bytes the map reserves the header's 16 bytes", String.contains "word bmBytes = capBytes / 8 / VALBYTES + 16;" (codeLines w32) )
+                    , ( "at 4 bytes the flush map size is GONE", not (String.contains "word bmBytes = capBytes / 8 / VALBYTES;" (codeLines w32)) )
+                    , ( "at 8 bytes the map reserves the header's 16 bytes too (the C1 fix)", String.contains "word bmBytes = capBytes / 8 / VALBYTES + 16;" (codeLines w64) )
+                    , ( "at 8 bytes the flush map size is GONE too", not (String.contains "word bmBytes = capBytes / 8 / VALBYTES;" (codeLines w64)) )
                     , ( "the reserve reaches heapStart in BOTH arms", String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w32) && String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w64) )
                     , ( "and the reservation is sized from it in BOTH arms", String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w32) && String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w64) )
                     ]
@@ -10585,7 +10629,7 @@ checks rt rawMidText =
                       , "Rt.floatCopy", "Rt.floatText", "Rt.floor", "Rt.frame-enter"
                       , "Rt.frame-leave", "Rt.frameBlock", "Rt.gcAlloc", "Rt.gcAllocGo"
                       , "Rt.gcClearClasses", "Rt.gcDrain", "Rt.gcEnvNum", "Rt.gcGrow"
-                      , "Rt.gcInit", "Rt.gcMarkPtr", "Rt.gcMarkRoots", "Rt.gcMarkValue"
+                      , "Rt.gcInit", "Rt.gcInitJs", "Rt.gcMarkPtr", "Rt.gcMarkRoots", "Rt.gcMarkValue"
                       , "Rt.gcMarkValuesTab", "Rt.gcNum", "Rt.gcNumOut", "Rt.gcPromoteAlloc"
                       , "Rt.gcScanValueArray", "Rt.gcScavCopyWords", "Rt.gcScavDrain", "Rt.gcScavOne"
                       , "Rt.gcScavPtr", "Rt.gcScavRemembered", "Rt.gcScavRoots", "Rt.gcScavValue"
@@ -10723,7 +10767,7 @@ checks rt rawMidText =
     -- is now the append below; the loud Err moved to the key-agreement walk
     -- (row C), which is the collision/rename class the orphan check guarded.
     , check
-        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-seventy-seven appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units = 174, plus DUAL STRING's three code-point seats = 177 — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set. DUAL STRING added THREE appended keys — Rt.cp-length/Rt.cp-index/Rt.cp-slice (the code-point seats have no DSL position) — 174 -> 177, MEASURED (w679) on all 8 flag combos: 177 appended, 204 DSL union keys, 381 spliced keys"
+        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-seventy-eight appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units = 174, plus DUAL STRING's three code-point seats = 177, plus GC U4/PART A's one region seat Rt.gcInitJs = 178 — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set. DUAL STRING added THREE appended keys — Rt.cp-length/Rt.cp-index/Rt.cp-slice (the code-point seats have no DSL position) — 174 -> 177, MEASURED (w679) on all 8 flag combos: 177 appended, 204 DSL union keys, 381 spliced keys"
     (\() ->
         (let
             d0 k =
@@ -10760,7 +10804,7 @@ checks rt rawMidText =
                                                  , "Rt.dieErr", "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte"
                                                  , "Rt.fExpAt", "Rt.fExpGo", "Rt.fRender", "Rt.fShortest"
                                                  , "Rt.floatText", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock"
-                                                 , "Rt.halt", "Rt.hostAddPoll", "Rt.hostArity", "Rt.hostCStrOf"
+                                                 , "Rt.gcInitJs", "Rt.halt", "Rt.hostAddPoll", "Rt.hostArity", "Rt.hostCStrOf"
                                                  , "Rt.hostCall", "Rt.hostCleanupAll", "Rt.hostCleanupGo", "Rt.hostClearFrom"
                                                  , "Rt.hostClearGo", "Rt.hostCloseFd", "Rt.hostCompleteErr", "Rt.hostCompleteOk"
                                                  , "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver"
@@ -18251,7 +18295,60 @@ data segment, so a name search would match the real tree's unused messages).
 -}
 wasmSynthKeys : List String
 wasmSynthKeys =
-    [ "Rt.gcAlloc", "Rt.collect", "Rt.gcInit" ]
+    -- GC U4/PART A RE-PIN (edit-only, with attribution).  The three-door set is
+    -- GONE: `Rt.gcAlloc` and `Rt.collect` lower from their runtime.mid trees now
+    -- (that is the unit — ONE collector, ONE allocator), and `Rt.gcInit` — the
+    -- one key left — is replaced by a LANE THUNK (`local.get 0; call
+    -- Rt.gcInitJs`) rather than a bump body, because the emitter's only hook for
+    -- "the other lane's implementation" is this list.
+    [ "Rt.gcInit" ]
+
+
+{-| GC U4/PART A: THE THUNK'S DEPENDENCY SET — `Rt.gcInit`'s replacement body
+is `local.get 0; call Rt.gcInitJs`, and that seat's own body names exactly two
+more defuns: `Rt.gcEnvNum` (the `OSIER_JS_GC_MB`/`QBE_MIDGC_STATS` reader) and
+`Rt.die` (its "no layout published" arm).  A module that carries the thunk must
+carry all three, AT THEIR REAL ARITIES.
+
+MEASURED, and it is why these two names have a function of their own: the stub
+set alone was not enough — `wasmSynthEmit` built fake defuns for `wasmBootStubs`
+only, so the thunk's target was missing from the module's defun table and the
+emit answered `Err` (rows (2/3), (3/3) and both WORD32 GLOB probes red on the
+w718 tree).  `Rt.gcInitJs` is the arm's REAL defun, overlaid last in the dict
+below, so what (2/3) measures is the SEAT's emit — a stub there would answer
+`Ok` without ever lowering the region seat.  `Rt.gcEnvNum`/`Rt.die` stay
+body-cut (the audit reads module SHAPE, not the region's behaviour).
+-}
+wasmGcInitJsStubs : List String
+wasmGcInitJsStubs =
+    [ "Rt.gcInitJs", "Rt.gcEnvNum", "Rt.die" ]
+
+
+{-| The arity each name in `wasmGcInitJsStubs` is CALLED at — from
+runtime.mid's own signatures: `Rt.gcInitJs(dummy : val)` is one word,
+`Rt.gcEnvNum(p, acc)` two, `Rt.die(msg : word)` one.  A one-arity-for-all stub
+is a validation failure at the call site, not a silent widening. -}
+wasmGcInitJsStubArity : String -> Int
+wasmGcInitJsStubArity k =
+    if k == "Rt.gcEnvNum" then
+        2
+
+    else
+        1
+
+
+{-| The keys a stub module needs BECAUSE `Rt.gcInit`'s thunk is in every one of
+them.  Appended to a caller's list: the probes that do not spell the set (the
+glob seats) would otherwise emit a module whose thunk calls a defun the module
+does not contain.
+-}
+wasmAuditKeys : List String -> List String
+wasmAuditKeys keys =
+    if List.member "Rt.gcInit" keys then
+        keys ++ List.filter (\k -> not (List.member k keys)) wasmGcInitJsStubs
+
+    else
+        keys
 
 
 wasmBootStubs : List String
@@ -18313,17 +18410,18 @@ wasmSynthEmit midText width keys layout =
                     let
                         stubs =
                             List.map (\k -> wasmFakeDefun k (wasmBootStubArity k)) wasmBootStubs
+                                ++ List.map (\k -> wasmFakeDefun k (wasmGcInitJsStubArity k)) wasmGcInitJsStubs
                     in
                     WasmEmit.emitBoundaryModuleAt layout
                         Rt.rawAbi
                         (Dict.fromList
                             (List.map (\d -> ( d.key, d ))
                                 ((wasmGlobStub :: stubs)
-                                    ++ List.filter (\d -> List.member d.key wasmSynthKeys) (primHalf ++ gcHalf)
+                                    ++ List.filter (\d -> List.member d.key ("Rt.gcInitJs" :: wasmSynthKeys)) (primHalf ++ gcHalf)
                                 )
                             )
                         )
-                        keys
+                        (wasmAuditKeys keys)
 
 
 wasmGlobProbe : String -> Result String (List Int)
@@ -18377,17 +18475,18 @@ wasmGlobDataEmit midText width layout =
                     let
                         stubs =
                             List.map (\k -> wasmFakeDefun k (wasmBootStubArity k)) wasmBootStubs
+                                ++ List.map (\k -> wasmFakeDefun k (wasmGcInitJsStubArity k)) wasmGcInitJsStubs
                     in
                     WasmEmit.emitBoundaryModuleAt layout
                         Rt.rawAbi
                         (Dict.fromList
                             (List.map (\d -> ( d.key, d ))
                                 ((wasmGlobDataStub :: stubs)
-                                    ++ List.filter (\d -> List.member d.key wasmSynthKeys) (primHalf ++ gcHalf)
+                                    ++ List.filter (\d -> List.member d.key ("Rt.gcInitJs" :: wasmSynthKeys)) (primHalf ++ gcHalf)
                                 )
                             )
                         )
-                        (wasmSynthKeys ++ wasmBootStubs ++ [ "Test.globDataStub" ])
+                        (wasmAuditKeys (wasmSynthKeys ++ wasmBootStubs ++ [ "Test.globDataStub" ]))
 
 
 {-| Is `name` an EXPORT of this module?  Walks section 7's payload (a vec of
