@@ -229,7 +229,7 @@ compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLi
                                                                             typeCtlLit
                                                                             userModules
                                                                             groupSources
-                                                                            |> Result.andThen (\program -> emitSplit layout program entryKey)
+                                                                            |> Result.andThen (\program -> emitSplit layout rt.valParams program entryKey)
                                                                     )
                                                         )
                                             )
@@ -523,15 +523,15 @@ servedPrims =
 {-| THE SPLIT ITSELF: which half owns the entry, that half's reach from it, and
 the emission.
 -}
-emitSplit : RtLayout.ValLayout -> Program -> String -> Result String String
-emitSplit layout program entryKey =
+emitSplit : RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> Result String String
+emitSplit layout valParams program entryKey =
     if Set.member entryKey program.frontKeys then
-        emitFront layout program entryKey
+        emitFront layout valParams program entryKey
 
     else if Set.member entryKey (midKeys program) then
         reach program (midKeys program) entryKey []
             |> Result.map List.reverse
-            |> Result.andThen (emitWasm layout program entryKey)
+            |> Result.andThen (emitWasm layout valParams program entryKey)
 
     else
         Err ("wasm: unknown global referenced: " ++ entryKey)
@@ -547,8 +547,8 @@ lowered to wasm, not the JS transcription.  The edges the front end names are
 seeded after it, so a program that also calls a mid defun gets one module with
 both.
 -}
-emitFront : RtLayout.ValLayout -> Program -> String -> Result String String
-emitFront layout program entryKey =
+emitFront : RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> Result String String
+emitFront layout valParams program entryKey =
     case reachFront program entryKey [] [] of
         Err msg ->
             Err msg
@@ -565,7 +565,7 @@ emitFront layout program entryKey =
                             ordered =
                                 List.reverse reached
                         in
-                        WasmEmit.emitBoundaryModuleAt layout MidRt.rawAbi program.defuns ordered
+                        WasmEmit.emitBoundaryModuleAtWith layout valParams MidRt.rawAbi program.defuns ordered
                             |> Result.andThen
                                 (\bytes ->
                                     JsEmit.emitProgramWasm
@@ -686,8 +686,8 @@ bootSeeds =
 {-| The wasm half: the reached mid defuns as a module (exported by key) and the
 host block that instantiates it and calls the entry's export.
 -}
-emitWasm : RtLayout.ValLayout -> Program -> String -> List String -> Result String String
-emitWasm layout program entryKey keys =
+emitWasm : RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> List String -> Result String String
+emitWasm layout valParams program entryKey keys =
     case Dict.get entryKey program.defuns of
         Nothing ->
             Err ("wasm: unknown global referenced: " ++ entryKey)
@@ -709,7 +709,7 @@ emitWasm layout program entryKey keys =
                     )
 
             else
-                WasmEmit.emitModuleAt layout MidRt.rawAbi program.defuns keys
+                WasmEmit.emitModuleAtWith layout valParams MidRt.rawAbi program.defuns keys
                     |> Result.map (\bytes -> hostText (WasmBin.base64 bytes) entryKey)
 
 

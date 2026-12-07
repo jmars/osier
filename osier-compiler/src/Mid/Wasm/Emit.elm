@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitModuleAt, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
+module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitBoundaryModuleAtWith, emitModuleAt, emitModuleAtWith, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -360,6 +360,16 @@ word is still refused by name at `emitWith` until the value-model port lands
 -}
 emitModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitModuleAt layout =
+    emitWith layout False Dict.empty
+
+
+{-| The same module, WITH the runtime's declared parameter classes (`MidRt.Runtime`'s
+`valParams`) — the table the frame's `live` count and slot map are derived from.
+Kept as a separate entry so a caller that has no runtime in hand (TestMain's
+audits) keeps the all-`:val` default rather than inventing one.
+-}
+emitModuleAtWith : RtLayout.ValLayout -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitModuleAtWith layout =
     emitWith layout False
 
 
@@ -369,6 +379,13 @@ PROGRAM at word32 is refused by name in `emitWith`.
 -}
 emitBoundaryModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitBoundaryModuleAt layout =
+    emitWith layout True Dict.empty
+
+
+{-| `emitBoundaryModuleAt` with the parameter-class table (see `emitModuleAtWith`).
+-}
+emitBoundaryModuleAtWith : RtLayout.ValLayout -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitBoundaryModuleAtWith layout =
     emitWith layout True
 
 
@@ -379,8 +396,8 @@ from the same set (`s.c.abi` in `Mid.Qbe.Lower.isRawWordExp`).  Passing it in
 rather than re-deriving it is the same rule the rest of this module follows: the
 runtime is the one place that knows its own calling convention.
 -}
-emitWith : RtLayout.ValLayout -> Bool -> Set String -> Dict String Defun -> List String -> Result String Bytes
-emitWith layout boundary rawAbiKeys defuns keys =
+emitWith : RtLayout.ValLayout -> Bool -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitWith layout boundary valParamClasses rawAbiKeys defuns keys =
     case sequence (List.map (lookup defuns) keys) of
         Err msg ->
             Err msg
@@ -639,6 +656,7 @@ emitWith layout boundary rawAbiKeys defuns keys =
                                 else
                                     Nothing
                             , rawAbi = rawAbiKeys
+                            , valParams = valParamClasses
                             , table = Dict.empty
                             , types = Dict.empty
                             , layout = layout
@@ -1357,9 +1375,18 @@ frameSlotStore fx slot value =
 
 
 {-| THE ENTRY: `tmp = cursor - size`, the floor check, the header, the chain
-link and the parameter stores.  `tmp` is a local ABOVE every body local. -}
-framePushBytes : Fx -> Int -> Int -> Int -> Bytes
-framePushBytes fx tmp arity slots =
+link and the parameter stores.  `tmp` is a local ABOVE every body local.
+
+GC U5: `stored` is the SCANNED parameters only — `(local index, slot)` for each
+`:val` parameter, in slot order.  A scalar-class parameter (`word`/`int`/`bool`/
+`float`/`*T`) is deliberately NOT stored: the frame is a root array the walker
+reads as VALUES, and a raw word there is either ignored (tags 0 and 2..6) or the
+walker's own named die (tag 7).  It needs no root — a scalar-class argument can
+only hold a word the collector neither moves nor frees (`Mid.Rt.valParamsTable`'s
+doc says exactly that).
+-}
+framePushBytes : Fx -> Int -> List ( Int, Int ) -> Int -> Bytes
+framePushBytes fx tmp stored slots =
     if frameOn fx then
         let
             size =
@@ -1388,9 +1415,18 @@ framePushBytes fx tmp arity slots =
                     Nothing ->
                         []
                 )
-            , store32 (lget tmp) (i32c slots)
-            , store32 (off (lget tmp) frameNextOffset) (load32 (frameHeadAt fx))
-            , store32 (frameHeadAt fx) (w32 (lget tmp))
+            , -- THE HEADER IS A MACHINE WORD, and the walker reads it as one:
+              -- `gcMarkRoots` does `wload(f, 0)` / `wload(f, 1)`, and `wload` is
+              -- `RawWordLoad UnitMachine` — 8 BYTES AT BOTH WIDTHS (`unitBytes`).
+              -- Storing the count and the chain link with `store32` left the upper
+              -- half of each word as whatever the previous frame's slot wrote
+              -- there, so the walker read a `live` count of `n | garbage << 32`
+              -- and scanned straight past the frame into the region (MEASURED:
+              -- `qbe-rt: midgc: unknown value tag in mark walk` on ANY fixture
+              -- under OSIER_JS_GC_STRESS=1, including `main = 7`).
+              store64 (lget tmp) (i64c slots)
+            , store64 (off (lget tmp) frameNextOffset) (load64 (frameHeadAt fx))
+            , store64 (frameHeadAt fx) (lget tmp)
             , -- THE CURSOR MOVES BEFORE THE PARAMETER STORES: `frameSlotStore`
               -- addresses the frame through the GLOBAL, so a store emitted
               -- before this line would land in the PARENT's frame (or, at the
@@ -1399,7 +1435,8 @@ framePushBytes fx tmp arity slots =
               -- case` because a block header was overwritten).
               lget tmp
             , gset frameCursorGlobal
-            , List.concat (List.map (\i -> frameSlotStore fx i (lget i)) (List.range 0 (arity - 1)))
+            , List.concat (List.map (\i -> frameSlotStore fx i (i64c 0)) (List.range 0 (slots - 1)))
+            , List.concat (List.map (\( i, slot ) -> frameSlotStore fx slot (lget i)) stored)
             ]
 
     else
@@ -1416,9 +1453,9 @@ framePopBytes fx slots =
             size =
                 frameHeaderBytes + frameSlotStride fx * slots
         in
-        store32
+        store64
             (frameHeadAt fx)
-            (load32 (off (gget frameCursorGlobal) frameNextOffset))
+            (load64 (off (gget frameCursorGlobal) frameNextOffset))
             ++ gget frameCursorGlobal
             ++ i64c size
             ++ [ 0x7C ]
@@ -1431,6 +1468,32 @@ framePopBytes fx slots =
 frameSlotOf : St -> Int -> Maybe Int
 frameSlotOf st id =
     Dict.get id st.slots
+
+
+{-| GC U5: THE DECLARED PARAMETER CLASSES for one defun, as one flag per
+parameter — `True` for a `:val` (a possible heap reference) and `False` for the
+scalar classes.  A key the table does not know, or a table whose arity disagrees
+with the defun's, is ALL-`:val`: the conservative direction is to root a word the
+walker may die on, never to drop a reference it would have kept — and a dropped
+root is silent.
+-}
+valParamFlags : Fx -> String -> Int -> List Bool
+valParamFlags fx key arity =
+    case Dict.get key fx.valParams of
+        Just flags ->
+            if List.length flags == arity then
+                flags
+
+            else
+                List.repeat arity True
+
+        Nothing ->
+            List.repeat arity True
+
+
+valAt : List Bool -> Int -> Bool
+valAt flags i =
+    Maybe.withDefault True (List.head (List.drop i flags))
 
 
 {-| GC U4/PART A: THE JS LANE'S REGION LAYOUT — computed HERE and nowhere else.
@@ -4929,6 +4992,15 @@ type alias Fx =
     , cells : Int
     , depth : Maybe Int
     , rawAbi : Set String
+    , -- GC U5 (this unit): THE DECLARED PARAMETER CLASSES (`Mid.Rt.valParamsTable`),
+      -- per key and per position: True for a `:val` parameter — a possible heap
+      -- REFERENCE, which the module frame must mirror into a SCANNED slot — and
+      -- False for the scalar classes (`word`/`int`/`bool`/`float`/`*T`), whose
+      -- word the walker must never read: `Rt.gcMarkValue` DIES on tag 7
+      -- ("unknown value tag in mark walk"), and a `word` parameter is exactly
+      -- where such a word comes from.  A key absent from this dict is all-`:val`
+      -- (the safe default, and what every front-end defun is).
+      valParams : Dict String (List Bool)
     , -- W8b: TABLE SLOT for every name a `RawSym` may bake in — the reached
       -- defuns by key, then the synthesized dispatchers by name.  An empty table
       -- is a module emitted without one (W1's mode), and `RawSym`/`RawCallAgg`
@@ -4985,6 +5057,10 @@ type alias St =
       -- AFTER the body is built and prepended to it.
       slots : Dict Int Int
     , nextSlot : Int
+    , -- GC U5: THE `:val` PARAMETERS' (local index, slot) pairs, for the SELF-TAIL
+      -- rewrite: a saturated self-call rewrites the parameters, and the frame's
+      -- copies of the scanned ones have to be refreshed with them (`emitSelfTail`).
+      paramSlots : List ( Int, Int )
     }
 
 
@@ -5026,16 +5102,33 @@ letStepSt st st1 binder value =
     let
         idx =
             st1.next
+
+        raw =
+            isRawWordExp st.fx st.rawWords value
     in
     { st1
         | next = idx + 1
         , index = Dict.insert binder.id idx st1.index
         , names = Dict.insert binder.name idx st1.names
-        , slots = Dict.insert binder.id st1.nextSlot st1.slots
-        , nextSlot = st1.nextSlot + 1
+        , -- GC U5: A RAW-WORD BINDER TAKES NO SLOT.  The frame is a root array the
+          -- walker reads as Values; `isRawWordExp` is the same judgment `condClass`
+          -- reads, so a binder this emitter already knows is a bare word is one the
+          -- collector cannot use and must not scan (see `framePushBytes`).
+          slots =
+            if raw then
+                st1.slots
+
+            else
+                Dict.insert binder.id st1.nextSlot st1.slots
+        , nextSlot =
+            if raw then
+                st1.nextSlot
+
+            else
+                st1.nextSlot + 1
         , tail = st.tail
         , rawWords =
-            if isRawWordExp st.fx st.rawWords value then
+            if raw then
                 Dict.insert binder.id () st1.rawWords
 
             else
@@ -5078,6 +5171,23 @@ emitFuncFromTree fx defun =
                 arity =
                     List.length lambda.params
 
+                -- GC U5: WHICH PARAMETERS ARE ROOTS.  A `:val` parameter may hold
+                -- a heap reference, so it takes a SCANNED frame slot; a scalar
+                -- one is not stored at all (see `framePushBytes`).  The slot map
+                -- is dense over the scanned parameters, so `live` is exactly the
+                -- number of Values the frame holds.
+                paramFlags =
+                    valParamFlags fx defun.key arity
+
+                storedParams =
+                    List.indexedMap (\i b -> ( b, i )) lambda.params
+                        |> List.filter (\( _, i ) -> valAt paramFlags i)
+                        |> List.map (\( b, i ) -> { binder = b, local = i, slot = 0 })
+                        |> List.indexedMap (\slot p -> { p | slot = slot })
+
+                paramsById =
+                    Dict.fromList (List.map (\p -> ( p.binder.id, p.slot )) storedParams)
+
                 st0 =
                     { next = arity
                     , index = Dict.fromList (List.indexedMap (\i b -> ( b.id, i )) lambda.params)
@@ -5089,8 +5199,11 @@ emitFuncFromTree fx defun =
                     , selfArity = arity
                     , rawWords = Dict.empty
                     , names = Dict.fromList (List.indexedMap (\i b -> ( b.name, i )) lambda.params)
-                    , slots = Dict.empty
-                    , nextSlot = arity
+                    , slots = paramsById
+                    , nextSlot = Dict.size paramsById
+                    , paramSlots =
+                        List.map (\( i, slot ) -> ( i, slot ))
+                            (List.indexedMap (\i p -> ( p.local, i )) storedParams)
                     }
             in
             emitExp st0 lambda.body
@@ -5098,7 +5211,7 @@ emitFuncFromTree fx defun =
                     (\( bodyBytes, st1 ) ->
                         let
                             loops =
-                                hasSelfTail defun.key lambda.body
+                                hasSelfTail defun.key arity lambda.body
 
                             core =
                                 if loops then
@@ -5160,7 +5273,9 @@ emitFuncFromTree fx defun =
                                 if frameOnHere then
                                     ( 2
                                     , guardForFx fx
-                                        ++ framePushBytes fx frameTmp arity frameSlots
+                                        ++ framePushBytes fx frameTmp
+                                            (List.indexedMap (\slot p -> ( p.local, slot )) storedParams)
+                                            frameSlots
                                         ++ core
                                         ++ lset st1.next
                                         ++ (case fx.depth of
@@ -5400,23 +5515,36 @@ marks a non-tail occurrence (and anything inside an argument/operand is not a
 tail position by construction), so the walk stops at `NoTail` and descends only
 through the forms whose body IS the tail: `Let`'s body and both `If` branches.
 -}
-hasSelfTail : String -> Exp -> Bool
-hasSelfTail key exp =
+hasSelfTail : String -> Int -> Exp -> Bool
+hasSelfTail key arity exp =
     case exp of
         NoTail _ ->
             False
 
         Let block ->
-            hasSelfTail key block.body
+            hasSelfTail key arity block.body
 
         If block ->
-            hasSelfTail key block.thenBranch || hasSelfTail key block.elseBranch
+            hasSelfTail key arity block.thenBranch || hasSelfTail key arity block.elseBranch
 
         App app ->
             case app.fn of
                 GRef ref ->
                     ref.key == key
 
+                _ ->
+                    False
+
+        -- A WORD-ABI self-call (`return call Rt.x(i + 1)`) is a `RawCall`, not an
+        -- `App`, and it is the shape every one of the runtime's recursive
+        -- walkers is written in — so a body that recurses only that way is one
+        -- the loop wrapper has to be emitted for (`RawCall` below is the site
+        -- that branches to it).
+        Unsafe (RawCall r) ->
+            r.sym == key && List.length r.args == arity
+
+        Unsafe (RawTailCall r) ->
+            case r.target of
                 _ ->
                     False
 
@@ -5715,9 +5843,9 @@ emitSelfTail st args =
                             slots
                         )
                     ++ List.concat
-                        (List.indexedMap
-                            (\i _ -> frameSlotStore st.fx i (lget i))
-                            slots
+                        (List.map
+                            (\( local, slot ) -> frameSlotStore st.fx slot (lget local))
+                            st.paramSlots
                         )
                     ++ [ 0x0C ]
                     ++ Bin.u32 (st.blocks + 2 * List.length st.loopBases)
@@ -7582,20 +7710,36 @@ emitUnsafe st node =
         -- key with no function index here is a dangling reference and is
         -- refused by name.
         RawCall r ->
-            case Dict.get r.sym st.fx.funcs of
-                Nothing ->
-                    refuse
-                        ("the call to "
-                            ++ r.sym
-                            ++ " (not a defun of the emitted module — the reach and the RawCall edge disagree)"
-                        )
+            -- SELF-TAIL, WORD ABI.  `Mid.Rt`'s recursive walkers (`gcMarkRoots`,
+            -- `gcMarkValuesTab`, `gcScanValueArray`, `gcClearClasses`, `gcDrain`,
+            -- `gcSweep`) are written `return call Rt.x(i + 1)`, and a `word`-ABI
+            -- call lowers to THIS node, not to `App`: before this arm existed the
+            -- self-tail rewrite above only ever saw a front-end `App`, so every
+            -- one of those walkers was a REAL wasm recursion — and the walkers
+            -- nest per root, per slot, per heap class, so the depth guard fired
+            -- on any program that collected (MEASURED: the js door died here at
+            -- the pinned 2000 frames, and `stackLimit` 200000 did not save it).
+            -- The rewrite is the same one `App` uses: evaluate the arguments into
+            -- fresh locals, assign the parameters, restore the chain and `br`
+            -- back to the loop.
+            if r.sym == st.selfKey && st.tail && List.length r.args == st.selfArity then
+                emitSelfTail st r.args
 
-                Just idx ->
-                    emitExps st r.args
-                        |> Result.map
-                            (\( argBytes, st1 ) ->
-                                ( List.concat argBytes ++ callIdx idx, st1 )
+            else
+                case Dict.get r.sym st.fx.funcs of
+                    Nothing ->
+                        refuse
+                            ("the call to "
+                                ++ r.sym
+                                ++ " (not a defun of the emitted module — the reach and the RawCall edge disagree)"
                             )
+
+                    Just idx ->
+                        emitExps st r.args
+                            |> Result.map
+                                (\( argBytes, st1 ) ->
+                                    ( List.concat argBytes ++ callIdx idx, st1 )
+                                )
 
         -- W7a: the UNARY word ops.  Each is a narrowing plus one i32 op and a
         -- widening — `Mid.Qbe.Lower`'s `RawUn` arm, instruction for
