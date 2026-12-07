@@ -518,7 +518,7 @@ loadUserMids rt sources =
                     -- `if (<val binder>)` conditions would be refused.
                     let
                         users =
-                            List.drop 1 resolved
+                            List.map (withRuntimeExterns rt.decls) (List.drop 1 resolved)
 
                         userExterns =
                             Dict.fromList
@@ -531,6 +531,62 @@ loadUserMids rt sources =
                             Dict.union userExterns rt.exportedTypes
                     in
                     sequence (List.map (MidRt.checkLowerUserModuleAt rt.wordWidth externs) users)
+
+
+{-| THE RUNTIME'S C SYMBOLS ARE THE GROUP'S (S4c): every `extern` declaration
+`runtime.mid` carries is added to each user module's `decls` — unless the module
+declares that symbol itself, in which case the module's OWN declaration wins and
+nothing is added (J3's "the declaration wins", and R-06 would refuse a second
+one).
+
+WHY `decls` AND NOT A GROUP TABLE.  The checker's `ffi` table AND the lowerer's
+`externSig` are both `Check.ffiTable module_.decls` — one input, two readers, so
+a call site cannot be type-checked against one signature and emitted with
+another (cffi U2's one-table property).  A second, group-level extern table
+consulted by the checker alone would be exactly that skew.  This is the same
+mechanism the type resolver uses (`augmentModule`): the injected DECLARATION
+rides the module, and every consumer derives from it.
+
+THE EFFECT AT A SITE is what the unit is for: `rawcall sqrt(x)` in a user `.mid`
+used to refuse `rawcall symbol 'sqrt' is in no signature table` (J3 — the symbol
+is a runtime extern, not a `rawcallArity` row, and R-08 forbids it being both),
+so a module had to restate the C prototype to call a symbol the runtime had
+already declared.  Now the runtime's declaration is reachable from the group,
+with its WIDTHS — an `f64` parameter is still an `f64` parameter, so the checker
+and the emitter see the one signature the runtime declared.
+-}
+withRuntimeExterns : List RtAst.Decl -> MidRt.ParsedUserModule -> MidRt.ParsedUserModule
+withRuntimeExterns runtimeDecls m =
+    let
+        externName : RtAst.Decl -> Maybe String
+        externName d =
+            case d of
+                RtAst.ExternDecl e ->
+                    Just e.name
+
+                _ ->
+                    Nothing
+
+        declared =
+            List.filterMap externName m.decls
+
+        fresh =
+            List.filterMap
+                (\d ->
+                    case externName d of
+                        Just n ->
+                            if List.member n declared then
+                                Nothing
+
+                            else
+                                Just d
+
+                        Nothing ->
+                            Nothing
+                )
+                runtimeDecls
+    in
+    { m | decls = m.decls ++ fresh }
 
 
 -- ==================== cross-module TYPE imports (resolver) ====================

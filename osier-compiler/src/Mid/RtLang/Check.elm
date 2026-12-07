@@ -1,5 +1,6 @@
 module Mid.RtLang.Check exposing
     ( DefunSig
+    , EnumTable
     , PartCheck
     , StructTable
     , checkExports
@@ -8,6 +9,8 @@ module Mid.RtLang.Check exposing
     , checkModuleMidc
     , checkModulePartsMidc
     , checkProgram
+    , enumConstant
+    , enumsOf
     , externSig
     , ffiTable
     , fieldOffset
@@ -449,8 +452,9 @@ type alias StructTable =
 
 
 {-| The enum table: name -> (constant name -> value).  C-style named word
-constants; the `Enum.c` expression form is not yet in the grammar (A1
-builds and validates the table).
+constants; the `Enum.c` expression form is `enumConstant`'s (S4b) — it reads
+THIS table, so an imported enum (`export type Owner.E`, injected by the
+resolver) is usable exactly like a local one.
 -}
 type alias EnumTable =
     Dict String (Dict String Int)
@@ -2461,6 +2465,63 @@ duplicateConstantName entries =
 
             else
                 duplicateConstantName rest
+
+
+{-| (S4b) THE ENUM-CONSTANT FORM, as a value: `E.c` reads the entry's word, and
+`Owner.E.c` reads an enum another module exports (`export type Owner.E` — the
+resolver injects the declaration, so `enums` holds the dotted name).
+
+WHY A CANDIDATE, NOT A NODE.  The parser already reads a dotted token as its
+first segment plus one `EField` step per remaining segment (`Parse.firstSegment`,
+the B2 routing), so `E.c` arrives as `EField (EVar "E") "c"` — the SAME shape a
+struct field read has.  Which one it IS is a table question (J14 vs J13), and it
+is settled here so the checker and the lowerer cannot answer it differently:
+both call this function with their own `isBound` (a binder shadows the enum,
+exactly as it shadows a field).  A dotted chain whose HEAD is a binder is a
+field chain (`p.inner.f`) and answers `Nothing`.
+
+`Nothing` is also the answer for an unknown enum or entry, so the checker can
+tell the two apart by asking its OWN table (`enumAim`) and print the reason that
+is true: "enum 'E' has no constant 'c'" rather than "unbound name 'E'".
+-}
+enumConstant : EnumTable -> (String -> Bool) -> Exp -> Maybe Int
+enumConstant table isBound e =
+    case enumAim isBound e of
+        Just ( en, c ) ->
+            Maybe.andThen (Dict.get c) (Dict.get en table)
+
+        Nothing ->
+            Nothing
+
+
+{-| The SHAPE half of `enumConstant`: the candidate (enum name, constant name)
+an expression could be, or `Nothing` when the head is a BINDER (the ordinary
+field reading) or the chain is not a two-segment name with one entry.
+
+The enum name is built by append (`owner ++ "." ++ en`) because mid-c's
+selfhost subset has no `String.join`; a module name is one identifier, so an
+imported enum's name has exactly one dot and the two cases below are the whole
+grammar.
+-}
+enumAim : (String -> Bool) -> Exp -> Maybe ( String, String )
+enumAim isBound e =
+    case e of
+        EField (EVar en) c ->
+            if isBound en then
+                Nothing
+
+            else
+                Just ( en, c )
+
+        EField (EField (EVar owner) en) c ->
+            if isBound owner then
+                Nothing
+
+            else
+                Just ( owner ++ "." ++ en, c )
+
+        _ ->
+            Nothing
 
 
 {-| A struct's size in WORDS, from the table — the unit the LANGUAGE's
@@ -4688,6 +4749,28 @@ checkIndexStore ctx p i e =
                 )
 
 
+{-| J13's READ half — `p->f` / `p.f`: the field's class from the pointee struct's
+layout.  Extracted (S4b) so the enum-constant arm can fall through to it
+unchanged; the judgment is the one it always was.
+-}
+fieldReadAt : Ctx -> Exp -> String -> Result MidcError Type
+fieldReadAt ctx p f =
+    case structPointer ctx p of
+        Err msg ->
+            Err msg
+
+        Ok ( sname, info ) ->
+            case fieldTypeIn info.fields f of
+                Just fty ->
+                    Ok fty
+
+                Nothing ->
+                    Err
+                        (reject ctx "J13" ("struct '" ++ sname ++ "' has no field '" ++ f ++ "'") |> withTitle "UNKNOWN FIELD"
+                            |> withHint "spell a declared field"
+                        )
+
+
 {-| J13 — `p->f` / `p->f = e`: resolve the pointer expression to a struct
 pointer and return `(struct name, its layout)`.  Anything else is a loud
 reject (field access on a `*word`/`*val`/non-pointer).
@@ -6495,20 +6578,30 @@ checkExpAt ctx e =
                     checkBlock { ctx | scope = bindRoots ids ctx.scope, tailPos = False } block
 
         EField p f ->
-            case structPointer ctx p of
-                Err msg ->
-                    Err msg
-
-                Ok ( sname, info ) ->
-                    case fieldTypeIn info.fields f of
-                        Just fty ->
-                            Ok fty
-
+            -- (S4b) J14's EXPRESSION form: `E.c` / `Owner.E.c`.  The shape is
+            -- the one a field read has, so the TABLES decide — and this arm is
+            -- first because the ordinary reading of an enum constant would
+            -- refuse the head as an unbound name.
+            case enumAim (\n -> Dict.member n ctx.scope) (EField p f) of
+                Just ( en, c ) ->
+                    case Dict.get en ctx.env.enums of
                         Nothing ->
-                            Err
-                                (reject ctx "J13" ("struct '" ++ sname ++ "' has no field '" ++ f ++ "'") |> withTitle "UNKNOWN FIELD"
-                                    |> withHint "spell a declared field"
-                                )
+                            fieldReadAt ctx p f
+
+                        Just entries ->
+                            case Dict.get c entries of
+                                Just _ ->
+                                    Ok TWord
+
+                                Nothing ->
+                                    Err
+                                        (reject ctx "J14" ("enum '" ++ en ++ "' has no constant '" ++ c ++ "'")
+                                            |> withTitle "UNKNOWN CONSTANT"
+                                            |> withHint "spell a constant this enum declares, or fix the enum's name"
+                                        )
+
+                Nothing ->
+                    fieldReadAt ctx p f
 
         EIndex p i ->
             case checkExp ctx p of

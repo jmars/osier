@@ -172,12 +172,14 @@ is the MODULE's `-> float` defun keys (F10: the surface mirror of
 is the defun's declared result class (B1: the `return` site needs it to know
 whether a bool operand goes through the bool→val BOX).
 
-`structTable`/`valFields` are the two DERIVED tables `lowerAll` builds ONCE per
-file (w659): the layout table every field/size read answers from, and the
-val-class field words `structRootPushes` roots.  They are derived from `decls`
-by `Check.structTable`/`Check.structValFieldWords`, i.e. by the same
-`Check.layoutOf` rule — carrying them is a cache of that rule, never a second
-one (a reader that goes back through `decls` re-derives the layout per access).
+`structTable`/`valFields`/`enums` are the DERIVED tables `lowerAll` builds ONCE
+per file (w659): the layout table every field/size read answers from, the
+val-class field words `structRootPushes` roots, and (S4b) the enum table an
+`E.c` constant reads.  They are derived from `decls` by
+`Check.structTable`/`Check.structValFieldWords`/`Check.enumsOf`, i.e. by the
+same rules the checker enforced — carrying them is a cache of those rules,
+never a second one (a reader that goes back through `decls` re-derives the
+layout per access).
 -}
 type alias St =
     { key : String
@@ -187,6 +189,7 @@ type alias St =
     , types : Dict String Ast.Type
     , decls : List Decl
     , structTable : Check.StructTable
+    , enums : Check.EnumTable
     , valFields : Dict String (List Int)
     , floatRet : Set String
     , ret : Ast.Type
@@ -809,31 +812,37 @@ lowerAll width decls floatRet acc program =
 
         valFields =
             Check.structValFieldWords decls
+
+        -- (S4b) the enum table an `E.c` constant reads.  `enumsOf` refuses a
+        -- duplicate constant inside one enum (J14) and the checker already ran,
+        -- so a file that reaches the lowerer cannot be that `Err`.
+        enums =
+            Result.withDefault Dict.empty (Check.enumsOf decls)
     in
-    lowerDefuns width decls structs valFields floatRet acc program
+    lowerDefuns width decls structs enums valFields floatRet acc program
 
 
-lowerDefuns : Int -> List Decl -> Check.StructTable -> Dict String (List Int) -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
-lowerDefuns width decls structs valFields floatRet acc program =
+lowerDefuns : Int -> List Decl -> Check.StructTable -> Check.EnumTable -> Dict String (List Int) -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
+lowerDefuns width decls structs enums valFields floatRet acc program =
     case program of
         [] ->
             Ok (List.reverse acc)
 
         d :: rest ->
-            case lowerDefun width decls structs valFields floatRet d of
+            case lowerDefun width decls structs enums valFields floatRet d of
                 Err msg ->
                     Err msg
 
                 Ok idef ->
-                    lowerDefuns width decls structs valFields floatRet (idef :: acc) rest
+                    lowerDefuns width decls structs enums valFields floatRet (idef :: acc) rest
 
 
 {-| L3's defun shape, identical to the DSL's `lam` (RtPrims.elm:388-393):
 params are binders with ids 1..n in order (the DSL's `p1..p5` convention),
 the body is the block's lowered value.
 -}
-lowerDefun : Int -> List Decl -> Check.StructTable -> Dict String (List Int) -> Set String -> Ast.Defun -> Result MidcError Defun
-lowerDefun width decls structs valFields floatRet d =
+lowerDefun : Int -> List Decl -> Check.StructTable -> Check.EnumTable -> Dict String (List Int) -> Set String -> Ast.Defun -> Result MidcError Defun
+lowerDefun width decls structs enums valFields floatRet d =
     let
         params =
             paramBinders 1 d.params
@@ -846,6 +855,7 @@ lowerDefun width decls structs valFields floatRet d =
             , types = paramTypes d.params
             , decls = decls
             , structTable = structs
+            , enums = enums
             , valFields = valFields
             , floatRet = floatRet
             , ret = d.ret
@@ -2298,38 +2308,47 @@ lowerExp st e =
                             Ok ( restoreScope st st2, Unsafe (WithRoots { binders = binders, body = body }) )
 
         Ast.EField p f ->
-            -- A2: `p->f` IS the `wload(p, off)` spelling (plan §3 — the
-            -- one-node property the whole arc is cheap on).  A word/pointer
-            -- field -> `RawWordLoad { ptr = p, index = Lit off , unit = UnitMachine}`; a `val`
-            -- field -> `RawVecLoad { vec = p, index = Lit off }` (the 5-word
-            -- `vecload` contract — the field offset is a word offset, so the
-            -- backend's `elemAddr` lands on `p + 40*off`, exactly the inline
-            -- val slot).
-            case resolvePointee st p of
-                Err msg ->
-                    Err msg
+            -- (S4b) an ENUM CONSTANT is a word literal, not a load: `E.c` and
+            -- `Owner.E.c` arrive in this shape (the parser's dotted-token
+            -- routing), and `Check.enumConstant` — the SAME function the
+            -- checker accepted the site with — says which one this is.
+            case Check.enumConstant st.enums (\n -> Dict.member n st.scope) (Ast.EField p f) of
+                Just v ->
+                    Ok ( st, Lit (LNumber v) )
 
-                Ok (PStruct sname) ->
-                    case fieldInfo st sname f of
+                Nothing ->
+                    -- A2: `p->f` IS the `wload(p, off)` spelling (plan §3 — the
+                    -- one-node property the whole arc is cheap on).  A word/pointer
+                    -- field -> `RawWordLoad { ptr = p, index = Lit off , unit = UnitMachine}`; a `val`
+                    -- field -> `RawVecLoad { vec = p, index = Lit off }` (the 5-word
+                    -- `vecload` contract — the field offset is a word offset, so the
+                    -- backend's `elemAddr` lands on `p + 40*off`, exactly the inline
+                    -- val slot).
+                    case resolvePointee st p of
                         Err msg ->
                             Err msg
 
-                        Ok ( off, fld ) ->
-                            case lowerExp st p of
+                        Ok (PStruct sname) ->
+                            case fieldInfo st sname f of
                                 Err msg ->
                                     Err msg
 
-                                Ok ( st1, p1 ) ->
-                                    Ok ( st1, fieldLoad fld p1 off )
+                                Ok ( off, fld ) ->
+                                    case lowerExp st p of
+                                        Err msg ->
+                                            Err msg
 
-                Ok pty ->
-                    Err
-                        (internal st "field access (`p->f`)"
-                            ("needs a struct pointer, got *"
-                                ++ ptyStr pty
-                                ++ " — Check J13 must reject it first"
-                            )
-                        )
+                                        Ok ( st1, p1 ) ->
+                                            Ok ( st1, fieldLoad fld p1 off )
+
+                        Ok pty ->
+                            Err
+                                (internal st "field access (`p->f`)"
+                                    ("needs a struct pointer, got *"
+                                        ++ ptyStr pty
+                                        ++ " — Check J13 must reject it first"
+                                    )
+                                )
 
         Ast.EIndex p i ->
             -- A2: `p[i]` — the index scaled by the pointee family.  `*word`:
