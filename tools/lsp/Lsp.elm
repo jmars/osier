@@ -1,10 +1,10 @@
 module Lsp exposing (main)
 
--- THE OSIER LANGUAGE SERVER, STAGE 1 (the front end alone).  An OSIER program
--- on the CEK/effect host (`Platform.program`): it speaks LSP JSON-RPC over
--- stdio byte-exactly, writes each document to a temp file, hands the PATH to a
--- check-server peer (S1: tools/lsp/mock-check.sh) and frames the peer's ONE
--- diagnostic line back inside `textDocument/publishDiagnostics`.
+-- THE OSIER LANGUAGE SERVER, STAGE 3 (the front end on the SPAWNED session).
+-- An OSIER program on the CEK/effect host (`Platform.program`): it speaks LSP
+-- JSON-RPC over stdio byte-exactly, writes each document to a temp file and
+-- hands the PATH to ONE check-server child that it started at boot and keeps
+-- for the whole session (S3's seat: Io.spawn / Io.ask / Io.stdinReady).
 --
 -- WHY THE READER LOOKS LIKE THIS — each shape below is a filed wall (the
 -- F-items in the unit's report), not a preference:
@@ -14,13 +14,24 @@ module Lsp exposing (main)
 --     Content-Length frame is byte-counted, so it is read with `readByte` — the
 --     line seat CANNOT delimit it: MEASURED, a line-reader sits one frame behind
 --     because a body that does not end at 0x0A never finishes a line.
---   * there is no spawn-with-a-pipe seat, so the handoff is one `Io.exec` per
---     request (`sh -c '"$0" "$1"' <peer> <tmp>`, the Shen tagged plan built
---     with Plan.cons/str/sym/nil, exactly like tests/elm-fixtures/exechost.elm).
+--   * the peer is ONE spawned child (S3's `Io.spawn`, the F-E seat), so a
+--     request is one `Io.ask` round trip: write `Q<path>` + newline to the
+--     child's stdin, read ONE line of its stdout.  The per-request path (one
+--     `Io.exec` per keystroke, ~39 s of corpus check each time) stays behind
+--     OSIER_LSP_PER_REQUEST=1 as the documented fallback.
 --   * a `Platform.program` has no quiet exit: Rt.main prints the final MODEL on
 --     stdout and then exits 0 (osier-compiler/runtime-roots.mid, the program
 --     arm).  The model here is "" and the gate knows those three bytes are
 --     there; the last frame of the session is still byte-exact.
+--
+-- COALESCING: a client sends one `didChange` per keystroke, so a burst can
+-- arrive while one check is in flight.  The front end DRAINS every frame
+-- already sitting on stdin (`Io.stdinReady`, a zero-timeout poll) while it
+-- belongs to the same document — the latest text wins — and only THEN writes
+-- the temp file and spends ONE `Io.ask` on the result (write-before-drain was
+-- MEASURED wrong: the peer hashed the first edit of the burst).  The first
+-- frame that is not that document is CARRIED in the continuation and handled
+-- after the answer, so nothing is dropped and the client's order is unchanged.
 --
 -- The state machine is CONTINUATION-PASSING: the reader/check/responder chain
 -- is one Task that never completes until `exit`, and the reader's state lives
@@ -30,16 +41,56 @@ type Msg
     = Ended
 
 
+-- THE SESSION: the spawned peer's pid (0 = none: per-request mode or a spawn
+-- that failed), the peer's path, THIS process's temp file, and which mode.
+type alias Sess =
+    { pid : Int
+    , peer : String
+    , tmp : String
+    , perRequest : Bool
+    }
+
+
 main =
     Platform.program { init = init, update = update, subscriptions = \_ -> Sub.none }
 
 
 init () =
-    ( "", Task.perform (\_ -> Ended) (readFrame ()) )
+    ( "", Task.perform (\_ -> Ended) (boot ()) )
 
 
 update msg model =
     ( model, Cmd.none )
+
+
+-- ============================== THE BOOT ==============================
+-- One spawn for the whole session, BEFORE the first frame is read, so the
+-- check server's one-off corpus load overlaps the client's own `initialize`
+-- instead of the first keystroke (the plan's Q2/R2).
+boot _ =
+    Task.andThen
+        (\mode -> Task.andThen (\peer -> bootWith mode peer) (Io.getenv "OSIER_LSP_MOCK"))
+        (Io.getenv "OSIER_LSP_PER_REQUEST")
+
+
+bootWith mode peer =
+    Task.andThen
+        (\pid ->
+            let
+                s =
+                    { pid = pid
+                    , peer = peer
+                    , tmp = tmpPath pid
+                    , perRequest = mode == "1"
+                    }
+            in
+            if s.perRequest || peer == "" then
+                readFrame s ""
+
+            else
+                Task.andThen (\child -> readFrame { s | pid = child } "") (Io.spawn (planFor peer))
+        )
+        Io.getpid
 
 
 -- ============================ THE FRAME READER ============================
@@ -51,14 +102,21 @@ update msg model =
 -- blank line).  The byte prim `readByte stdin` reads exactly ONE byte and
 -- answers -1 at EOF, so the frame boundary is exact and the EOF signal is real;
 -- the price is one read(2) per byte, filed as the read-N seat requirement.
+--
+-- `readFrameBody` answers ONE body (or "" at EOF) and DISPATCHES NOTHING, which
+-- is what lets the coalescer drain frames without answering them.
 
-readFrame _ =
+readFrame sess carry =
+    Task.andThen (\body -> if body == "" then finish () else handleFrame sess carry body) (readFrameBody ())
+
+
+readFrameBody _ =
     let
         hdr = headerText []
     in
     if hdr == "" then
         -- EOF at a frame boundary: the client is gone (or sent `exit`).
-        finish ()
+        Task.succeed ""
 
     else
         let
@@ -67,10 +125,10 @@ readFrame _ =
         if need <= 0 then
             -- no usable Content-Length: nothing can delimit the frame, so
             -- resynchronise on the next header block.
-            readFrame ()
+            readFrameBody ()
 
         else
-            handleFrame (readN need [])
+            Task.succeed (readN need [])
 
 
 -- The header block, as text, terminator included.  "" means EOF before a byte.
@@ -156,77 +214,160 @@ readN n acc =
 
 -- ============================== THE DISPATCH ==============================
 
-handleFrame body =
+handleFrame sess carry body =
     let
         sc = scanBody body
     in
     if sc.method == "initialize" then
-        thenContinue (frame (response sc.id capabilities))
+        thenContinue sess carry (frame (response sc.id capabilities))
 
     else if sc.method == "shutdown" then
-        thenContinue (frame (response sc.id "null"))
+        thenContinue sess carry (frame (response sc.id "null"))
 
     else if sc.method == "exit" then
         finish ()
 
     else if sc.method == "textDocument/didOpen" then
-        checkDocument sc
+        checkDocument sess carry sc
 
     else if sc.method == "textDocument/didChange" then
-        checkDocument sc
+        checkDocument sess carry sc
 
     else if sc.method == "textDocument/didClose" then
         if sc.uri == "" then
-            readFrame ()
+            readFrame sess carry
 
         else
-            thenContinue (frame (diagNotification sc.uri "[]"))
+            thenContinue sess carry (frame (diagNotification sc.uri "[]"))
 
     else if sc.id == "" then
         -- `initialized`, `$/...`: notifications are answered with silence.
         -- A body that is not an object at all is a JSON-RPC parse error.
         if startsBrace body then
-            readFrame ()
+            readFrame sess carry
 
         else
-            thenContinue (frame (errorResponse "null" -32700 "parse error"))
+            thenContinue sess carry (frame (errorResponse "null" -32700 "parse error"))
 
     else
-        thenContinue (frame (errorResponse sc.id -32601 "method not found"))
+        thenContinue sess carry (frame (errorResponse sc.id -32601 "method not found"))
 
 
 -- `thenContinue` writes ONE ALREADY-FRAMED payload (every caller passes
--- `frame ...`), then reads the next frame.
-thenContinue framed =
-    Task.andThen (\_ -> readFrame ()) (Io.writeString framed)
+-- `frame ...`), then handles the CARRIED frame if there is one, else reads the
+-- next one.  The carry exists so a coalescer's drain never loses a frame it
+-- read but did not answer.
+thenContinue sess carry framed =
+    Task.andThen
+        (\_ ->
+            if carry == "" then
+                readFrame sess ""
+
+            else
+                handleFrame sess "" carry
+        )
+        (Io.writeString framed)
 
 
--- One document in, one diagnostics line out: temp file + the peer's stdout.
-checkDocument sc =
+-- One document in, one diagnostics line out.  THE TEMP FILE IS WRITTEN LAST,
+-- with the FINAL text: coalescing happens first (below), because a file
+-- written before the drain holds the FIRST edit of the burst while the ask
+-- names the last — MEASURED: every burst answered with the first document's
+-- digest until the write moved after the coalescer.
+checkDocument sess carry sc =
     if not sc.hasText then
-        readFrame ()
+        readFrame sess carry
+
+    else if sess.perRequest then
+        -- THE FALLBACK (OSIER_LSP_PER_REQUEST=1): one `Io.exec` per request —
+        -- the landed S1 path.  Correct, and it pays the corpus check every
+        -- time (~39 s MEASURED); it is what a peer without a session mode (or
+        -- a spawn that failed) falls back to.
+        if sess.peer == "" then
+            thenContinue sess carry (frame (diagNotification sc.uri (failed "no check server: OSIER_LSP_MOCK is unset")))
+
+        else
+            Task.andThen (\_ -> perRequestRun sess carry sc) (Io.writeFile sess.tmp sc.text)
+
+    else if sess.pid == 0 then
+        -- NO SESSION (the boot spawn failed, or a previous one died): try ONE
+        -- fresh spawn on this request, so a transient failure does not brick
+        -- the server for the rest of the session; if it fails again, say so by
+        -- name instead of silently returning no diagnostics.
+        Task.andThen
+            (\child ->
+                if child == 0 then
+                    thenContinue sess carry (frame (diagNotification sc.uri (failed "check server: could not start (Io.spawn answered 0)")))
+
+                else
+                    coalesce { sess | pid = child } carry sc
+            )
+            (Io.spawn (planFor sess.peer))
 
     else
-        Task.andThen (\pid -> checkWrite sc (tmpPath pid)) Io.getpid
+        coalesce sess carry sc
 
 
-checkWrite sc tmp =
-    Task.andThen (\_ -> checkEnv sc tmp) (Io.writeFile tmp sc.text)
+perRequestRun sess carry sc =
+    Task.andThen (\r -> afterCheck sess carry sc r) (Io.exec (execPlanFor sess.peer sess.tmp))
 
 
-checkEnv sc tmp =
-    Task.andThen (\peer -> checkRun sc tmp peer) (Io.getenv "OSIER_LSP_MOCK")
+-- DRAIN, THEN ASK: while a frame is already waiting on stdin and it is the
+-- SAME document, take its text (the latest edit wins) and look again.  The
+-- first frame that is not ours stops the drain and rides the carry.
+coalesce sess carry sc =
+    Task.andThen
+        (\ready ->
+            if ready then
+                Task.andThen (\body -> coalesceNext sess carry sc body) (readFrameBody ())
+
+            else
+                askPeer sess carry sc
+        )
+        Io.stdinReady
 
 
-checkRun sc tmp peer =
-    if peer == "" then
-        thenContinue (frame (diagNotification sc.uri (failed "no check server: OSIER_LSP_MOCK is unset")))
+coalesceNext sess carry sc body =
+    if body == "" then
+        -- EOF while draining: the client closed didn't, the stream is over.
+        finish ()
 
     else
-        Task.andThen (\r -> afterCheck sc r) (Io.exec (planFor peer tmp))
+        let
+            next = scanBody body
+        in
+        if (next.method == "textDocument/didChange" || next.method == "textDocument/didOpen") && next.hasText && next.uri == sc.uri then
+            coalesce sess carry { sc | text = next.text }
+
+        else
+            -- NOT ours to merge: keep it for after the answer (never dropped,
+            -- and the order the client sees is unchanged).
+            askPeer sess body sc
 
 
-afterCheck sc ( code, out, err ) =
+askPeer sess carry sc =
+    Task.andThen (\_ -> askPeerGo sess carry sc) (Io.writeFile sess.tmp sc.text)
+
+
+askPeerGo sess carry sc =
+    Task.andThen (\answer -> afterAsk sess carry sc answer) (Io.ask sess.pid ("Q" ++ sess.tmp))
+
+
+afterAsk sess carry sc answer =
+    if answer == "" then
+        -- THE CHILD IS GONE (EOF on its stdout): report it by name and mark the
+        -- session dead so the next document tries a fresh spawn instead of
+        -- failing forever.
+        thenContinue { sess | pid = 0 } carry (frame (diagNotification sc.uri (failed "check server: the session ended (EOF)")))
+
+    else if isArrayText answer then
+        thenContinue sess carry (frame (diagNotification sc.uri (stripEnds answer)))
+
+    else
+        thenContinue sess carry (frame (diagNotification sc.uri (failed ("check server: answer is not a JSON array: " ++ ByteString.left 80 answer))))
+
+
+afterCheck sess carry sc ( code, out, err ) =
     let
         diags =
             if out == "" then
@@ -238,7 +379,7 @@ afterCheck sc ( code, out, err ) =
             else
                 failed ("check server: answer is not a JSON array: " ++ ByteString.left 80 out)
     in
-    thenContinue (frame (diagNotification sc.uri diags))
+    thenContinue sess carry (frame (diagNotification sc.uri diags))
 
 
 -- The peer's answer is spliced into the frame verbatim, so it must BE an array
@@ -268,8 +409,6 @@ quit _ =
 tmpPath : Int -> String
 tmpPath pid =
     "/tmp/osier-lsp-" ++ String.fromInt pid
-
-
 -- ============================ THE JSON SCANNER ============================
 -- A minimal, escape-aware scan for the four members this protocol needs.  It
 -- is deliberately not a general parser: the values of the keys it captures are
@@ -703,38 +842,63 @@ stripEnds s =
         s
 
 
--- ============================ THE CHECK PLAN =============================
--- The Shen TAGGED-LIST exec plan (Runtime.elm's tCons/tStr/tSym/tNil), in the
--- shape tests/elm-fixtures/exechost.elm uses for one plain command.  `sh -c`
--- with $0/$1 keeps the peer path and the temp path unquoted by us.
+-- ============================ THE CHECK PLANS =============================
+-- The Shen TAGGED-LIST exec plan (Runtime.elm's tCons/tStr/tSym/tNil), one
+-- nesting level per builder (plan -> chain list -> pipeline list -> cmd).
+--
+-- TWO plans, one per mode:
+--   * The SESSION plan is ONE argv word: the check-server launcher, whose
+--     stdin/stdout the host wires to pipes (Io.spawn).  No `sh -c`: the
+--     launcher is an executable script, and a shell in the middle would add a
+--     process whose stdin the child's EOF would never reach.
+--   * The PER-REQUEST plan is S1's: `sh -c '"$0" "$1"' <peer> <tmp>` keeps the
+--     peer path and the temp path unquoted by us.
 
-planFor : String -> String -> List String
+planFor : String -> List String
 
-planFor peer tmp =
-    Plan.cons (chainFor peer tmp) Plan.nil
-
-
-chainFor : String -> String -> List String
-
-chainFor peer tmp =
-    Plan.cons (Plan.sym "seq") (Plan.cons (pipelineFor peer tmp) Plan.nil)
-
-
-pipelineFor : String -> String -> List String
-
-pipelineFor peer tmp =
-    Plan.cons (cmdFor peer tmp) Plan.nil
+planFor peer =
+    Plan.cons (chainFor peer) Plan.nil
 
 
-cmdFor : String -> String -> List String
+chainFor : String -> List String
 
-cmdFor peer tmp =
-    Plan.cons (argvFor peer tmp) (Plan.cons Plan.nil (Plan.cons Plan.nil Plan.nil))
+chainFor peer =
+    Plan.cons (Plan.sym "seq") (Plan.cons (Plan.cons (cmdFor peer) Plan.nil) Plan.nil)
 
 
-argvFor : String -> String -> List String
+cmdFor : String -> List String
 
-argvFor peer tmp =
+cmdFor peer =
+    Plan.cons (argvFor peer) (Plan.cons Plan.nil (Plan.cons Plan.nil Plan.nil))
+
+
+argvFor : String -> List String
+
+argvFor peer =
+    Plan.cons (Plan.str peer) Plan.nil
+
+
+execPlanFor : String -> String -> List String
+
+execPlanFor peer tmp =
+    Plan.cons (execChainFor peer tmp) Plan.nil
+
+
+execChainFor : String -> String -> List String
+
+execChainFor peer tmp =
+    Plan.cons (Plan.sym "seq") (Plan.cons (Plan.cons (execCmdFor peer tmp) Plan.nil) Plan.nil)
+
+
+execCmdFor : String -> String -> List String
+
+execCmdFor peer tmp =
+    Plan.cons (execArgvFor peer tmp) (Plan.cons Plan.nil (Plan.cons Plan.nil Plan.nil))
+
+
+execArgvFor : String -> String -> List String
+
+execArgvFor peer tmp =
     Plan.cons (Plan.str "sh")
         (Plan.cons (Plan.str "-c")
             (Plan.cons (Plan.str "\"$0\" \"$1\"")

@@ -936,6 +936,12 @@ struct Host {
   // grows by these two words and TestMain's LAYOUT PIN is the seat that says so.
   npoll : word;
   poll : word;
+  // S3 (the F-E seat): the PERSISTENT-CHILD table — a malloc'd `struct HostKid`
+  // ARRAY, exactly like `poll` and for the same reason (a pointer the parent
+  // keeps across requests must be C-heap so the collector can neither see nor
+  // move it).  APPENDED, so every offset above is untouched and `hostInit`'s
+  // malloc literal grows by this one word.
+  kids : word;
 }
 // ==================== STAGE 7C: THE fd TABLE ==============================
 // THE KERNEL'S OWN `struct pollfd` (sys/poll.h): { int fd; short events; short
@@ -995,6 +1001,41 @@ struct HostSpawn {
   outw : word;
   errr : word;
   errw : word;
+  exec : word;
+}
+// S3 (the F-E seat): ONE PERSISTENT CHILD — a slot in the host's kid table.
+// `pid` is BOTH the handle the program holds and the slot's liveness flag (0 is
+// free), so the table needs no separate count.  `wfd` is the parent's end of the
+// pipe the child reads its stdin from and `rfd` the parent's end of the pipe it
+// writes its stdout to; both are C-heap words the collector can neither see nor
+// move, which is what lets a session outlive every evaluation that uses it.
+//
+// INDEXED BY WORD ARITHMETIC, like `struct Host`'s slot array: the pid is
+// `wload(kd, 0)` at `kd = base + i * (sizeof(HostKid) * 8)`, then `+1` for the
+// write end and `+2` for the read end.  THE OFFSET GOES INTO THE BASE: a
+// `wload` index must be a literal/constant — a computed index is refused at
+// lowering ("binder id N is not a raw word — value binders cannot appear in
+// raw-argument positions", MEASURED on the 4-byte arm).  The struct exists for
+// its SIZE (the stride and `hostInit`'s malloc), which is the one thing the
+// table cannot spell for itself.
+struct HostKid {
+  pid : word;
+  wfd : word;
+  rfd : word;
+}
+// S3: what the forked child of a PERSISTENT spawn needs, in ONE pointer — the
+// `struct HostSpawn` shape for a child whose stdin is a pipe (`inr` is the end
+// it reads, `inw` the parent's) and whose stdout is one (`outw` the end it
+// writes, `outr` the parent's).  Its stderr is INHERITED: nothing in this design
+// drains a second capture pipe, so a child's diagnostic goes straight to the
+// parent's stderr instead of filling a pipe nobody reads.
+struct HostKidSpawn {
+  argc : word;
+  argv : word;
+  inr : word;
+  inw : word;
+  outr : word;
+  outw : word;
   exec : word;
 }
 // ==================== STAGE 7E: THE DIR/STAT STRUCTS =====================

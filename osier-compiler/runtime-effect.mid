@@ -207,12 +207,15 @@ defun Rt.hostWriteFileLeaf(path : val, contents : val) -> val {
 
 // --- TaskReadLine -------------------------------------------------------
 // Sync ON PURPOSE (stdin is ONE shared fd; interleaving reads of fd 0 is
-// meaningless — the Zig says so in the same words).  Byte at a time from fd 0,
-// stop at 0x0A or EOF, grow the accumulator by doubling.
+// meaningless — the Zig says so in the same words).  Byte at a time, stop at
+// 0x0A or EOF, grow the accumulator by doubling.
 //
 // THE ACCUMULATOR IS A C-HEAP BLOCK, NEVER A VALUE: the collector cannot see
 // it, so it cannot move it, so the whole loop is free of the raw/stale class.
-// Layout (32 bytes): 0 len, 8 cap, 16 buf, 24 the 1-byte read scratch.
+// Layout (40 bytes): 0 len, 8 cap, 16 buf, 24 the 1-byte read scratch, 32 the
+// fd read from.  S3 (the F-E seat) moved the fd INTO THE CELL so the same
+// reader serves a persistent child's stdout; fd 0 is what TaskReadLine passes,
+// so that leaf's behaviour is unchanged.
 // Growth copies through `Rt.memGo` (`struct CopyDesc` — the SAME descriptor
 // read-file-as-string's grow uses) and FREES the old block, so a long-lived
 // line reader does not leak.  The OOM arm returns 0 and the caller completes
@@ -241,7 +244,7 @@ defun Rt.hostLineGrow(cellN : val) -> val {
 }
 defun Rt.hostReadLineLoop(cellN : val) -> val {
   word cell = payload(cellN, 0);
-  word n = rawcall read(0, wload(cell, 3), 1);
+  word n = rawcall read(wload(cell, 4), wload(cell, 3), 1);
   if (mkbool(n <= 0)) {
     return mknil;                          // EOF (0) or a read error
   } else {
@@ -265,14 +268,16 @@ defun Rt.hostReadLineLoop(cellN : val) -> val {
     }
   }
 }
-defun Rt.hostReadLine(dummy : val) -> val {
-  word cell = rawcall malloc(32);
+defun Rt.hostReadLineFd(fdN : val) -> val {
+  word fd = payload(fdN, 0);
+  word cell = rawcall malloc(40);
   word buf = rawcall malloc(128);
   word one = rawcall malloc(1);
   wstore(cell, 0, 0);
   wstore(cell, 1, 128);
   wstore(cell, 2, buf);
   wstore(cell, 3, one);
+  wstore(cell, 4, fd);
   call Rt.hostReadLineLoop(mknum(cell));
   word len = wload(cell, 0);
   word src = wload(cell, 2);
@@ -294,6 +299,13 @@ defun Rt.hostReadLine(dummy : val) -> val {
   rawcall free(src);
   rawcall free(cell);
   return s;
+}
+
+// TaskReadLine — the fd-0 spelling of the reader above, kept as its own defun
+// so every pin that names `Rt.hostReadLine` keeps naming the seat the effect
+// dispatches to.
+defun Rt.hostReadLine(dummy : val) -> val {
+  return call Rt.hostReadLineFd(mknum(0));
 }
 
 // --- TaskReadFile + THE ACCUMULATOR (stage 7C) --------------------------
@@ -1583,6 +1595,317 @@ defun Rt.hostLeafExec(hN : val, iN : val, planN : val) -> val {
   return mknil;
 }
 
+// ============ STAGE S3: THE PERSISTENT-CHILD SEAT (the F-E gap) ===========
+// The F-E requirement (handoff-osier-lsp-plan's feedback list, measured by S1):
+// `Io.exec` is ONE-SHOT — it forks, captures the child's stdout/stderr and
+// completes only when the child has been REAPED and both pipes have EOF'd — so
+// a program that must talk to the same child many times (a language server to
+// its check server) has no seat and pays a process start per request.  This is
+// that seat, in the smallest shape the client needs and nothing more:
+//
+//   Io.spawn : plan -> Task x Int     fork + execvp, the child's stdin and
+//                                     stdout PIPED; answers its pid (0 = it
+//                                     could not be started).  The plan is the
+//                                     SAME Shen tagged list Io.exec takes, so
+//                                     the decoder, the argv builder and the
+//                                     child arm are the ones already proven
+//                                     (Rt.epProg -> Rt.hostSingleCommandArgv ->
+//                                     a `_exit`/`execvp` child).
+//   Io.ask   : Int -> String -> Task x String
+//                                     write the line to the child's stdin,
+//                                     read ONE line of its stdout; "" means the
+//                                     child is gone (EOF) — the same convention
+//                                     TaskReadLine has for stdin.
+//   Io.stdinReady : Task x Bool       is a byte already waiting on stdin? (a
+//                                     poll with a ZERO timeout) — what a client
+//                                     needs to COALESCE a burst of requests
+//                                     before spending one round trip.
+//
+// WHY `ask` IS SYNCHRONOUS, GNU-`readline`-style, and not a suspending leaf
+// like exec: the protocol it exists for is strictly request/response, so the
+// machine has nothing else to run while it waits, and the blocking read is the
+// SAME shape TaskReadLine already uses on fd 0 (one `read(2)` per byte, the
+// reader at `Rt.hostReadLineFd`).  A suspend/poll version would buy interleaving
+// this seat's one client cannot use; when a second client appears that needs
+// it, the fd roles in the poll table are where it goes (F1).
+//
+// WHERE THE CHILD LIVES: `lp->kids`, a malloc'd `struct HostKid[4]` (C heap, so
+// no collect can move or drop it), indexed by a scan on the pid.  Closing the
+// parent's two pipe ends is `Rt.hostRun`'s LAST act before the model copy, so a
+// child that reads its stdin to EOF exits on its own: the session ends with no
+// kill and no signal (the front end's `Io.quit` is enough).
+defun Rt.hostKidFree(hN : val) -> val {
+  word h = payload(hN, 0);
+  *Host lp = [*Host](h);
+  word kd = lp->kids;
+  word i = 0;
+  word found = 4;
+  while (i < 4) {
+    if (wload(kd + (i * (sizeof(HostKid) * 8)), 0) == 0) {
+      found = i;
+      break;
+    }
+    i = i + 1;
+  }
+  return mknum(found);
+}
+// 4 = no such child (the table's own size, so the test is an UNSIGNED `>= 4`
+// rather than `< 0`: the payload word of mknum(-1) is not a portable negative).
+// A pid of 0 is never a handle, so it never matches.
+defun Rt.hostKidFind(hN : val, pidN : val) -> val {
+  word h = payload(hN, 0);
+  word pid = payload(pidN, 0);
+  *Host lp = [*Host](h);
+  word kd = lp->kids;
+  word i = 0;
+  word found = 4;
+  while (i < 4) {
+    if (wload(kd + (i * (sizeof(HostKid) * 8)), 0) == pid && pid != 0) {
+      found = i;
+      break;
+    }
+    i = i + 1;
+  }
+  return mknum(found);
+}
+// THE IN-CHILD SEQUENCE of a persistent spawn — `Rt.hostExecChild`'s shape with
+// the child's STDIN wired to a pipe instead of left inherited, and its stderr
+// left inherited (the parent is not draining a second capture, and a child's
+// diagnostic belongs on the server's own stderr anyway).  The `_exit` rule is
+// 7D's, unchanged: the child's last act is `_exit` AFTER the builtin returns,
+// never between the dup2s and the builtin.
+defun Rt.hostKidChild(spawnN : val) -> val {
+  word sp = payload(spawnN, 0);
+  *HostKidSpawn s = [*HostKidSpawn](sp);
+  rawcall close(s->inw);
+  rawcall close(s->outr);
+  rawcall dup2(s->inr, 0);
+  rawcall dup2(s->outw, 1);
+  call Rt.hostCloseFd(mknum(s->inr), mknum(3), mknum(-1));
+  call Rt.hostCloseFd(mknum(s->outw), mknum(3), mknum(-1));
+  val bcode = call Rt.childBuiltin(mknum(s->argc), mknum(s->argv), mknum(s->exec));
+  if (payload(bcode, 0) >= 0) {
+    rawcall _exit(payload(bcode, 0));
+    return mknil;
+  }
+  word a0 = wload(s->argv, 0);
+  word cbuf = [*Exec](s->exec)->cbuf;
+  rawcall execvp(a0, s->argv);
+  if (mkbool(byteload(rawcall __errno_location(), 0) == 2)) {
+    call Rt.wStr(mknum(2), mknum(cbuf + 200));
+    call Rt.wStr(mknum(2), mknum(a0));
+    call Rt.wStr(mknum(2), mknum(cbuf + 209));
+    rawcall _exit(127);
+    return mknil;
+  }
+  call Rt.wStr(mknum(2), mknum(cbuf + 200));
+  call Rt.wStr(mknum(2), mknum(a0));
+  call Rt.wStr(mknum(2), mknum(cbuf + 222));
+  rawcall _exit(126);
+  return mknil;
+}
+// TaskSpawn — decode the plan exactly as the exec leaf does, then fork with
+// TWO pipes (stdin and stdout) instead of the exec's two captures.  A failure
+// at ANY step answers the pid 0 and completes SUCCESS: an Osier program has no
+// stderr seat, so the refusal has to ride the protocol (this is the same
+// decision LspCheck.failure makes on the server side).
+defun Rt.hostLeafSpawn(hN : val, iN : val, planN : val) -> val {
+  word h = payload(hN, 0);
+  word i = payload(iN, 0);
+  *Host lp = [*Host](h);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
+  word cbuf = payload(call Rt.hostEpCbuf(mknil), 0);
+  word xst = rawcall malloc(sizeof(Exec) * 8);
+  rawcall memset(xst, 0, sizeof(Exec) * 8);
+  [*Exec](xst)->cbuf = cbuf;
+  word stw = rawcall malloc(24);
+  [*Scratch](stw)->cbuf = cbuf;
+  [*Scratch](stw)->depth = 0;
+  [*Scratch](stw)->lim = 0;
+  word progW = payload(call Rt.epProg(planN, mknum(stw)), 0);
+  rawcall free(stw);
+  if (mkbool(progW < 0)) {
+    rawcall free(xst);
+    rawcall free(cbuf);
+    vecstore(resAddr, 0, mknum(0));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  word cmdAddr = payload(call Rt.hostSingleCommandArgv(mknum(progW)), 0);
+  if (mkbool(cmdAddr == 0)) {
+    rawcall free(xst);
+    rawcall free(cbuf);
+    word ch0 = [*Prog](progW)->chains;
+    call Rt.epFreeChains(mknum(progW), mknum(ch0), mknum(0));
+    vecstore(resAddr, 0, mknum(0));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  word argc = [*CmdState](cmdAddr)->argc;
+  word argv = [*CmdState](cmdAddr)->argv;
+  word slot = payload(call Rt.hostKidFree(hN), 0);
+  if (mkbool(slot >= 4)) {
+    rawcall free(xst);
+    rawcall free(cbuf);
+    word ch1 = [*Prog](progW)->chains;
+    call Rt.epFreeChains(mknum(progW), mknum(ch1), mknum(0));
+    vecstore(resAddr, 0, mknum(0));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  word pb = rawcall malloc(16);
+  *HostPipe pin = [*HostPipe](pb);
+  *HostPipe pout = [*HostPipe](pb + 8);
+  word rcIn = rawcall pipe(pb);
+  if (mkbool(rcIn < 0)) {
+    rawcall free(pb);
+    rawcall free(xst);
+    rawcall free(cbuf);
+    word ch2 = [*Prog](progW)->chains;
+    call Rt.epFreeChains(mknum(progW), mknum(ch2), mknum(0));
+    vecstore(resAddr, 0, mknum(0));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  word rcOut = rawcall pipe(pb + 8);
+  if (mkbool(rcOut < 0)) {
+    rawcall close(pin->rd);
+    rawcall close(pin->wr);
+    rawcall free(pb);
+    rawcall free(xst);
+    rawcall free(cbuf);
+    word ch3 = [*Prog](progW)->chains;
+    call Rt.epFreeChains(mknum(progW), mknum(ch3), mknum(0));
+    vecstore(resAddr, 0, mknum(0));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  word pid = rawcall fork();
+  if (mkbool(pid < 0)) {
+    rawcall close(pin->rd);
+    rawcall close(pin->wr);
+    rawcall close(pout->rd);
+    rawcall close(pout->wr);
+    rawcall free(pb);
+    rawcall free(xst);
+    rawcall free(cbuf);
+    word ch4 = [*Prog](progW)->chains;
+    call Rt.epFreeChains(mknum(progW), mknum(ch4), mknum(0));
+    vecstore(resAddr, 0, mknum(0));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  if (mkbool(pid == 0)) {
+    word sp = rawcall malloc(sizeof(HostKidSpawn) * 8);
+    [*HostKidSpawn](sp)->argc = argc;
+    [*HostKidSpawn](sp)->argv = argv;
+    [*HostKidSpawn](sp)->inr = pin->rd;
+    [*HostKidSpawn](sp)->inw = pin->wr;
+    [*HostKidSpawn](sp)->outr = pout->rd;
+    [*HostKidSpawn](sp)->outw = pout->wr;
+    [*HostKidSpawn](sp)->exec = xst;
+    call Rt.hostKidChild(mknum(sp));
+    rawcall _exit(127);                    // belt: hostKidChild never returns
+    return mknil;
+  }
+  rawcall close(pin->rd);
+  rawcall close(pout->wr);
+  word kd = lp->kids;
+  word kb = kd + (slot * (sizeof(HostKid) * 8));
+  wstore(kb, 0, pid);
+  wstore(kb, 1, pin->wr);
+  wstore(kb, 2, pout->rd);
+  rawcall free(pb);
+  rawcall free(xst);
+  rawcall free(cbuf);
+  word ch5 = [*Prog](progW)->chains;
+  call Rt.epFreeChains(mknum(progW), mknum(ch5), mknum(0));
+  vecstore(resAddr, 0, mknum(pid));
+  return call Rt.hostCompleteOk(hN, iN);
+}
+// The empty answer, built as a Mid string (the "" the protocol's EOF arm and
+// the no-such-child arm both use).
+defun Rt.hostEmptyStr(dummy : val) -> val {
+  word dst = allocraw(1);
+  bytestore(dst, 0, 0);
+  return mkstr(dst, 0);
+}
+// TaskAsk — one request line out, one answer line in.  The request is READ OUT
+// OF THE ROOTED TASK SLOT before the write allocates (hostDispatch's rule: a
+// raw copy of the vector's data base taken before an allocating call is stale
+// after it, so the value goes into a `val` binder, which is a registered root
+// for this whole frame).
+defun Rt.hostLeafAsk(hN : val, iN : val, pidN : val) -> val {
+  word h = payload(hN, 0);
+  word i = payload(iN, 0);
+  *Host lp = [*Host](h);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
+  word k = payload(call Rt.hostKidFind(hN, pidN), 0);
+  if (mkbool(k >= 4)) {
+    vecstore(resAddr, 0, call Rt.hostEmptyStr(mknil));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
+  word kd = lp->kids;
+  word kb = kd + (k * (sizeof(HostKid) * 8));
+  word wfd = wload(kb, 1);
+  word rfd = wload(kb, 2);
+  val tk = vecload(h + 8 + (lp->evals[i].base * 8), 0);
+  val req = vecload(vecbody(tk), 2);
+  call Rt.hostWriteStr(mknum(wfd), req);
+  rawcall write(wfd, rawstr("\n"), 1);
+  vecstore(resAddr, 0, call Rt.hostReadLineFd(mknum(rfd)));
+  return call Rt.hostCompleteOk(hN, iN);
+}
+// TaskStdinReady — a byte is already waiting on fd 0 (poll with a zero
+// timeout; the fd table's own `struct Pollfd`, so the kernel's three fields
+// keep their C widths).  A readiness test is what a client needs to COALESCE:
+// read every request already buffered, then do the work for the LAST one.
+//
+// THE REVENTS READ IS ITS OWN DEFUN because a mid-block `if` must END in a
+// terminator (the same rule hostCloseFd's comment records): the one-arm
+// `if (ready) { rv = ...; }` is not parseable, and a guard-with-return is.
+defun Rt.hostPollRevent(pbN : val, nN : val) -> val {
+  word pb = payload(pbN, 0);
+  word n = payload(nN, 0);
+  *Pollfd p = [*Pollfd](pb);
+  if (mkbool(n > 0)) {
+    return mknum(p->revents);
+  }
+  return mknum(0);
+}
+defun Rt.hostStdinReady(dummy : val) -> val {
+  word pb = rawcall malloc(16);
+  *Pollfd p = [*Pollfd](pb);
+  p->fd = 0;
+  p->events = 1;
+  p->revents = 0;
+  word n = rawcall poll(pb, 1, 0);
+  word rv = payload(call Rt.hostPollRevent(mknum(pb), mknum(n)), 0);
+  rawcall free(pb);
+  if (mkbool(rv != 0)) {
+    return mkbool(1);
+  }
+  return mkbool(0);
+}
+
+defun Rt.hostKidShutdownGo(hN : val, iN : val) -> val {
+  word h = payload(hN, 0);
+  word i = payload(iN, 0);
+  if (mkbool(i >= 4)) {
+    return mknil;
+  }
+  *Host lp = [*Host](h);
+  word kd = lp->kids;
+  word kb = kd + (i * (sizeof(HostKid) * 8));
+  if (wload(kb, 0) != 0) {
+    rawcall close(wload(kb, 1));
+    rawcall close(wload(kb, 2));
+    recur(hN, mknum(i + 1));
+  }
+  recur(hN, mknum(i + 1));
+}
+defun Rt.hostKidShutdown(hN : val) -> val {
+  call Rt.hostKidShutdownGo(hN, mknum(0));
+  *Host lp = [*Host](payload(hN, 0));
+  rawcall free(lp->kids);
+  lp->kids = 0;
+  return mknil;
+}
+
 // ===================== STAGE 7E: LISTDIR + STAT =========================
 // THE LAST TWO LEAVES, and with them the unported set is EMPTY: every one of
 // Runtime.elm's twenty Task constructors has a real arm in hostDispatch below,
@@ -1865,7 +2188,7 @@ defun Rt.hostStatRecord(hN : val, iN : val, stN : val) -> val {
 // while the array is EMPTY — otherwise the window "values written, not yet
 // rooted" would span that allocation.
 defun Rt.hostInit(progAddrN : val) -> val {
-  word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16;
+  word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 24;
   word blob = rawcall malloc(bytes);
   rawcall memset(blob, 0, bytes);
   *Host lp = [*Host](blob);
@@ -1875,6 +2198,13 @@ defun Rt.hostInit(progAddrN : val) -> val {
   rawcall memset(pp, 0, pollBytes);
   lp->npoll = 0;
   lp->poll = pp;
+  // S3: FOUR persistent-child slots (pid 0 = free), malloc'd and zeroed like
+  // the fd table above and for the same reason: the collector must be unable
+  // to see or move them across a session.
+  word kidBytes = sizeof(HostKid) * 32;
+  word kp = rawcall malloc(kidBytes);
+  rawcall memset(kp, 0, kidBytes);
+  lp->kids = kp;
   return mknum(blob);
 }
 
@@ -1974,6 +2304,17 @@ defun Rt.hostArity(tagN : val) -> val {
   }
   if (call Rt.cStrEq(nm, rawstr("TaskStat")) != 0) {
     return mknum(2);
+  }
+  // S3 (the F-E seat): spawn takes the plan (arity 1), ask takes the pid and
+  // the request line (arity 2), stdinReady is nullary.
+  if (call Rt.cStrEq(nm, rawstr("TaskSpawn")) != 0) {
+    return mknum(2);
+  }
+  if (call Rt.cStrEq(nm, rawstr("TaskAsk")) != 0) {
+    return mknum(3);
+  }
+  if (call Rt.cStrEq(nm, rawstr("TaskStdinReady")) != 0) {
+    return mknum(1);
   }
   return mknum(0);
 }
@@ -2377,6 +2718,22 @@ defun Rt.hostDispatch(hN : val, iN : val) -> val {
     val sp = vecload(tv, 1);
     return call Rt.hostLeafStat(hN, iN, sp);
   }
+  // S3 — THE PERSISTENT-CHILD SEAT (the F-E gap).  All three are SYNCHRONOUS:
+  // spawn forks and answers at once, ask is the request/response round trip,
+  // and stdinReady is a zero-timeout poll.  None of them suspends, so none of
+  // them owns an etag or a poll role.
+  if (call Rt.cStrEq(nm, rawstr("TaskSpawn")) != 0) {
+    val plan = vecload(tv, 1);
+    return call Rt.hostLeafSpawn(hN, iN, plan);
+  }
+  if (call Rt.cStrEq(nm, rawstr("TaskAsk")) != 0) {
+    val pid2 = vecload(tv, 1);
+    return call Rt.hostLeafAsk(hN, iN, pid2);
+  }
+  if (call Rt.cStrEq(nm, rawstr("TaskStdinReady")) != 0) {
+    vecstore(resAddr, 0, call Rt.hostStdinReady(mknil));
+    return call Rt.hostCompleteOk(hN, iN);
+  }
   // THE UNPORTED SET IS EMPTY (stage 7E — this unit's headline): every one of
   // Runtime.elm's TWENTY Task constructors has a real arm above, so NO porting
   // gate is left and the string "unported" appears nowhere in this file.
@@ -2642,6 +2999,7 @@ defun Rt.hostRun(progAddrN : val, outAddrN : val) -> val {
   call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
   call Rt.hostRunLoop(hN);
   call Rt.hostCleanupAll(hN);
+  call Rt.hostKidShutdown(hN);
   vecstore(outAddr, 0, vecload(h + 8, 0));
   rawcall free(lp->poll);
   call Rt.rootPop();

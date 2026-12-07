@@ -2650,7 +2650,7 @@ rtDeps =
         , ( "Rt.hostSpawn", [ "Rt.hostSpawnFind" ] )
         , ( "Rt.hostSpawnFromCmd", [ "Rt.hostSpawn" ] )
         , ( "Rt.hostPushFrame", [ "Rt.dieErr" ] )
-        , ( "Rt.hostDispatch", [ "Rt.hostDeactivate", "Rt.hostArity", "Rt.cStrEq", "Rt.hostCompleteOk", "Rt.hostCompleteErr", "Rt.hostPushFrame", "Rt.hostNowMs", "Rt.hostDieErr", "Rt.hostWriteStr", "Rt.hostReadLine", "Rt.hostWriteFileLeaf", "Rt.hostLeafReadFile", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafStat", "Rt.getenv", "Rt.setenv", "Rt.cd", "Rt.getcwd", "Rt.getpid", "Rt.glob" ] )
+        , ( "Rt.hostDispatch", [ "Rt.hostDeactivate", "Rt.hostArity", "Rt.cStrEq", "Rt.hostCompleteOk", "Rt.hostCompleteErr", "Rt.hostPushFrame", "Rt.hostNowMs", "Rt.hostDieErr", "Rt.hostWriteStr", "Rt.hostReadLine", "Rt.hostWriteFileLeaf", "Rt.hostLeafReadFile", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafStat", "Rt.hostLeafSpawn", "Rt.hostLeafAsk", "Rt.hostStdinReady", "Rt.getenv", "Rt.setenv", "Rt.cd", "Rt.getcwd", "Rt.getpid", "Rt.glob" ] )
         , ( "Rt.hostCompleteOk", [ "Rt.hostDeliver", "Rt.hostCall" ] )
         , ( "Rt.hostCompleteErr", [ "Rt.hostDeactivate", "Rt.hostCall" ] )
         , ( "Rt.hostDeliver", [ "Rt.hostCall", "Rt.hostDeactivate", "Rt.hostSpawnFromCmd" ] )
@@ -2659,7 +2659,7 @@ rtDeps =
         , ( "Rt.hostStepAllGo", [ "Rt.hostStep" ] )
         , ( "Rt.hostStepAll", [ "Rt.hostStepAllGo" ] )
         , ( "Rt.hostRunLoop", [ "Rt.hostStepAll", "Rt.hostFlushExpiredSleeps", "Rt.hostRunnableScan", "Rt.hostPollTimeout", "Rt.hostRebuildPollfds", "Rt.hostDrainReady", "Rt.hostReapChildren", "Rt.hostCompleteReady", "Rt.hostReapBlocking", "Rt.dieErr" ] )
-        , ( "Rt.hostRun", [ "Rt.hostInit", "Rt.rootPushValueArray", "Rt.hostSpawnFromCmd", "Rt.hostRunLoop", "Rt.hostCleanupAll", "Rt.rootPop" ] )
+        , ( "Rt.hostRun", [ "Rt.hostInit", "Rt.rootPushValueArray", "Rt.hostSpawnFromCmd", "Rt.hostRunLoop", "Rt.hostCleanupAll", "Rt.hostKidShutdown", "Rt.rootPop" ] )
         , -- ===== THE STAGE 7B SYNCHRONOUS LEAVES + THE DEADLINE MACHINERY.
           -- Same rule as the 7A block above: one entry per host defun, exactly
           -- its `call Rt.*` targets.  The prim leaves' targets (Rt.getenv/
@@ -2672,7 +2672,8 @@ rtDeps =
         , ( "Rt.hostWriteFileLeaf", [ "Rt.cStrFill", "Rt.hostWriteStr" ] )
         , ( "Rt.hostLineGrow", [ "Rt.memGo" ] )
         , ( "Rt.hostReadLineLoop", [ "Rt.hostLineGrow" ] )
-        , ( "Rt.hostReadLine", [ "Rt.hostReadLineLoop", "Rt.memGo" ] )
+        , ( "Rt.hostReadLineFd", [ "Rt.hostReadLineLoop", "Rt.memGo" ] )
+        , ( "Rt.hostReadLine", [ "Rt.hostReadLineFd" ] )
         , ( "Rt.hostSleepScan", [] )
         , ( "Rt.hostNearestSleep", [ "Rt.hostSleepScan" ] )
         , ( "Rt.hostPollTimeout", [ "Rt.hostNearestSleep", "Rt.hostNowMs" ] )
@@ -2741,6 +2742,23 @@ rtDeps =
         , ( "Rt.hostDirRecord", [ "Rt.@p", "Rt.intern", "Rt.cons" ] )
         , ( "Rt.hostLeafStat", [ "Rt.cStrFill", "Rt.hostStatRecord", "Rt.hostCompleteOk" ] )
         , ( "Rt.hostStatRecord", [ "Rt.cons", "Rt.@p", "Rt.intern" ] )
+        , -- ===== THE STAGE S3 PERSISTENT-CHILD SEAT (the F-E gap).  Same rule
+          -- again: one entry per host defun, exactly its `call Rt.*` targets.
+          -- The plan machinery (`Rt.epProg`, `Rt.hostSingleCommandArgv`,
+          -- `Rt.epFreeChains`) is SHARED with 7D's exec leaf, so a program that
+          -- uses either seat pays for one decoder, not two; and `hostKidChild`
+          -- reuses 7D's child arm (`Rt.childBuiltin`, `Rt.wStr`) rather than
+          -- growing a second one.
+          ( "Rt.hostKidFree", [] )
+        , ( "Rt.hostKidFind", [] )
+        , ( "Rt.hostKidChild", [ "Rt.hostCloseFd", "Rt.childBuiltin", "Rt.wStr" ] )
+        , ( "Rt.hostLeafSpawn", [ "Rt.hostEpCbuf", "Rt.epProg", "Rt.hostSingleCommandArgv", "Rt.epFreeChains", "Rt.hostKidFree", "Rt.hostKidChild", "Rt.hostCompleteOk" ] )
+        , ( "Rt.hostEmptyStr", [] )
+        , ( "Rt.hostLeafAsk", [ "Rt.hostKidFind", "Rt.hostWriteStr", "Rt.hostReadLineFd", "Rt.hostEmptyStr", "Rt.hostCompleteOk" ] )
+        , ( "Rt.hostStdinReady", [ "Rt.hostPollRevent" ] )
+        , ( "Rt.hostPollRevent", [] )
+        , ( "Rt.hostKidShutdownGo", [] )
+        , ( "Rt.hostKidShutdown", [ "Rt.hostKidShutdownGo" ] )
         ]
 
 

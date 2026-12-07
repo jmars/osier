@@ -1,5 +1,5 @@
 #!/bin/sh
-# osier-lsp — the S1 launcher: point any LSP client at THIS file.
+# osier-lsp — the launcher: point any LSP client at THIS file.
 #
 # The front end is a native binary built by tools/lsp/build.sh.  Two things the
 # by-name driver needs:
@@ -7,10 +7,18 @@
 #   * AOTRUN_ARGV=1 so argv[2:] stay STRINGS — without it the driver parses each
 #     as int|float entry arguments (osier-compiler/runtime-roots.mid) and a
 #     client's own flags would abort the server.
-# OSIER_LSP_MOCK names the check-server peer.  S1 ships the mock beside this
-# script; S2 replaces it with the real server and nothing here changes.
+#
+# OSIER_LSP_MOCK names the check-server peer.  The DEFAULT is the SESSION
+# launcher (tools/lsp/check-session): the front end spawns it ONCE and every
+# request is one `Q<path>` round trip (S3's seat).  Point it at
+# tools/lsp/mock-check-session.sh for the mock, or at tools/lsp/check-server for
+# the per-request fallback.
+#
+# OSIER_LSP_PER_REQUEST=1 restores the landed S1 path — one Io.exec per request,
+# which pays the check server's corpus load EVERY keystroke (~39 s MEASURED).
+# It is the fallback for a peer with no session mode, and the A/B the gate uses.
 ROOT=$(cd "$(dirname "$0")" && pwd)
-: "${OSIER_LSP_MOCK:=$ROOT/mock-check.sh}"
+: "${OSIER_LSP_MOCK:=$ROOT/check-session}"
 export OSIER_LSP_MOCK
 export AOTRUN_ARGV=1
 exec "$ROOT/out/Lsp" Lsp.main
