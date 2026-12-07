@@ -180,16 +180,18 @@ const CORPUS = [
 // CORPUS — CWD-independent) and passed to Main as content; Main.elm loads it
 // ONCE per process (the parse hoist that keeps the corpus wall ~16 s-class).
 //
-// THE RUNTIME IS A LIST OF PARTS (mid-c modules S3), one module `Rt` in two
+// THE RUNTIME IS A LIST OF PARTS (mid-c modules S3), one module `Rt` in ten
 // files.  THIS LIST IS THE MODULE'S ORDER, and it is duplicated VERBATIM in
 // selfhost/NativeMain.elm (`runtimeParts`): the two lanes must load the same
 // files in the same order or their emits diverge (R1), and a TestMain row
 // compares the two lists because no Elm type can.  Part 1 carries the module's
-// front (`module Rt`, the export block, the declarations); part 2 is a
-// headerless fragment of the same module (the `apply-census.mid` idiom) — the
-// union of the two is the module text, one header first, which is why the
-// second part has none.
-const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid'];
+// front (`module Rt`, the export block, the declarations); the parts after it
+// are headerless FRAGMENTS of the same module (the `apply-census.mid` idiom) —
+// the union of the ten is the module text, one header first, which is why the
+// others have none.  The cut is `tools/rt-split.py`'s table: the parts
+// concatenated are the ONE text this lane used to read, byte for byte, so the
+// emit cannot move (the corpus is the proof).
+const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid', 'runtime-3.mid', 'runtime-4.mid', 'runtime-5.mid', 'runtime-6.mid', 'runtime-7.mid', 'runtime-8.mid', 'runtime-9.mid', 'runtime-10.mid'];
 
 const RUNTIME_PARTS_RAW = RUNTIME_PARTS.map((name) =>
   fs.readFileSync(path.join(__dirname, name), 'utf8')

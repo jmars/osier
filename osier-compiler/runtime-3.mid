@@ -1,0 +1,849 @@
+// ==================== THE STRING-STREAM REGISTRY (O5) ====================
+// The C seats rt_ss_in/rt_ss_readbyte/rt_ss_close died here: the registry is
+// Mid-owned now — a lazily-malloc'd C-heap table of 8 x (data, len, pos)
+// cells hanging off Region slots 38/39, addressed through the same
+// *Region view every collector defun uses.  NO MID-HEAP allocation and NO
+// safepoint (malloc/free/bytestore only), so the three defuns stay
+// FRAME-FREE and a rawcall site is interchangeable with them.
+//
+// ERROR PARITY (byte-same with the deleted seats): the "too many" arm
+// writes the same stderr line and returns -1 (the caller routes -1 to
+// rt_halt); the bad-idx arms write their line and return -2 (the caller
+// routes -2 to rt_halt).  freeStringStream parity: a close frees the data
+// and NULLs the cell's data word, and the COUNT NEVER DECREMENTS — the
+// index stays consumed, so a later ssIn lands on the NEXT cell.
+
+// Rt.ssTab: the table address, malloc'd on first use (8 cells x 24 bytes).
+defun Rt.ssTab(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 14);
+  if (mkbool(tab != 0)) {
+    return mknum(tab);
+  }
+  word fresh = rawcall malloc(192);
+  wstore(glob, 14, fresh);
+  return mknum(fresh);
+}
+// Rt.ssIn: register data[0..len) as a string stream; the stream id is the
+// cell index + 1 (0 is reserved so `mkval(11, idx, ...)` is never a null fd).
+defun Rt.ssIn(ptrN : val, lenN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word ptr = payload(ptrN, 0);
+  word len = payload(lenN, 0);
+  word n = wload(glob, 15);
+  if (mkbool(n >= 8)) {
+    rawcall write(2, rawstr("runtime: too many string streams\n"), 33);
+    return mknum(-1);
+  }
+  word tab = payload(call Rt.ssTab(mknum(0)), 0);
+  word data = rawcall malloc(len + 1);
+  bytestore(data, payload(lenN, 0), 0);
+  val cp = call Rt.ssInGo(ptrN, mknum(data), lenN);
+  wstore(tab + n * 24, 0, data);
+  wstore(tab + n * 24 + 8, 0, len);
+  wstore(tab + n * 24 + 16, 0, 0);
+  wstore(glob, 15, n + 1);
+  return mknum(n + 1);
+}
+// Rt.ssInGo: the byte-copy self-tail (the tree's loop idiom — a word
+// binder that is the target of an assignment becomes an AUTO-CELL, an
+// allocating node, and these defuns must stay FRAME-FREE).  THREE params is
+// the lean ABI's entire argument budget (Lower.maxDirectArity), so the walk
+// carries its position IN the two pointers and only the remaining count in
+// the third: the index this defun used to take is the difference the
+// pointers already encode, so it never has to be passed.
+// Rt.ssInGo: the string-stream block copy (bulkmem) — `len` bytes from a raw
+// pointer into a raw buffer, i.e. `memcpy`.  Three params stay (the LEAN ABI's
+// budget, Lower.maxDirectArity); the caller passes the whole length once, so
+// the self-tail has no work left to do.
+defun Rt.ssInGo(ptrN : val, dataN : val, lenN : val) -> val {
+  word len = payload(lenN, 0);
+  if (mkbool(len <= 0)) {
+    return mknil;
+  }
+  rawcall memcpy(payload(dataN, 0), payload(ptrN, 0), len);
+  return mknil;
+}
+
+// Rt.ssReadbyte: the string-stream read arm as a word (byte 0..255,
+// -1 EOF, -2 bad idx).
+defun Rt.ssReadbyte(iN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word idx = payload(iN, 0) - 1;
+  if (mkbool(idx < 0) || mkbool(idx >= wload(glob, 15))) {
+    rawcall write(2, rawstr("runtime: bad string stream idx\n"), 32);
+    return mknum(-2);
+  }
+  word tab = wload(glob, 14);
+  word data = wload(tab + idx * 24, 0);
+  if (mkbool(data == 0)) {
+    return mknum(-2);
+  }
+  word len = wload(tab + idx * 24 + 8, 0);
+  word pos = wload(tab + idx * 24 + 16, 0);
+  if (mkbool(pos >= len)) {
+    return mknum(-1);
+  }
+  word b = byteload(data, pos);
+  wstore(tab + idx * 24 + 16, 0, pos + 1);
+  return mknum(b);
+}
+// Rt.ssClose: free the cell's data and NULL it (idempotent; the count
+// never decrements — the index stays consumed).
+defun Rt.ssClose(iN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word idx = payload(iN, 0) - 1;
+  if (mkbool(idx < 0) || mkbool(idx >= wload(glob, 15))) {
+    rawcall write(2, rawstr("runtime: bad string stream idx\n"), 32);
+    return mknum(-2);
+  }
+  word tab = wload(glob, 14);
+  word cell = tab + idx * 24;
+  word data = wload(cell, 0);
+  if (mkbool(data != 0)) {
+    rawcall free(data);
+    wstore(cell, 0, 0);
+    return mknum(0);
+  }
+  return mknum(0);
+}
+
+defun Rt.read-byte(stream : val) -> val {
+  word isStr = payload(stream, 1) > 1;
+  if (mkbool(isStr)) {
+    word i = payload(stream, 0);
+    word r = payload(call Rt.ssReadbyte(mknum(i)), 0);
+    if (mkbool(r == -2)) {
+      word h = rawcall rt_halt();
+      return mknil;
+    }
+    return mknum(r);
+  } else {
+    word fd = payload(stream, 0);
+    word bufW = allocraw(1);
+    val nVal = call Rt.readFull(mknum(fd), mknum(bufW), mknum(1));
+    return mkbool(payload(nVal, 0) == 1) ? mknum(byteload(bufW, 0)) : mknum(-1);
+  }
+}
+
+// THE STREAM CELL (perf word-arm-area3rt).  A val-arm stream is a 40-byte Value
+// whose payload words are {fd, flags} — a small record, no separate array — so
+// the word arm's counterpart is a code-11 block whose BODY is those two raw
+// words (`heapKindScanned` false: nothing traces them).  Every reader is a
+// `payload(stream, 0)` / `payload(stream, 1)` / `payload32(stream, 1)`, which
+// reads body words 0 and 1 unchanged, so only the CONSTRUCTOR moves.
+// THE FLOAT CELL'S ALLOCATION (perf word-arm-area3rt, the part of AREA 5 the
+// construction path needs).  Code 12, `count` body words (one f64 word), raw
+// body — the emitter fills the double and tags the body itself, exactly as it
+// does for a string cell, because a `d`-class operand cannot cross this ABI.
+defun Rt.allocFloat(count : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 6, this entry point —
+  // a code-12 block of `count` body words (one f64 word).
+  val censSeat6 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(6), mknum!((2 + payload(count, 0)) * 8)) : mknil;
+  return call Rt.gcAlloc(region, mknum!(12), mknum!(payload(count, 0)));
+}
+defun Rt.mkStream(what : val, flags : val) -> val {
+  word body = vecbody(call Rt.allocKind(mknum(11), mknum(2)));
+  vstore(body, 0, payload(what, 0));
+  vstore(body, 1, payload(flags, 0));
+  return mkval(11, body);
+}
+// ==================== AREA 4: THE BOXED INTEGER (perf word-arm-area4) ============
+// A word-arm fixnum is an i61: its low three bits are the tag, so an i64 value
+// outside [-2^60, 2^60) cannot live inline.  This seat stores such a value on
+// the heap instead — ONE code-13 block whose body is ONE raw word, the i64.
+//
+// WHY THE CODE IS 13: the ValTag enum's deliberate gap (record moved to 14 and
+// left 13 unwritten).  `Mid/RtLayout.tagBigInt` states it, and the KIND-CONTRACT
+// block below carries the row, so the two statements cannot drift.
+//
+// THE SCAN BIT IS FALSE, AND THAT IS THE DECISION RATHER THAN A CONSEQUENCE.  The
+// body is one raw i64 — not a Value and not a pointer — so the block must NOT be
+// scanned.  `heapKindScanned` does not list code 13 and `Rt.kindHdr` derives
+// header bit 1 from it, so the header says raw by construction.  A scanned body
+// here would walk an integer as a pointer: the silent-corruption class this arm
+// exists to prevent.
+//
+// THE PARAMETER IS A RAW WORD, NOT A `val`, AND THAT IS LOAD-BEARING.  The
+// caller is the EMITTER's cell writer, which is holding the i64 as a raw `l`
+// operand precisely because it does not fit a fixnum — so there is no Value to
+// hand over, and a `val` parameter would have to be a slot whose word the callee
+// then re-interpreted by tag (a raw 2^60 has tag `...000`, so `payload` would
+// shift it and answer a different number).  A `word` parameter crosses the lean
+// ABI as the word itself.  The `-> val` result makes this a rawAbi AGG-returning
+// defun, the `Rt.globalClosure` shape (`Mid.Rt.rawAbi`/`rawAbiRetClass`).
+//
+// IT IS A REAL SAFEPOINT, so `Mid/RtLayout.wordMkAllocSeat` names it for
+// `tagNumber` and the classifier roots any defun holding a `mknum`.  That is
+// the THIRD place the `mk*`-as-safepoint rule has had to hold (after the
+// `RawMkValue` arm and the `Lit` arm), and the reason it is stated in the table
+// rather than here is the same as before: the emitter injects this call, so the
+// `.mid` tree cannot show it.
+defun Rt.boxInt(n : word) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum(rw0);
+  } else {
+    return call Rt.gcInit(mknum(0));
+  };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 13 — the boxed
+  // integer's cell, a code-13 block of ONE raw word.
+  val censSeat13 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(13), mknum(24)) : mknil;
+  word body = vecbody(call Rt.allocKind(mknum(13), mknum(1)));
+  vstore(body, 0, n);
+  return mkval(13, body);
+}
+
+defun Rt.open(path : val, dir : val) -> val {
+  if (call Rt.=(dir, "in")) {
+    word len = len32(path);
+    word bufW = allocraw(len + 1);
+    val bufN = mknum(bufW);
+    call Rt.cStrFill(bufN, path, mknum(0));
+    word fd = rawcall openat(-100, bufW, 0, 0);
+    if (mkbool(fd < 0)) {
+      if (mkbool(byteload(rawcall __errno_location(), 0) == 2)) {
+        word idx = payload(call Rt.ssIn(mknum(bufW), mknum(len32(path))), 0);
+        if (mkbool(idx < 0)) {
+          word h = rawcall rt_halt();
+          return mknil;
+        }
+        // THE FLAGS WORD IS THE VAL ARM'S PACKED ONE (perf word-arm-letdestr):
+        // `1 + 2^32 * isString`, because `Rt.read-byte`/`Rt.close` test
+        // `payload(stream, 1) > 1` on BOTH arms (a stream cell's body word 1 IS
+        // that packed word — see `Rt.mkStream`).  MEASURED before the fix: the
+        // twin passed the RAW flags (`mknum(1)`), so a string stream's
+        // `1 > 1` was FALSE, `read-byte` took the FILE arm on the registry
+        // INDEX as an fd (fd 0 = stdin) and answered -1 — a silent wrong byte,
+        // rc 0, on `fdstream`'s string-stream probe.
+        return call Rt.mkStream(mknum(idx), mknum(1 + (1073741824 * 4)));
+      }
+      return false;
+    }
+    return call Rt.mkStream(mknum(fd), mknum(1 + (1073741824 * 4) * 0));
+  } else {
+    if (call Rt.=(dir, "out")) {
+      word len = len32(path);
+      word bufW = allocraw(len + 1);
+      val bufN = mknum(bufW);
+      call Rt.cStrFill(bufN, path, mknum(0));
+      word fd = rawcall openat(-100, bufW, 577, 438);
+      return mkbool(fd < 0) ? false : call Rt.mkStream(mknum(fd), mknum(0));
+    }
+    return mknum(0);
+  }
+}
+
+// ==================== THE INTERN TABLE (O5 seat 2) =====================
+// rt_sym_intern died here: the table is Mid-owned now — a lazily-malloc'd
+// array of (name,len) pairs off the GLOBALS BLOCK words 8208..8210 (after the
+// frame freelist; NOT collector state, so it stays reachable before a region
+// is mapped).  Linear byte-compare walk, NOT the Zig table's DJB2+resize: every
+// MEASURED call site is a rawstr LITERAL (16 call sites, 9 distinct names, all
+// < 8 bytes — cons/string/isDir/isFile/mode/mtimeMs/name/number/size), so the
+// walk is O(144) worst case and the pointer identity the old seat preserved
+// (equal literals -> one canonical static) is preserved by the dedup itself.
+// NO GC allocation, NO safepoint (malloc + bytestore + byteload only) — the
+// defuns stay frame-free.
+
+// Rt.intTab: the table base, lazily malloc'd (4 pairs = 8 words to start).
+defun Rt.intTab(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 8208);
+  if (mkbool(tab != 0)) {
+    return mknum(tab);
+  }
+  word fresh = rawcall malloc(64);
+  wstore(glob, 8208, fresh);
+  wstore(glob, 8209, 0);
+  wstore(glob, 8210, 4);
+  return mknum(fresh);
+}
+// Rt.intStrCopy / intPairsCopy: the table's copy self-tails (frame-free).
+// THE TERMINATOR IS THE CALLER'S (O5 seat 3, MEASURED): this walk descends
+// len-1..0, so a `bytestore(dst, len, 0)` in THIS body runs on the UNWIND and
+// zeroes every byte the deeper frames copied — the name came back as its first
+// character only (a `(value *argv*)` miss printed `*`).  intInsertAt writes
+// dst[len] once, after the copy returns.
+// Rt.intStrCopy / intPairsCopy: the table's copies (bulkmem) — PLAIN C RANGES,
+// so both are libc calls now.
+// THE TERMINATOR IS THE CALLER'S (O5 seat 3, MEASURED): the old walk descended
+// len-1..0, so a `bytestore(dst, len, 0)` in THIS body would have run on the
+// UNWIND and zeroed every byte the deeper frames copied — the name came back as
+// its first character only (a `(value *argv*)` miss printed `*`).  `memcpy` has
+// no unwind; intInsertAt writes dst[len] once, after the copy returns, and that
+// is unchanged.
+defun Rt.intStrCopy(srcN : val, dstN : val, lenN : val) -> val {
+  word src = payload(srcN, 0);
+  word dst = payload(dstN, 0);
+  word len = payload(lenN, 0);
+  if (mkbool(len == 0)) {
+    return mknil;
+  }
+  rawcall memcpy(dst, src, len);
+  return mknil;
+}
+// The pair table's growth copy: `n` entries of 16 bytes (name pointer, length)
+// from the old array into a FRESH malloc'd one — one memcpy of n*16 bytes, which
+// is exactly what the per-entry two-word store loop wrote.
+defun Rt.intPairsCopy(freshN : val, nN : val, iN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word old = wload(glob, 8208);
+  word fresh = payload(freshN, 0);
+  word n = payload(nN, 0);
+  word i = payload(iN, 0);
+  if (mkbool(i >= n)) {
+    return mknil;
+  }
+  rawcall memcpy(fresh + i * 16, old + i * 16, (n - i) * 16);
+  return mknil;
+}
+
+// Rt.intGrow: double the table (a fresh malloc'd array of cap*32 bytes),
+// copy the n live pairs in, free the old base, and return the new base.
+// A helper because the caller's growth `if` must rebind `tab` — a
+// both-falling mid-block if is unrepresentable and the rebased word must
+// travel as the helper's RETURN.
+defun Rt.intGrow(nN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 8208);
+  word cap = wload(glob, 8210);
+  word fresh = rawcall malloc(cap * 32);
+  val cp = call Rt.intPairsCopy(mknum(fresh), mknum(payload(nN, 0)), mknum(0));
+  rawcall free(tab);
+  wstore(glob, 8210, cap * 2);
+  return mknum(fresh);
+}
+
+// Rt.intFindGo: the linear walk's self-tail. At each i: the pair (cand,
+// candLen); a length mismatch is a miss, a match runs the byte compare. The
+// byte compare's RESULT gates the recursion — a hit returns the canonical
+// pointer, a miss continues the walk at i+1.
+// (tabN dropped — the lean ABI passes 1..3 pointer args; the base is read
+// from the glob word 8208, which is what the arg would have carried anyway)
+defun Rt.intFindGo(nameN : val, lenN : val, iN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 8208);
+  word name = payload(nameN, 0);
+  word len = payload(lenN, 0);
+  word i = payload(iN, 0);
+  word n = wload(glob, 8209);
+  if (mkbool(i >= n)) {
+    return mknum(0);
+  }
+  word cand = wload(tab + i * 16, 0);
+  word candLen = wload(tab + i * 16 + 8, 0);
+  if (mkbool(candLen != len)) {
+    return call Rt.intFindGo(mknum(name), mknum(len), mknum(i + 1));
+  }
+  word eq = payload(call Rt.intBytesEq(mknum(cand), mknum(name), mknum(len)), 0);
+  if (mkbool(eq == 1)) {
+    return mknum(cand);
+  }
+  return call Rt.intFindGo(mknum(name), mknum(len), mknum(i + 1));
+}
+// Rt.intBytesEq: byte-compare self-tail -> 1/0 (frame-free).
+// Rt.intBytesEq: length-prefixed byte equality -> 1/0 (bulkmem).  The downward
+// byte walk is `memcmp`: same length, same bytes, and the answer is the seat's
+// own 1/0 (NOT `mkbool`, which is an immediate the callers read through
+// `payload`).
+defun Rt.intBytesEq(aN : val, bN : val, lenN : val) -> val {
+  word a = payload(aN, 0);
+  word b = payload(bN, 0);
+  word len = payload(lenN, 0);
+  if (mkbool(len == 0)) {
+    return mknum(1);
+  }
+  word c = rawcall memcmp(a, b, len);
+  if (mkbool(c == 0)) {
+    return mknum(1);
+  }
+  return mknum(0);
+}
+
+// Rt.intInsert: the insert half, its own defun because a both-falling
+// mid-block if is unrepresentable (Mid has no join): grow at the cap (the
+// rebind is the growth helper's RETURN), then NUL-terminated copy into a
+// fresh pair.  The pairs' strings are MALLOC'd (immortal — the old table's
+// page-alloc strdup parity); nothing here allocates on the GC heap.
+defun Rt.intInsert(dataPtrN : val, lenN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word dataPtr = payload(dataPtrN, 0);
+  word len = payload(lenN, 0);
+  word tab = wload(glob, 8208);
+  word n = wload(glob, 8209);
+  if (mkbool(n >= wload(glob, 8210))) {
+    return call Rt.intInsertGo(mknum(n), mknum(dataPtr), mknum(len));
+  }
+  return call Rt.intInsertAt(mknum(n), mknum(dataPtr), mknum(len));
+}
+// the growth arm: Rt.intGrow returns the NEW base, then the insert runs on it
+defun Rt.intInsertGo(nN : val, dataPtrN : val, lenN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word fresh = payload(call Rt.intGrow(mknum(payload(nN, 0))), 0);
+  wstore(glob, 8208, fresh);
+  return call Rt.intInsertAt(mknum(payload(nN, 0)), mknum(payload(dataPtrN, 0)), mknum(payload(lenN, 0)));
+}
+// the insert itself: NUL-terminated copy into a fresh (name,len) pair
+defun Rt.intInsertAt(nN : val, dataPtrN : val, lenN : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 8208);
+  word n = payload(nN, 0);
+  word dataPtr = payload(dataPtrN, 0);
+  word len = payload(lenN, 0);
+  word store = rawcall malloc(len + 1);
+  val sc = call Rt.intStrCopy(mknum(dataPtr), mknum(store), mknum(len));
+  bytestore(store, len, 0);
+  wstore(tab + n * 16, 0, store);
+  wstore(tab + n * 16 + 8, 0, len);
+  wstore(glob, 8209, n + 1);
+  // A symbol's body is ONE RAW word — the name pointer (code 2 is
+  // `heapKindScanned` false, so nothing traces it) — and `mkval(code, body)` is
+  // the tag, not a layout.
+  word sym = vecbody(call Rt.allocKind(mknum(2), mknum(1)));
+  wstore(sym, 0, store);
+  return mkval(2, sym);
+}
+
+defun Rt.intern(str : val) -> val {
+  word dataPtr = payload(str, 0);
+  word len = len32(str);
+  val tabN = call Rt.intTab(mknum(0));
+  word tab = payload(tabN, 0);
+  // find-or-insert: the walk first (a hit returns the CANONICAL pointer —
+  // equal literals intern to one static, the pointer identity the old seat
+  // preserved); a miss falls to the INSERT defun above (a both-falling
+  // mid-block if is unrepresentable — Mid has no join).
+  val found = call Rt.intFindGo(mknum(dataPtr), mknum(len), mknum(0));
+  word hit = payload(found, 0);
+  if (mkbool(hit != 0)) {
+    word symHit = vecbody(call Rt.allocKind(mknum(2), mknum(1)));
+    vstore(symHit, 0, hit);
+    return mkval(2, symHit);
+  }
+  return call Rt.intInsert(mknum(dataPtr), mknum(len));
+}
+
+// ==================== THE VALUES TABLE (O5 seat 3) =====================
+// rt_value_slot died here, and so did the Zig half of the table (ZIGHOST Z5
+// deleted rt_boot AND the Vm).  The table ITSELF is 256 {name, value} entries
+// (48 bytes each: the name pointer at +0, the 40-byte Value at +8) and it is
+// MID'S: `Rt.boot` (called from Rt.main) mallocs the 12288 bytes, zeroes them,
+// stores the base in the GLOBALS BLOCK at word 3 (RtGc.elm's layout table; the
+// same rule the intern table follows: rt_glob_addr is emitted unconditionally
+// and the block is .bss, so the word is readable before a region is mapped)
+// and installs the three standard streams through `Rt.valSlot`;
+// `Rt.argvInstall` writes the *argv* entry into the same table.  No other
+// seat publishes it, and the two collector walkers (`Rt.gcMarkValuesTab`,
+// `Rt.gcScavValuesTab`) read the word straight out of the block — the table
+// needs no separate registration call.  Word 3 because
+// word 1 is the frame machinery's CURRENT-FRAME pointer (frame-enter/leave
+// `wstore(glob, 1, hdr)`) — a value parked there dies at the next frame push.
+//
+// A LINEAR 256-SLOT SCAN, not the Zig table's FNV-1a probe chain: the table
+// holds at most the four host-installed names, and a full walk is a SUPERSET of
+// the chain (names are unique, so it finds the same entry) — the hash is an
+// optimisation, not semantics, exactly the call the intern table's walk made.
+// The byte compare reuses the EXISTING Rt.cStrLenGo/Rt.intBytesEq self-tails
+// (equal length, then a downward compare), so no new compare defun is needed.
+// NO GC allocation, NO safepoint: this defun and its walk are frame-free, which
+// is what keeps `Rt.value` out of the `allocating` set.
+defun Rt.valScanGo(tabN : val, nameN : val, iN : val) -> val {
+  if (mkbool(payload(iN, 0) >= 256)) {
+    return mknum(0);
+  }
+  word e = payload(tabN, 0) + payload(iN, 0) * 16;
+  word nm = wload(e, 0);
+  if (mkbool(nm == 0)) {
+    recur(tabN, nameN, mknum(payload(iN, 0) + 1));
+  }
+  word nmLen = payload(call Rt.cStrLenGo(mknum(nm), mknum(0)), 0);
+  if (mkbool(nmLen != payload(call Rt.cStrLenGo(nameN, mknum(0)), 0))) {
+    recur(tabN, nameN, mknum(payload(iN, 0) + 1));
+  }
+  if (mkbool(payload(call Rt.intBytesEq(mknum(nm), nameN, mknum(nmLen)), 0) == 1)) {
+    return mknum(e + 8);
+  }
+  recur(tabN, nameN, mknum(payload(iN, 0) + 1));
+}
+
+// Rt.value: the `value` prim — `(value X)`, and the argvPrim thunk's
+// `(value *argv*)`.  A hit returns the table's Value; a miss returns the
+// interned SYMBOL, which is the deleted seat's valSymbol fallback in Mid's own
+// interner (the length comes from a cStr walk because the seat's input is a
+// NUL-terminated name, not a (data,len) string).
+defun Rt.value(sym : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 3);
+  word slot = payload(call Rt.valScanGo(mknum(tab), mknum(payload(sym, 0)), mknum(0)), 0);
+  if (mkbool(slot != 0)) {
+    return vecload(slot, 0);
+  }
+  // A SYMBOL'S NAME IS NOT A STRING CELL (perf word-arm-rawroot item 1): it is a
+  // NUL-terminated C string (a static literal or `Rt.intInsertAt`'s malloc), so
+  // it is not the BYTE BASE `mkstr` tags on the word arm.  `Rt.symToStr` builds
+  // the string the honest way — ONE cell, ONE copy of the name — and it is what
+  // the val arm's `mkstr(name, len)` is equivalent to.
+  return call Rt.intern(call Rt.symToStr(sym));
+}
+
+// ============== THE ENTRY-ARG PARSER (O5 seat 4b) =====================
+// rt_parse_arg died here.  The DRIVER CONTRACT it carried (qbe-check.sh's
+// err-badarg-int / err-badarg-float / float-arg rows) is now Mid's:
+//
+//   * the HEURISTIC is verbatim the retired rt.zig isFloatArg — an arg takes
+//     the float path iff it contains '.'/'e'/'E' or is exactly one of
+//     NaN/Infinity/-Infinity.  Everything else is the int path, so the former
+//     VM reference and the native driver accept the same command line.
+//   * the FLOAT CONVERSION is libc's `strtod`, not a hand-rolled decimal
+//     parser: it is CORRECTLY ROUNDED, i.e. it returns the same double
+//     std.fmt.parseFloat did for every input (correct rounding is unique), so
+//     moving the seat cannot move a float-arg golden.  `strtod` was already a
+//     `rawcallArity` row with no call site (plan §8 item 5); the declaration
+//     below is its first site, and R-08 (no symbol in both tables) is why the
+//     row is deleted in Mid/RtLang/Ast.elm.
+//   * the ENDPOINTER is the strictness check std.fmt.parseFloat had: the call
+//     consumed the whole string iff *endptr == 0, so `2.5.3` is a REFUSAL (the
+//     pinned err-badarg-float golden) rather than a silent 2.5.  It also
+//     rejects an empty conversion (endptr == arg), which is what makes a lone
+//     "-" or "" an error instead of a zero.
+//   * the INT CONVERSION is `strtoll` (base 10) with an ERANGE test: parseInt
+//     errored on overflow, strtoll SATURATES and sets errno, so the refusal is
+//     recovered from errno rather than from a hand-rolled digit walk.  A walk
+//     was the first draft and it is not spellable here: the boundary constant
+//     922337203685477580 is above 2^53, and this frontend refuses an integer
+//     literal it cannot hold exactly (MEASURED: `err malformed number
+//     literal`), so the overflow test would have to be built out of wrapping
+//     arithmetic — a correctness hazard for no gain.
+//   * both refusals print the SAME bytes the seat printed, through the same
+//     write(2, prefix)/write(2, arg)/write(2, suffix) shape Rt.main's
+//     qbe_meta error already uses.
+// NO GC allocation, NO safepoint in any of these defuns (malloc + byte/word
+// stores only), so they stay FRAME-FREE — which is why Rt.parseArg can be
+// called with the unrooted raw abuf pointer in hand.
+defun Rt.argHasFloatCh(aN : val, iN : val) -> val {
+  word c = byteload(payload(aN, 0), payload(iN, 0));
+  if (mkbool(c == 0)) {
+    return mkbool(0);
+  }
+  if (mkbool(c == 46)) {
+    return mkbool(1);
+  }
+  if (mkbool(c == 101)) {
+    return mkbool(1);
+  }
+  if (mkbool(c == 69)) {
+    return mkbool(1);
+  }
+  recur(aN, mknum(payload(iN, 0) + 1));
+}
+
+// The heuristic, VERBATIM the retired rt.zig isFloatArg: '.'/'e'/'E' anywhere,
+// or exactly one of the three canonical non-finite tokens.  `cStrEq` is the
+// existing word-ABI compare; the val wrapper is this file's mknum idiom (a
+// defun whose signature mixes a `word` parameter with a `val` result is not
+// spellable here — MEASURED: the word param is read as a VALUE and the lowerer
+// refuses it).
+defun Rt.argIsFloat(aN : val) -> val {
+  word a = payload(aN, 0);
+  word nan = call Rt.cStrEq(a, rawstr("NaN"));
+  word inf = call Rt.cStrEq(a, rawstr("Infinity"));
+  word ninf = call Rt.cStrEq(a, rawstr("-Infinity"));
+  val has = call Rt.argHasFloatCh(aN, mknum(0));
+  return mkbool(nan != 0) || mkbool(inf != 0) || mkbool(ninf != 0) || mkbool(payload32(has, 0) != 0);
+}
+
+// A LEADING WHITESPACE reject, because BOTH libc scanners skip it and
+// `std.fmt.parseInt`/`parseFloat` do not: without this, " 5" would be accepted
+// as 5 here and refused by the retired seat.
+defun Rt.argWs(aN : val) -> val {
+  word c = byteload(payload(aN, 0), 0);
+  return mkbool(c == 32) || mkbool(c == 9) || mkbool(c == 10) || mkbool(c == 11) || mkbool(c == 12) || mkbool(c == 13);
+}
+
+// The refusal line, in the same three-write shape Rt.main's qbe_meta error
+// uses.  TWO entry points rather than a `kind` selector: a word ternary is a
+// VALUE position, and this DSL refuses a word binder read there (MEASURED:
+// `err qbe: raw word binder read in a VALUE position`), so the suffix is a
+// literal argument of each arm instead.
+defun Rt.argErrGo(aN : val, sufN : val) -> val {
+  word a = payload(aN, 0);
+  word suf = payload(sufN, 0);
+  word pre = rawstr("qbe-rt: entry arg '");
+  val plen = call Rt.cStrLenGo(mknum(pre), mknum(0));
+  rawcall write(2, pre, payload(plen, 0));
+  val alen = call Rt.cStrLenGo(aN, mknum(0));
+  rawcall write(2, a, payload(alen, 0));
+  val slen = call Rt.cStrLenGo(sufN, mknum(0));
+  rawcall write(2, suf, payload(slen, 0));
+  return mknil;
+}
+
+defun Rt.argErrFloat(aN : val) -> val {
+  return call Rt.argErrGo(aN, mknum(rawstr("' is not a float\n")));
+}
+
+defun Rt.argErrInt(aN : val) -> val {
+  return call Rt.argErrGo(aN, mknum(rawstr("' is not an int (qbe slice)\n")));
+}
+
+// Rt.parseArg: ONE entry argument -> the Value the entry is called with,
+// written into the slot at `dst` (the caller's abuf entry) with the raw
+// `vecstore` node — ONE Value at the ARM's stride, which is why the pitch
+// belongs to the caller (`Rt.parseArgsGo`) and not to this defun.  Returns
+// mknum(0) on success, mknum(2) after the
+// refusal line — the exit code stays the driver's (Rt.parseArgsGo's rc),
+// exactly as the seat had it.
+//
+// THE ENDPOINTER IS THE STRICTNESS: the scan consumed the whole argument iff
+// *endptr == 0 and endptr != a.  That is what makes `2.5.3` a REFUSAL (the
+// pinned err-badarg-float golden) instead of a silent 2.5, and `abc`/`-`/``
+// refusals instead of zeros.
+defun Rt.parseArg(dstN : val, argN : val) -> val {
+  word dst = payload(dstN, 0);
+  word a = payload(argN, 0);
+  val ws = call Rt.argWs(argN);
+  if (mkbool(payload32(ws, 0) != 0)) {
+    call Rt.argErrInt(argN);
+    return mknum(2);
+  }
+  word ep = rawcall malloc(8);
+  wstore(ep, 0, 0);
+  val isn = call Rt.argIsFloat(argN);
+  if (mkbool(payload32(isn, 0) != 0)) {
+    val fv = mkflt(rawcall strtod(a, ep));
+    word endW = wload(ep, 0);
+    rawcall free(ep);
+    if (mkbool(endW != a) && mkbool(byteload(endW, 0) == 0)) {
+      vecstore(dst, 0, fv);
+      return mknum(0);
+    }
+    call Rt.argErrFloat(argN);
+    return mknum(2);
+  }
+  rawcall memset(rawcall __errno_location(), 0, 4);
+  word n = rawcall strtoll(a, ep, 10);
+  word endN = wload(ep, 0);
+  word err = byteload(rawcall __errno_location(), 0);
+  rawcall free(ep);
+  if (mkbool(err == 34) || mkbool(endN == a) || mkbool(byteload(endN, 0) != 0)) {
+    call Rt.argErrInt(argN);
+    return mknum(2);
+  }
+  vecstore(dst, 0, mknum(n));
+  return mknum(0);
+}
+
+// ============== THE *argv* PSEUDO-GLOBAL (O5 seat 4b) ==================
+// rt_argv_install died here.  AOTRUN_ARGV's *argv* is a plain cons LIST of
+// strings (run.js's argv[2:] shape), built BACK-TO-FRONT so the list comes out
+// in argv order, and stored into the host's values table — the table Mid
+// already reads (Rt.value), written through the same entry layout
+// (name at +0, the 40-byte Value at +8).
+//
+// THE ACCUMULATOR IS ROOTED ACROSS EVERY ALLOCATION, and that is the gcf1 FIX
+// this seat had to carry, not decoration: the retired driver rooted only from
+// inside valCons, so the accumulator was UNROOTED at the moment the STRING's
+// allocation ran — a nursery scavenge there reclaims the whole tail built so
+// far and *argv* comes back as garbage (MEASURED pre-fix, 60k args:
+// `[GC NURSERY #1 ...] non-exhaustive case`).  HERE THE ROOT IS A C-HEAP
+// 40-BYTE VALUE SLOT (`acc`), filled with nil and registered with
+// Rt.rootPushValue BEFORE the first allocation; the loop only ever MOVES the
+// accumulator BY WRITING THAT SLOT, so the rooted address always holds the
+// current tail (the Zig's `rootValue(&acc)` — a rooted SLOT, not a rooted
+// copy, because a copy would not see the rebind).  Rt.rootPop after the list
+// is in the table, which is itself a registered root.
+defun Rt.argvGo(blkN : val, iN : val) -> val {
+  word blk = payload(blkN, 0);
+  word i = payload(iN, 0);
+  if (mkbool(i == 0)) {
+    return mknil;
+  }
+  word j = i - 1;
+  word raw = wload(wload(blk, 0), 2 + j);
+  if (mkbool(raw == 0)) {
+    word zero = rawcall malloc(1);
+    bytestore(zero, 0, 0);
+    call Rt.argvPush(blkN, mknum(zero));
+    recur(blkN, mknum(j));
+  }
+  call Rt.argvPush(blkN, mknum(raw));
+  recur(blkN, mknum(j));
+}
+
+// ONE argument -> one string cell prepended to the rooted accumulator.  The
+// cons is written back INTO the rooted slot (vecstore(acc, 0, cons(s, load))),
+// so the tail is live across the string's allocation and the cell's own.
+defun Rt.argvPush(blkN : val, cstrN : val) -> val {
+  word blk = payload(blkN, 0);
+  word cstr = payload(cstrN, 0);
+  val len = call Rt.cStrLenGo(mknum(cstr), mknum(0));
+  word n = payload(len, 0);
+  word buf = allocraw(n + 1);
+  call Rt.cStrCopyGo(mknum(cstr), mknum(buf), mknum(0));
+  val s = mkstr(buf, n);
+  word acc = wload(blk, 1);
+  vecstore(acc, 0, call Rt.cons(s, vecload(acc, 0)));
+  return mknil;
+}
+
+// >>> QBE_W32-ONLY
+// ============== THE *argv* LOW COPY (the AOTRUN_ARGV seat) =================
+// `AOTRUN_ARGV=1` SEGV'd AT FOUR BYTES (rc 139) because `argv` ITSELF was
+// boxed: `Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argv))` in
+// `Rt.main` hands it a C-STACK pointer, and a stack address on x86-64 is ALWAYS
+// >= 2^32 (MEASURED: 0x7ffc...), so NO BOUND CAN HELP — the W497/W500 guards
+// check a C-heap address that is usually below the bound and refuse the run
+// when it is not; here the address is never below it.  The box truncates and
+// `Rt.argvGo` dereferences the low half (MEASURED gdb: `#0 q_Rt_x2eargvGo`
+// `#1 q_Rt_x2eargvInstall` `#2 main`; without AOTRUN_ARGV the same binary runs).
+//
+// THE FIX IS THE COPY `Rt.main` ALREADY MAKES FOR THE ENTRY NAME (`strdup` of
+// argv[1], :10518 at 4 bytes): copy to the LOW C HEAP BEFORE the box.  THE
+// COPY FOLLOWS THE DATA, not the seat, because THREE more addresses ride
+// `mknum` behind this one — `Rt.argvGo` boxes `mknum(blk)`, and `Rt.argvPush`
+// boxes `mknum(raw)` for every argv[i] it walks — so the pointer ARRAY and
+// every string it holds have to be C-heap and under the bound, not just the
+// array's base.  `strdup`'s block is the brk heap, which a -no-pie binary keeps
+// just above .bss, below 2^28 (:10511's measurement for the entry name).
+//
+// THE TWO GUARDS ARE THE W497/W500 SHAPE at the copy seats (die BY NAME if a
+// copy ever lands above the bound — the `MALLOC_MMAP_THRESHOLD_=1` mmap
+// fallback is what makes that reachable).  Both defuns take raw WORDS, not
+// Values: a `val` parameter would box `argv` at the call site and truncate it
+// before the copy runs, which is the defect itself.
+defun Rt.argvLowGo(src : word, arr : word, n : word, cnt : word) -> word {
+word i = wload(cnt, 0);
+if (mkbool(i >= n)) {
+return 0;
+}
+word s = wload(src, 2 + i);
+wstore(arr, 2 + i, 0);
+wstore(cnt, 0, i + 1);
+if (mkbool(s != 0)) {
+word copy = rawcall strdup(s);
+if (mkbool(copy >= (1073741824 * 4))) {
+call Rt.die(rawstr("qbe-rt: an *argv* string copy is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+return 0;
+} else {
+wstore(arr, 2 + i, copy);
+recur(src, arr, n, cnt);
+}
+}
+recur(src, arr, n, cnt);
+}
+
+// THE ARRAY'S OWN BASE IS BOXED TOO (it becomes `argvN` in `Rt.argvInstall`),
+// so it carries the same guard.  `nargs + 2` slots cover exactly the indices
+// `Rt.argvGo` reads (`wload(wload(blk, 0), 2 + j)` for j in [0, nargs), i.e.
+// 2 .. nargs+1); argv[0] and argv[1] are never read from the array and are not
+// copied, and a NULL entry is copied as NULL so `Rt.argvGo`'s own empty-string
+// arm sees the same shape it saw on the stack.
+//
+// THE CURSOR IS A MEMORY CELL, NOT A PARAMETER, and that is forced: a raw-word
+// defun's `recur` may only carry its params unchanged ("not the param register
+// a3", MEASURED on the first version of this helper) — `Rt.copyValsGo`, the
+// other 4-byte loop, keeps its state in a malloc'd word for the same reason.
+defun Rt.argvLowCopy(argv : word, nargs : word) -> word {
+word arr = rawcall malloc((nargs + 2) * 8);
+if (mkbool(arr >= (1073741824 * 4))) {
+call Rt.die(rawstr("qbe-rt: the *argv* pointer-array copy is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+return 0;
+}
+word cnt = rawcall malloc(8);
+wstore(cnt, 0, 0);
+call Rt.argvLowGo(argv, arr, nargs, cnt);
+return arr;
+}
+// <<< QBE_W32-ONLY
+
+// Rt.valEntry: the values-table entry for `name`, INSERTING the name into the
+// first free entry when the table does not have it — that is the half of the
+// deleted seat's `valueSet` the lookup side (Rt.valScanGo) never needed, and
+// the reason *argv* cannot be written through Rt.value.  Returns the entry's
+// Value address (e + 8), never 0: the table has 256 slots and at most four
+// host-installed names.
+defun Rt.valFreeGo(tabN : val, iN : val) -> val {
+  if (mkbool(payload(iN, 0) >= 256)) {
+    return mknum(0);
+  }
+  word e = payload(tabN, 0) + payload(iN, 0) * 16;
+  if (mkbool(wload(e, 0) == 0)) {
+    return mknum(e + 8);
+  }
+  recur(tabN, mknum(payload(iN, 0) + 1));
+}
+
+defun Rt.valEntry(tabN : val, nameN : val) -> val {
+  val hit = call Rt.valScanGo(tabN, nameN, mknum(0));
+  if (mkbool(payload(hit, 0) != 0)) {
+    return hit;
+  }
+  word free = payload(call Rt.valFreeGo(tabN, mknum(0)), 0);
+  wstore(free - 8, 0, payload(nameN, 0));
+  return mknum(free);
+}
+
+defun Rt.argvInstall(modeN : val, nargsN : val, argvN : val) -> val {
+  word mode = payload(modeN, 0);
+  word tab = wload(rawcall rt_glob_addr(), 3);
+  // >>> QBE_W32-ONLY
+  // (W500) THE VALUES TABLE IS A C-HEAP BASE AND IT RIDES A NUMBER VALUE ON THE
+  // NEXT LINE (`mknum(tab)`), so at four bytes that box holds [0, 2^32) and a
+  // table above it truncates silently.  Same class, same bound, same refusal as
+  // the entry block at Rt.main (W497): the review's should-fix named `blk` here
+  // but `tab` is boxed on BOTH paths of this defun (the mode-0 early return
+  // below still calls `Rt.valEntry(mknum(tab), ...)`), so guarding only the
+  // later one would leave the first box fail-open.  Same SHAPE as the entry
+  // guard (an assignment whose both arms return — Mid has no fall-through, so a
+  // statement `if` is only legal as a block's terminator); the returned value is
+  // `mknil` rather than `0` because this defun returns `val` and `return 0` is
+  // REFUSED (MEASURED, the w32 splice: "return is word but '-> val' is declared
+  // [Rt.argvInstall: J6]").
+  val tabBad = if (tab >= (1073741824 * 4)) {
+    call Rt.die(rawstr("qbe-rt: the values table is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return mknil;
+  } else {
+    return mknil;
+  };
+  // <<< QBE_W32-ONLY
+  word ent = payload(call Rt.valEntry(mknum(tab), mknum(rawstr("*argv*"))), 0);
+  if (mkbool(mode == 0)) {
+    vecstore(ent, 0, mknil);
+    return mknil;
+  }
+  word blk = rawcall malloc(24);
+  // >>> QBE_W32-ONLY
+  // (W500) AND THE INSTALL BLOCK ITSELF (`mknum(blk)` reaches Rt.argvGo at the
+  // bottom of this defun), same class and bound.  It is a SECOND check rather
+  // than one sum with `tab` because `blk` does not exist on the mode-0 path
+  // above, and a guard that has to reason about which path it is on is a guard
+  // that can be wrong.
+  val blkBad = if (blk >= (1073741824 * 4)) {
+    call Rt.die(rawstr("qbe-rt: the *argv* install block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return mknil;
+  } else {
+    return mknil;
+  };
+  // <<< QBE_W32-ONLY
+  word acc = rawcall malloc(8);
+  vecstore(acc, 0, mknil);
+  call Rt.rootPushValue(acc);
+  wstore(blk, 0, payload(argvN, 0));
+  wstore(blk, 1, acc);
+  wstore(blk, 2, payload(nargsN, 0));
+  call Rt.argvGo(mknum(blk), mknum(payload(nargsN, 0)));
+  vecstore(ent, 0, vecload(acc, 0));
+  call Rt.rootPop();
+  return mknil;
+}
+

@@ -1312,11 +1312,12 @@ raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm`, rc 1.
 
 ## 7. Runtime splitting
 
-The runtime is ONE module `Rt` — 405 defuns, 44 top-level `// =====` section banners — and
+The runtime is ONE module `Rt` — 406 `defun` declarations over 376 keys (a guard variant
+shares its key), 46 top-level `// =====` section banners, both re-counted on the parts — and
 since S3 it is delivered to the compiler as a LIST OF FILES rather than one text. The
 section banners are the natural cut points; the `export type` mechanism of §2.2 is what lets
 a user module name a RUNTIME type. `handoff-midc-modules-plan` (§D5/§D6/§D8) is the staged
-queue. **S3b and S4 are not landed**; each stage is its own unit with its own gate.
+queue. **S4 is not landed**; each stage is its own unit with its own gate.
 
 - **S0 — docs.** This document. No `src/` change, no byte moved.
 - **S1 — cross-module types.** LANDED (`handoff-midc-xmod-types`); §2.2 is the as-built.
@@ -1332,14 +1333,15 @@ queue. **S3b and S4 are not landed**; each stage is its own unit with its own ga
   plus the corpus, which must not move: the header is never lowered.
 - **S3a — the MECHANISM, on a two-part cut. LANDED.** N files, ONE module `Rt`, unioned in
   Elm — not sub-modules. THE AS-BUILT, so a reader can check it against the code:
-  - **The parts.** `osier-compiler/runtime.mid` (part 1: `module Rt`, the export block, the
-    28 declarations, the allocation/GC/root machinery — 12,386 lines, 323 defuns) and
-    `osier-compiler/runtime-2.mid` (part 2: the CEK effect host and the eval machine — 2,649
-    lines, 82 defuns). Part 1 carries the header and the parts after it are HEADERLESS
-    fragments of the same module (the `apply-census.mid` idiom): the union must BE the module
-    text — one header, first — so a second `module Rt` line would be a parse error. The two
-    files concatenated are the old one-file text, byte for byte, which is why a part-1 row is
-    still a row of `runtime.mid`.
+  - **The parts.** TEN files, `osier-compiler/runtime.mid` (part 1) plus `runtime-2.mid` …
+    `runtime-10.mid`, 15,200 rows and 406 `defun` declarations between them — the same rows
+    and the same defuns the one-file `runtime.mid` held, because the cut moved no byte, only
+    file boundaries (S3b, below). Part 1 carries the header and the parts after it are
+    HEADERLESS fragments of the same module (the `apply-census.mid` idiom): the union must BE
+    the module text — one header, first — so a second `module Rt` line would be a parse error.
+    The ten files concatenated are the old one-file text, byte for byte, which is why a
+    part-1 row is still a row of `runtime.mid`, and a part-`N` row `r` is old row
+    `<first row of part N> + r - 1` (the table below is the map).
   - **The loader.** `Rt.loadArmParts : Int -> List RuntimePart -> Result String Runtime`
     (`Rt.elm`), with `RuntimePart = { name, text }`. `loadArm width text` is the same door
     with ONE part named `runtime.mid`, so every one-text caller (TestMain's rows, the two
@@ -1373,8 +1375,29 @@ queue. **S3b and S4 are not landed**; each stage is its own unit with its own ga
   - **What it does NOT buy.** A smaller unit of compilation, parallelism, or caching. The
     whole-program fixed points (the allocating seeds, the guard law, `rtDeps`, the taint
     check) still run over the union.
-- **S3b — the full cut** (~10 parts at the area seams) is a separate unit, and it is where
-  the `runtime.mid:N` citation re-aim wants a committed cut map.
+- **S3b — the full cut. LANDED: ten parts at the area seams.** THE MAP, and the cut is
+  `tools/rt-split.py`'s table (`--map` prints it, `--check` re-verifies it, no argument
+  re-cuts; the rows are the OLD one-file rows, so the table is a partition and
+  `cat` of the ten parts reproduces the old file's bytes):
+
+  | part | rows | what it holds |
+  |---|---|---|
+  | `runtime.mid` | 1–1,068 | `module Rt`, the export block, `export type Rt.Region`, the FFI boundary's externs, all 28 declarations, the stage-7A–7E declaration seats |
+  | `runtime-2.mid` | 1,069–2,678 | the oversized-literal spelling, the float parse/text, the printer |
+  | `runtime-3.mid` | 2,679–3,527 | the string-stream registry, boxed integers, the intern and values tables, the entry-arg parser, `*argv*` |
+  | `runtime-4.mid` | 3,528–5,942 | the boot (`Rt.boot` and its 2,400 lines of driver contract) |
+  | `runtime-5.mid` | 5,943–7,194 | the js lane's region seat, the word arm's allocation seats, the GC-header kind contract, the allocation census, the vec-store seam |
+  | `runtime-6.mid` | 7,195–8,671 | the nursery (its `QBE_MIDGC_YOUNG` regions start the part) and the verifier |
+  | `runtime-7.mid` | 8,672–9,785 | the `Basics` float kernel, the comparison family, the code-point string seats |
+  | `runtime-8.mid` | 9,786–11,630 | the mid-owned root registry and the stage-6 B0 frame machinery |
+  | `runtime-9.mid` | 11,631–12,551 | the stage-6 B1 apply family, the Q1b staging seat, the deleted-trampoline note |
+  | `runtime-10.mid` | 12,552–15,200 | the CEK effect host (7A–7E), the state/applier/eval tables, the CEK core, the driver |
+
+  A part is a day's reading, not a section. Every `// >>>` region — 51 `QBE_W32-ONLY`, 41
+  `QBE_W64-ONLY`, 3 `QBE_MIDGC_YOUNG-ONLY` — lies WHOLE inside one part (the seams fall on
+  section banners, and `tools/rt-split.py --check` refuses a seam inside a region), so each
+  part's splice is legal on its own; parts 1 and 10 carry no region at all. The citation
+  re-aim (`runtime.mid:N` → `<part>:M`) is still S4a and is now mechanical from the table.
 - **S4 — the leftovers, each its own unit.** The citation re-aim (`runtime.mid:NNNN` →
   `<part>:M`, ~63 sites in tree), `enum` constants (`E.c` has no expression form), `extern`
   imports (a module re-declares its C symbols), and whatever §6 must reject afterwards.
@@ -1383,14 +1406,16 @@ Two constraints hold across all of them. A cut may not straddle a `// >>> QBE_W3
 `// <<<` region — `spliceArm` refuses an unterminated or unbalanced one loudly, per part — and
 the width TEXT REGIONS are not this plan's to remove: converting them to `@w32`/`@w64` twin
 defuns is a separate unit with its own oracle and a corpus-visible emit. This cut needs no
-rule-checking at all: all 92 width regions lie inside part 1, so part 2's splice is a no-op
-and no region can straddle the cut.
+rule-checking at all: a seam is a section banner, and `tools/rt-split.py --check` refuses a
+seam that falls inside a region — so every region belongs whole to one part and each part
+splices independently.
 
 THE ONE-FILE-ORACLE note, so the next unit is not surprised: `TestMain` still reads ONE text
-(`test-run.js` hands it the two parts' concatenation, which is the old bytes, so its 1,478
-rows keep their meaning), and `runtime.mid` IS part 1 — a `runtime.mid:N` citation is now a
-part-1 row and is still right for rows below 12,387, while a citation into old rows 12,387+
-is one part and one header-line away from `runtime-2.mid` (S4).
+(`test-run.js` hands it the ten parts' concatenation, which is the old bytes, so its 1,478
+rows keep their meaning), and a `runtime.mid:N` citation is now a PART-1 row — right only
+for N ≤ 1,068. A citation into any later old row is `<part>:N - <first row of that part> + 1`
+by the table above (S4a re-aims the ~63 in tree). `tools/test-runner/runner.js` hashes every
+part as a compiler input, so a cached unit key still means one runtime.
 
 ## 8. Where to look
 
@@ -1410,7 +1435,7 @@ is one part and one header-line away from `runtime-2.mid` (S4).
 | the interface contracts | `plan.md` §2.5 |
 | a type crossing a module: the exporter, the importer, the by-POINTER cycle | `tools/qbe/fixtures/xmod-shapes.mid`, `xmod-use.mid`, `xmod-ma.mid`/`xmod-mb.mid` |
 | a type crossing a module: the by-VALUE cycle that is refused | `tools/qbe/fixtures/xmod-cyc-a.mid`/`xmod-cyc-b.mid` |
-| the runtime itself, 15.0k lines of mid-c in TWO parts (§7) | `osier-compiler/runtime.mid` (part 1) + `runtime-2.mid` (part 2) |
+| the runtime itself, 15.2k lines of mid-c in TEN parts (§7) | `osier-compiler/runtime.mid` (part 1, the front) … `runtime-10.mid` (the effect host); the cut is `tools/rt-split.py`'s table |
 
 **Re-verifying a citation.** A `TestMain` citation here is a row NAME, not a line, so a
 landing cannot rot it: `rg -nF '<row name>' osier-compiler/src/TestMain.elm` must answer

@@ -1,0 +1,921 @@
+// ===== the stage-6 B1 apply family (VERBATIM rt.zig rt_apply / rt_apply_tail
+// / applyGo, rt.zig:793-927).  Rt.apply / Rt.apply-tail are rawAbi WRAPPERS
+// (3 word params — fslot *Value, args [*]Value, nargs) that root the caller's
+// args array, then hand off to a :val LOOP.  The state block carries the raw
+// words — `struct ApplyState` (args/nargs/live/env) is the ONE table for them,
+// above.  The PARTIAL arms' env dance (rootPushPtr + the RE-READ-AFTER-ALLOC,
+// the cStrFill lesson) is what keeps the applied-args/captures copy pointing at
+// the POST-scavenge env array.
+//
+// U3a SPLIT THE TWO LOOPS' CONVENTIONS, deliberately, and the reason is the
+// tcall: `Rt.applyGo` is reached only by an ordinary `call` from Rt.apply, so
+// it keeps `(state : val, f : val)` — the loop-carried closure lives in its
+// OWN rooted frame slot, re-bound by `recur(.., res)`, and no raw store ever
+// writes a Value into a non-GC buffer.  `Rt.applyTailGo` is reached by a
+// `tcall`, which cannot pass a val at all (a val crosses as a pointer into the
+// caller's frame, and the tcall tears that frame down), so it takes
+// `(state : word, fslot : word)` and carries its closure in cell 0 of the
+// STAGED block — which Rt.apply-tail's kind-2 registration scans.  Same
+// guarantee, different seat.  Rt.apply's own `f` copy (vecload(fslot,0)) is
+// NOT rooted: sound only because no collect can run between the vecload and
+// applyGo's param blit (scavenges are alloc-site-triggered; malloc(32)/
+// Rt.rootPushValueArray/frame-pool pop are collect-free), after which `f`
+// is a ROOTED frame param whose interior pointers the collector rewrites in
+// place.
+defun Rt.apply(fslot : word, args : word, nargs : word) -> val {
+  // THE DISPATCH CENSUS (QBE_ALLOC_CENSUS): one entry bump per generic apply,
+  // so the allocation table can be read against the dispatch volume that
+  // defunctionalize v1 would remove.
+  val censApply = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(34)) : mknil;
+  *ApplyState state = rawcall malloc(32);
+  state->args = args;
+  state->nargs = nargs;
+  state->live = nargs;
+  call Rt.rootPushValueArray(args, [word](state) + 16);
+  val f = vecload(fslot, 0);
+  val r = call Rt.applyGo(mknum(state), f);
+  call Rt.rootPop();
+  rawcall free(state);
+  return r;
+}
+// Rt.stage-apply(fslot, argblock, nargs) -> buf — THE F-SITE STAGING SEAT
+// (U2 of apply-chain-design.md).  F's generic tail site is now a REAL `tcall`
+// into Rt.apply-tail, so F's pooled frame is LEFT before the jump: a pointer
+// into it would hand the callee its own zeroing (the Rt.stage-tail argument,
+// verbatim).  This seat copies the closure CELL and the caller's contiguous
+// arg block into ONE block shaped as
+//
+//     buf + 0    the closure Value (fslot's 5 words)
+//     buf + 40   arg 0 ... buf + 40*nargs   arg nargs-1
+//
+// which is exactly what Rt.apply-tail's registration scans (`live = nargs + 1`
+// from base `buf`) and what the loop reads (`args = buf + 40`).  The caller
+// passes `(buf, buf + 40, nargs)` — the existing 3-word convention with
+// `fslot = buf`.
+//
+// MALLOC, ALWAYS — NEVER THE GC (allocvec), NEVER THE SHARED tsbuf.  All three
+// are load-bearing, and the first one is the fix for a MEASURED corruption
+// (handoff-apply-chain-u2-review BLOCKER 1), so read this before changing it.
+//
+//   * NOT allocvec: a GC block here is YOUNG (the nursery is on by default) and
+//     the kind-2 registration that roots it NEVER PROMOTES IT — gcScavRoots
+//     walks the CELLS via gcScavValueArray and never calls gcScavPtr on the
+//     base — while gcScavenge resets youngCursor, so the block's storage is
+//     reusable the moment a scavenge ends.  The block then has to survive
+//     UN-LAPPED, and that window is NOT small: the over-applied arm runs
+//     `rt_call2r` — ARBITRARY USER CODE — and `recur`s, and the next iteration
+//     reads `sp->args`, an INTERIOR pointer into this block.  So the window
+//     between staging and the last read contains the applied callee's whole
+//     body, whose allocation volume is USER-CONTROLLED.  MEASURED (the
+//     lapprobe row): an arity-1 closure applied to 2 args whose body builds a
+//     ~12 MB list corrupted the root scan at the DEFAULT nursery —
+//     "qbe-rt: midgc: unknown value tag in mark walk" — and the same code with
+//     ONLY the site reverted to the pre-U2 shape prints the right answer.
+//     Under the old path (young off, or a block bigger than the nursery) the
+//     same seat is sweepable while live for the same reason: kind-2 marking
+//     never marks the block header (gcScanValueArray marks the first CELL).
+//     A malloc'd block is neither young nor GC-owned, so BOTH regimes are
+//     closed by construction — the collector never moves it and never frees it.
+//   * The kind-2 registration still does its real job: it rewrites the CELLS'
+//     payload pointers IN PLACE across a scavenge, which is what keeps the
+//     staged Values current.  Immovability is what makes in-place rewriting
+//     sufficient.
+//   * NEVER tsbuf: the static buffer is sound for the STATIC tail path only
+//     because at most ONE `.tail` is in flight there.  An apply CHAIN can hold
+//     two at once — an intermediate static tail hop inside an OVER-APPLIED
+//     chain would reuse tsbuf and CLOBBER the chain's staged args, a silent
+//     wrong answer that does not exist today.  This seat is the ONE place that
+//     hazard can be introduced; do not add a tsbuf arm "for speed".
+//
+// OWNERSHIP: the block is the CALLER's frame's replacement, and U3a moved the
+// free into Rt.applyTailGo's exits, where the state's free already goes — the
+// saturated arm `tcall`s and never returns, so a free here would never run.
+// The 8 bytes BEFORE `buf` hold the provenance canary (see the guard).
+defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
+  // (VAL-REMOVAL U1c-3) WIDTH-PORTED — WHAT DIED HERE AND WHAT REPLACED IT.
+  // Until this unit the 4-byte arm was a die by name, because the staged block
+  // was copied a value CELL at a time by `Rt.copyWords` — the MACHINE-word
+  // copy, 8 bytes a step at either width — and a 4-byte cell is half of that
+  // step: the closure cell's copy would swallow arg 0 and every later cell
+  // would land one cell too high, so the block would be corrupt rather than
+  // merely slow (and `Rt.apply-tail`'s shape guard, `args` one value cell past
+  // the block base, would refuse the well-formed call anyway).
+  //
+  // The port is the 4-byte VALUE-CELL COPY at the same two addresses: the
+  // WORD arm's cell stride IS the value stride on both widths (8 / 4), the
+  // canary stays 8 raw bytes below the block on both (apply-tail reads it with
+  // a machine `wload` and applyTailGo frees `fslot - 8`), and the args start
+  // one cell past the base — the address the caller derives from
+  // `s.layout.valSizeBytes` and the one the shape guard compares against.
+  // The 8-byte arm keeps its `Rt.copyWords` lines VERBATIM inside a width
+  // region, so its emit is byte-identical (the corpus is the proof).
+  // THE STAGED BLOCK'S STRIDE IS THE VALUE STRIDE (perf word-arm-closures).
+  // The block's shape is the same on both arms — `[closure, arg0 .. argN]` —
+  // and only the CELL WIDTH moves: one word per cell, so one word for the
+  // closure cell and `nargs` for the args.  The 8-byte canary is a RAW word
+  // below the block and does not move.  A block still sized `* 40` here would
+  // over-allocate and then copy 5 words per cell, i.e. read 32 bytes past the
+  // caller's arg block and write garbage into the staged one — the loud
+  // `Rt.apply-tail` shape guard is what catches the mismatch, which is why it
+  // is twinned in the same commit.
+  word blk = rawcall malloc(8 + (nargs + 1) * VALBYTES);
+  // THE PROVENANCE CANARY (U3a): 0x56414c4c, "VALL" — the 8 bytes BEFORE the
+  // block Rt.apply-tail is handed.  See the guard there for what it proves and
+  // why `args == fslot + 40` could not.
+  wstore(blk, 0, 1447119948);
+  // THE CANARY IS 8 BYTES ON BOTH ARMS AT 64 (one raw machine word), and this
+  // line is SHARED text since U1c-3 (the body is no longer W64-wrapped), so the
+  // offset is a LITERAL: a width token here would be substituted in the val
+  // arm's spelling too, where the only answer is the 8-byte word's number
+  // (U1c-1 R6).  The enclosing malloc spells the same 8 for the canary.
+  word buf = blk + 8;
+  // >>> QBE_W32-ONLY
+  // THE 4-BYTE ARM'S COPY: value cells, at the value stride.  `Rt.copyVals` is
+  // `Rt.copyWords`'s VALUE-cell twin (vload/vstore, so it follows the width by
+  // construction) and it exists only in the 4-byte text — it has no `rtDeps`
+  // edge from this defun for that reason, and rides `Rt.word32Seeds` instead
+  // (see that table's note).
+  call Rt.copyVals(buf, fslot, 1);
+  call Rt.copyVals(buf + VALBYTES, argblock, nargs);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
+  call Rt.copyWords(buf, fslot, 1);
+  call Rt.copyWords(buf + 8, argblock, nargs);
+  // <<< QBE_W64-ONLY
+  return buf;
+}
+defun Rt.apply-tail(fslot : word, args : word, nargs : word) -> val {
+  // THE DISPATCH CENSUS (QBE_ALLOC_CENSUS): the tail apply's own entry count —
+  // a separate slot from Rt.apply's, because the two are the two halves of the
+  // dispatch surface defunctionalize v1 would rewrite.
+  val censTail = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(35)) : mknil;
+  // THE CONVENTION, ENFORCED (review NICE-TO-HAVE 3) — and note it is a
+  // DIFFERENT convention from Rt.apply's under the same 3-word signature:
+  // Rt.apply registers (base = the caller's args range, live = nargs), while
+  // THIS defun registers (base = the staged block, live = nargs + 1, cell 0 =
+  // the closure).  The range is DERIVED from the block base and never from the
+  // `args` word, and a caller that hands us anything but `fslot + 40` is a
+  // LOUD error naming the shape — because the silent failure of getting it
+  // wrong is a rooting gap (a range of `nargs` from the block would drop the
+  // LAST ARG from the scan), not a crash.
+  // THE SHAPE GUARD'S CELL WIDTH IS THE VALUE STRIDE (perf word-arm-closures).
+  // `fslot` is `Rt.stage-apply`'s block, whose cells are one word here, so the
+  // args range starts at `fslot + 8` — the caller (Lower's `rtApply`) derives
+  // the same address from `s.layout.valSizeBytes`, and a guard left at `+ 40`
+  // would refuse a well-formed call, which is how this was found.
+  if (args != fslot + VALBYTES) {
+    call Rt.die(rawstr("qbe-rt: Rt.apply-tail: args must be the staged block + 8 (Rt.stage-apply's word-arm shape) - the pre-U2 (fslot, frame-args) convention is gone"));
+    return mknil;
+  }
+  // THE PROVENANCE GUARD (U3a review trap 3).  `args == fslot + 40` is TOTAL
+  // for what a CALLEE can see — it pins the SHAPE — but it says nothing about
+  // where `fslot` came from: a caller that passed `buf` of a GC block with the
+  // same shape would satisfy it, and then `free(fslot)` in Rt.applyTailGo
+  // would be C-heap corruption (freeing a nursery pointer) instead of a loud
+  // error.  Only Rt.stage-apply mallocs that block, and it writes 0x56414c4c
+  // ("VALL") in the 8 bytes immediately below the base.  This is the ONE place
+  // the provenance is checkable: after this defun the pointer is just a word.
+  if (wload(fslot - 8, 0) != 1447119948) {
+    call Rt.die(rawstr("qbe-rt: Rt.apply-tail: fslot is not a Rt.stage-apply block (its 8-byte canary is missing) - only that seat's malloc'd block may be freed here"));
+    return mknil;
+  }
+  *ApplyState state = rawcall malloc(32);
+  // The args range starts one CELL past the block base, and a cell is one word
+  // here — the same address the shape guard above compares against.
+  state->args = fslot + VALBYTES;
+  state->nargs = nargs;
+  // U2: the registration roots the WHOLE staged block — cell 0 (the closure)
+  // as well as the args — because the base is now the block, not the args
+  // range inside the caller's frame.  `live` is a superset of what any arm
+  // reads (the over-applied arm rebinds args/nargs but never this word), which
+  // the live-is-a-superset rule (ApplyState slot 2) covers.
+  //
+  // U3a: this registration is ALSO the reason Rt.applyTailGo may be a
+  // frame-free rawAbi body.  The loop carries the current closure in cell 0
+  // (the over-applied arm re-writes it there), and cell 0 is inside this
+  // range — so the collector rewrites it in place across the hops' safepoints
+  // without any frame slot of the loop's own.
+  state->live = nargs + 1;
+  call Rt.rootPushValueArray(fslot, [word](state) + 16);
+  // THE HANDOFF, and it is a TAIL CALL (U3a).  Two consequences, both
+  // load-bearing: (1) this defun's machine frame is REUSED by the loop, so a
+  // hop costs no stack; (2) NOTHING below this line can run, which is why the
+  // exit protocol (the pops and both frees) lives in the loop's arms.
+  //
+  // `[word](state)` and `fslot` are both WORDS: J16 refuses a `val` parameter
+  // on a TailDefun, because a val crosses a tcall as a pointer into the
+  // caller's frame and the tcall tears that frame down.  The loop re-reads the
+  // closure from `fslot` instead (cell 0 of the block registered above).
+  tailcall val Rt.applyTailGo([word](state), fslot);
+}
+defun Rt.applyGo(state : val, f : val) -> val {
+  *ApplyState sp = payload(state, 0);
+  word code = payload(f, 0);
+  word fn = wload(code, 0);
+  // THE CLOSURE-COUNT ACCESSOR, SPELLED AT ITS SITES — `payload32(f, 1) / 8`,
+  // because a SCANNED body stores its counts as FIXNUMS (Rt.closure's
+  // KIND-CONTRACT block states the invariant and the defect it caught).
+  word rem = payload32(f, 1) / 8;
+  // UNTAG THE CAPTURE ARRAY (perf word-arm-area3rt): a code-6 body is SCANNED,
+  // so the closure stores its capture block TAGGED (`caps + 1`) and every
+  // reader of field 2 strips the tag here.  A closure with no captures stores
+  // the tag alone, so `env == 0` keeps meaning "no env" and the dies below keep
+  // firing.
+  word env = payload(f, 2) - 1;
+  word args = sp->args;
+  word nargs = sp->nargs;
+  if (tagis(f, 6) == 0) {
+    call Rt.die(rawstr("qbe-rt: apply of a non-function value"));
+    return mknil;
+  } else {
+    word arity = wload(code, 1) & (2147483647 * 2 + 1);
+    word napp = arity - rem;
+    if (rem == nargs) {
+      val chk = if (napp > 0) {
+        if (env == 0) {
+          call Rt.die(rawstr("qbe-rt: closure env missing for applied args"));
+          return mknil;
+        } else {
+          return mknil;
+        }
+      } else {
+        return mknil;
+      };
+      word r = aggcall val rawsym("rt_call2r")(fn, env, napp, args, rem);
+      return vecload(r, 0);
+    } else {
+      if (rem > nargs) {
+        sp->env = env;
+        return call Rt.applyPartGo(state, f);
+      } else {
+        word r = aggcall val rawsym("rt_call2r")(fn, env, napp, args, rem);
+        val res = vecload(r, 0);
+        // THE CONSUMED-ARGS ADVANCE IS A CELL COUNT TIMES THE VALUE STRIDE
+        // (perf word-arm-closures): `args` walks the caller's contiguous arg
+        // block, whose cells are one word on this arm.  Left at 40 the loop
+        // would step FIVE CELLS PER CONSUMED ARG and hand `rt_call2r` a
+        // pointer past the end of the block.
+        sp->args = args + rem * VALBYTES;
+        sp->nargs = nargs - rem;
+        recur(mknum(sp), res);
+      }
+    }
+  }
+}
+defun Rt.applyTailGo(state : word, fslot : word) -> val {
+  // ================= THE GENERIC-APPLY TAIL LOOP (U3a) =================
+  // This is where the apply chain stops retaining frames.  It is entered by
+  // `Rt.apply-tail`'s `tcall`, and its SATURATED arm `tcall`s `rt_call2r`,
+  // which `tcall`s the closure's code — so a hop reuses ONE machine frame and
+  // the stack is flat over an unbounded chain (the clostail large-n row is the
+  // instrument; it used to pass only because the `.tail` trampoline chased the
+  // requests for us).
+  //
+  // WORD PARAMETERS, and why they are not a style choice: a `tcall` cannot
+  // pass a `val`.  A val crosses as a pointer to the CALLER's 40-byte storage
+  // and the tcall tears the caller's frame down, so J16 refuses a val
+  // parameter on a TailDefun outright (Mid.RtLang.Check).  `fslot` is
+  // therefore the ADDRESS of the cell holding the current closure, and the
+  // vecload that used to happen in Rt.apply-tail happens HERE, per iteration.
+  //
+  // THE LOOP-CARRIED CLOSURE IS ROOTED — by Rt.apply-tail's registration, not
+  // by a frame slot of ours.  `fslot` is the base of the staged block and the
+  // registration covers `nargs + 1` cells from it, so cell 0 (which the
+  // over-applied arm RE-WRITES with the next closure) is scanned and rewritten
+  // in place across every hop's safepoints.  That is what makes a FRAME-FREE
+  // rawAbi body sound here, and it is the one fact a future editor must not
+  // break: `Rt.apply-tail` must keep registering from the block BASE, not from
+  // `args`.
+  //
+  // `val f` below is a per-iteration READ of that cell, never live across a
+  // safepoint: the saturated arm allocates (the arg copy) and then never
+  // touches `f`; the over arm's `rt_call2r` hop ends in a SELF `tcall` that
+  // re-derives the closure from cell 0 on the next iteration (the next closure
+  // is written there by `copyWords`, below); and the partial arm passes it to
+  // Rt.applyPartGo BEFORE that call allocates.
+  *ApplyState sp = state;
+  val f = vecload(fslot, 0);
+  word code = payload(f, 0);
+  word fn = wload(code, 0);
+  word rem = payload32(f, 1) / 8;
+  // UNTAG THE CAPTURE ARRAY (perf word-arm-area3rt): a code-6 body is SCANNED,
+  // so the closure stores its capture block TAGGED (`caps + 1`) and every
+  // reader of field 2 strips the tag here.  A closure with no captures stores
+  // the tag alone, so `env == 0` keeps meaning "no env" and the dies below keep
+  // firing.
+  word env = payload(f, 2) - 1;
+  word args = sp->args;
+  word nargs = sp->nargs;
+  if (tagis(f, 6) == 0) {
+    call Rt.die(rawstr("qbe-rt: apply of a non-function value"));
+    return mknil;
+  } else {
+    word arity = wload(code, 1) & (2147483647 * 2 + 1);
+    word napp = arity - rem;
+    if (rem == nargs) {
+      // ================= THE SATURATED ARM: THE CHAIN ENDS HERE =============
+      // The exit protocol is spelled HERE, in Mid source, in exactly this LIFO
+      // order, because no Lower-side automatic sequence could express it:
+      //
+      //     dance-pop -> args-pop -> free(state) -> free(block) -> tailcall
+      //
+      // WHY THE COPY: the staged block is freed BEFORE the jump (it must be —
+      // nothing runs after a tcall), so the args `rt_call2r` hands the callee
+      // cannot live in it.  They are copied into a fresh GC array first.  That
+      // array is UNROOTED by convention, and the window to the callee's
+      // prologue blit must stay collection-free: allocvec -> copyWords
+      // (malloc, libc) -> rootPop (no collect) -> free, free (libc) -> the
+      // tcall's teardown -> rt_call2r's arity block (pointer arithmetic and a
+      // jmp/call) -> the callee's entry blit.  A future editor adding a GC
+      // alloc anywhere after this allocvec breaks it SILENTLY.
+      //
+      // WHY THE DANCE: `env` points into a GC block and the allocvec may
+      // scavenge it, so it is staged in `sp->env` (rooted, kind 0) and RE-READ
+      // afterwards — the cStrFill lesson, unchanged from the pre-U3a arm.
+      sp->env = env;
+      call Rt.rootPushPtr([word](sp) + 24);
+      word abuf = allocvec(rem);
+      word env2 = sp->env;
+      val chk = if (napp > 0) {
+        if (env2 == 0) {
+          call Rt.die(rawstr("qbe-rt: closure env missing for applied args"));
+          return mknil;
+        } else {
+          return mknil;
+        }
+      } else {
+        return mknil;
+      };
+      // ONE CELL PER ARG (perf word-arm-closures): `abuf` is `allocvec(rem)`,
+      // which is a code-10 block of `rem` CELLS here, and the staged block it
+      // copies from has the same cell width — a VALUE cell, so the copy is the
+      // value-unit copy at 4 bytes and the machine-word copy at 8.
+      // >>> QBE_W32-ONLY
+      call Rt.copyVals(abuf, args, rem);
+      // <<< QBE_W32-ONLY
+      // >>> QBE_W64-ONLY
+      call Rt.copyWords(abuf, args, rem);
+      // <<< QBE_W64-ONLY
+      call Rt.rootPop();
+      // ...the DANCE-pop above, and the ARGS-pop here.  This second pop is the
+      // one Rt.apply-tail pushed; it must follow the copy (the registration is
+      // what kept the args current across the allocvec) and precede both frees
+      // (the registry is scanned by address, so the block may not be freed
+      // while it is registered).
+      call Rt.rootPop();
+      rawcall free(state);
+      // `fslot - 8`, NOT `fslot`: Rt.stage-apply's malloc'd pointer is the
+      // canary word, and the base it returns is 8 bytes into that allocation
+      // (see the guard at Rt.apply-tail).  Freeing the base would be
+      // `free(): invalid pointer` — the loud half of getting this wrong.
+      rawcall free(fslot - 8);
+      // THE HOP.  `rt_call2r(fn, env2, napp, abuf, rem)`: params 0..napp-1 are
+      // the applied captures (env2), the rest are the copied args — exactly
+      // the two-range convention the bridge exists for, with no interleave
+      // buffer and no malloc per hop.
+      tailcall val rawsym("rt_call2r")(fn, env2, napp, abuf, rem);
+    } else {
+      if (rem > nargs) {
+        // PARTIAL: the chain ends with a new closure, and this defun RETURNS
+        // it (the @ret block leaves the frame for us — no explicit leave, and
+        // none is possible: this body is frame-free).  Same LIFO order minus
+        // the terminator.
+        sp->env = env;
+        val p = call Rt.applyPartGo(mknum(state), f);
+        call Rt.rootPop();
+        rawcall free(state);
+        rawcall free(fslot - 8);
+        return p;
+      } else {
+        // OVER-APPLIED: this hop returned a CLOSURE, so the same chain
+        // continues with fewer args — and the continuation is a SELF TAIL CALL,
+        // not a `recur`.  That is forced, not preferred: the loop's parameters
+        // are WORDS (a tcall cannot pass a val), so they live in `l` registers,
+        // and `jmp @body` cannot re-enter with new register values — QBE has no
+        // phi here and `%a0` is defined by the signature.  Nothing needs to
+        // change in the registers anyway: the state block is the same block and
+        // `fslot` is the same cell, so the ENTIRE loop state is in memory.  The
+        // next closure is written into cell 0 of the staged block (registered
+        // by Rt.apply-tail, see the header) and the re-entry reads it back.
+        //
+        // NOTHING IS FREED HERE — the state and the staged block span the whole
+        // chain by design; only the two terminating arms free them.
+        word r = aggcall val rawsym("rt_call2r")(fn, env, napp, args, rem);
+        // THE NEXT CLOSURE IS ONE CELL, AND SO IS A CONSUMED ARG (perf
+        // word-arm-closures).  `r` is a `:val`, i.e. a pointer to ONE 8-byte
+        // word here, so cell 0 of the staged block is one word; and the args
+        // advance is the same stride `Rt.applyGo`'s over-applied arm takes.
+        // >>> QBE_W32-ONLY
+        call Rt.copyVals(fslot, r, 1);
+        // <<< QBE_W32-ONLY
+        // >>> QBE_W64-ONLY
+        call Rt.copyWords(fslot, r, 1);
+        // <<< QBE_W64-ONLY
+        sp->args = args + rem * VALBYTES;
+        sp->nargs = nargs - rem;
+        tailcall val Rt.applyTailGo(state, fslot);
+      }
+    }
+  }
+}
+// Rt.applyPartGo — THE PARTIAL-APPLICATION SEAT, and the ONE source of the
+// capture/args INTERLEAVE (stage 7 O3-fix).  `state`'s args/nargs/env are the
+// closure's current application (ApplyState, above); the new closure's env is
+//
+//     applied(napp) ++ the new args(nargs) ++ the old captures(capslen)
+//
+// whose first napp + nargs cells are the params this closure now has and whose
+// tail is what remains a capture — so applyGo/applyTailGo's `rem > nargs` arm
+// and the HOST applier's partial arm (Rt.apply-at) build ONE shape, not three
+// copies of it.  `mkval(6, code, rem - nargs, envv, total)` is the result: the
+// same desc, the remaining arity reduced by what was just applied.
+//
+// WHY THIS IS A DEFUN AT ALL: it was spelled inline in both apply loops until
+// the host applier needed it (O3-fix's bootstrap blocker), and three copies of
+// a rooting dance is three chances to drift.
+//
+// THE ROOTING (unchanged from the arms it replaces, and load-bearing):
+//   * `args` — the caller's argument area — is NOT re-read after the allocvec,
+//     and must not be: it is a raw base the CALLER rooted (Rt.apply's
+//     Rt.rootPushValueArray for the generated-code route; a slice of the
+//     host's permanently-rooted slot array for the host route), so a scavenge
+//     moves the Values INSIDE it and rewrites them in place, but the base word
+//     is an address the collector never updates.
+//   * `env` (the applied closure's env array) DOES move, so it is staged in
+//     sp->env, registered with Rt.rootPushPtr([word](sp) + 24), and RE-READ
+//     after the allocvec (the cStrFill lesson: the allocvec may have scavenged
+//     it).  `code` needs no such care: a desc is static data.
+defun Rt.applyPartGo(state : val, f : val) -> val {
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN IS WIDTH-FOLLOWING: the capture block is
+  // a code-10 body of VALUE cells, so every offset is the instance's value-word
+  // size (8 bytes at the 8-byte word, 4 at the 4-byte one) and every copy is
+  // the VALUE-unit copy at 4 bytes (`Rt.copyVals`) and `Rt.copyWords` at 8 —
+  // one cell is one machine word there, so the two agree in effect and the
+  // 8-byte emit is byte-identical (the corpus is the proof).  The widths are
+  // stated in PROSE here: a width token in this shared header would be
+  // substituted into both arms' text (U1c-1 R6).
+  *ApplyState sp = payload(state, 0);
+  word code = payload(f, 0);
+  word rem = payload32(f, 1) / 8;
+  word envlen = payload32(f, 3) / 8;
+  word arity = wload(code, 1) & (2147483647 * 2 + 1);
+  word napp = arity - rem;
+  word capslen = envlen - napp;
+  word args = sp->args;
+  word nargs = sp->nargs;
+  word total = napp + nargs + capslen;
+  call Rt.rootPushPtr([word](sp) + 24);
+  word envv = allocvec(total);
+  word env2 = sp->env;
+  // THE INTERLEAVE IS THE SAME THREE RANGES WITH A ONE-WORD CELL (perf
+  // word-arm-closures).  `envv` is `allocvec(total)`, i.e. a code-10 block of
+  // `total` WORDS here, so each range's LENGTH is its cell count (the val
+  // arm's `* 5`) and each range's OFFSET is a cell count times 8 (the val
+  // arm's `* 40`).  A mixed spelling — a word LENGTH with a 40-byte OFFSET —
+  // writes each range over the previous one: the captures would overwrite the
+  // applied args, which the closure then reads as params.
+  // >>> QBE_W32-ONLY
+  call Rt.copyVals(envv, env2, napp);
+  call Rt.copyVals(envv + napp * VALBYTES, args, nargs);
+  call Rt.copyVals(envv + (napp + nargs) * VALBYTES, env2 + napp * VALBYTES, capslen);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
+  call Rt.copyWords(envv, env2, napp);
+  call Rt.copyWords(envv + napp * 8, args, nargs);
+  call Rt.copyWords(envv + (napp + nargs) * 8, env2 + napp * 8, capslen);
+  // <<< QBE_W64-ONLY
+  // THE BODY'S ALLOCATION IS A SAFEPOINT AND `envv` IS A RAW WORD (perf
+  // word-arm-closures FIX, review BLOCKER).  The val arm has NO second
+  // allocation here — `mkval(6, ..)` only writes a 40-byte record — so this
+  // window does not exist on that arm; on this arm `allocKind(6, 4)` can
+  // scavenge, and `envv` was referenced by nothing, so the capture block was
+  // FREED and its memory handed straight to the body: `envv + 1` then named
+  // the body itself.  SILENT, at default settings (MEASURED: 6000 surviving
+  // partials answer 20363304 against the val arm's 18633000).
+  //
+  // THE ROOT IS THE SLOT THIS DEFUN ALREADY PUSHED — `sp->env` — so the two
+  // allocations are rooted the SAME way and there is no second mechanism to
+  // keep in step: the slot is re-pointed at the NEW block (the old captures it
+  // held are dead from here; the copies above are done) and the alloc happens
+  // INSIDE the same rootPushPtr window, whose `rootPop` therefore moves two
+  // lines down.  RE-READING `sp->env` after the alloc is the point: the
+  // scavenge rewrites that word in place, so `envv` itself may be stale.
+  sp->env = envv;
+  word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
+  word envv2 = sp->env;
+  call Rt.rootPop();
+  // THE PARTIAL APPLICATION'S CELL (perf word-arm-area3rt): the same four
+  // fields as Rt.closure's twin, with the freshly built capture block TAGGED in
+  // field 2.  THE THREE `copyWords` CALLS ABOVE ARE TWINNED TOO (perf
+  // word-arm-closures): they were the CALL STAGING, which this twin used to
+  // leave to "VR3d" — and a partial application is exactly the shape that
+  // cannot work without them, since the interleave is what puts the applied
+  // captures in front of the applied args.
+  vstore(body, 0, code);
+  vstore(body, 1, (rem - nargs) * 8);
+  vstore(body, 2, envv2 + 1);
+  vstore(body, 3, total * 8);
+  return mkval(6, body);
+}
+// (apply-dispatch U5a) THE STATIC PARTIAL — what
+// `Rt.apply -> Rt.applyGo -> Rt.applyPartGo` builds when the callee is a
+// STATICALLY NAMED defun applied to FEWER arguments than its arity, built
+// directly.
+//
+// WHY THIS IS THE SAME CELL, EXACTLY.  Lower emits such a site with a GLOBAL
+// closure (`Rt.globalClosure(gd_<key>)`), whose cell is `[desc, arity*8, 1, 0]`
+// — no captures applied, so `rem == arity`.  In applyPartGo's arithmetic that
+// makes `napp = arity - rem = 0`, `envlen = 0`, `capslen = 0` and
+// `total = nargs`: its THREE copies degenerate to the one range below, and the
+// cell it returns is `[desc, (arity - nargs)*8, caps + 1, nargs*8]`.  Both
+// `Rt.die` guards are unreachable at `napp == 0`, and nothing else in the
+// dynamic path observes the site: the registry pair exists to keep the
+// CALLER's staged block current across `Rt.applyGo`'s malloc/free, and the two
+// frames hold nothing that outlives their own call.
+//
+// WHAT IT REPLACES, per entry (the MEASURED anatomy, handoff-apply-dispatch-plan
+// §A1/§A3): Rt.apply's frame + malloc(32) + rootPush/rootPop + applyGo's frame
+// + FOUR payload tag ladders + one idiv, then applyPartGo's registry pair,
+// three `Rt.copyWords` calls (each a malloc/free pair) and its own rootPush
+// window.  What is left is what a partial MUST do: two allocations (the kind-10
+// capture block, the kind-6 cell) and one copy.
+//
+// THE PARAMETERS ARE `Rt.apply`'s THREE WORDS: `desc` is the static
+// descriptor's ADDRESS (`gd_<key>`, the word `Rt.globalClosure` takes), `args`
+// points at the caller's contiguous staged block and `nargs` is its length.  The
+// staged block lives in the CALLER's registered frame — Lower's U-P3 live bump
+// covers it at the call — so this defun roots nothing of the caller's.
+defun Rt.applyStatic(desc : word, args : word, nargs : word) -> val {
+  // THE CAPTURE BLOCK FIRST AND AS A VALUE — `Rt.closure`'s shape and its
+  // reason: the block is an operand of the SECOND allocation, so it must be a
+  // root the scavenger relocates IN PLACE.  On this backend `withroots` is the
+  // structural statement of the frame's root-array registration (Lower's
+  // WithRoots arm lowers it to nothing), so what actually roots it is being a
+  // Value binder of a ROOTED frame — this defun stays in `Rt.allocating`
+  // through its allocKind call, which is what gives it that frame.
+  word capBlock = allocvec(nargs);
+  val capsV = mkval(10, capBlock);
+  return withroots [capsV] {
+    // THE COPY IS A VALUE-CELL LOOP, NOT `Rt.copyWords`: a value cell is the
+    // VALUE stride — 8 bytes at the 8-byte word, 4 at the 4-byte one — which is
+    // what `vload`/`vstore` step in (`Rt.copyValsGo`'s body, inlined with a
+    // `while` so the count needs no malloc'd cell).  `Rt.copyWords` would pay a
+    // malloc/free pair and two calls to move what is ONE cell at every site this
+    // seat exists for (the operator tables pass exactly one argument), and a
+    // MACHINE-word `wload`/`wstore` copy would be WRONG at 4 bytes — it steps 8
+    // there and would write past the block (MEASURED in the emit: the
+    // machine-word spelling printed `mul 8` in a 4-byte build).
+    //
+    // THE ONE-CELL CASE IS NOT SPECIALIZED, deliberately: the .mid grammar makes
+    // a mid-block `if` illegal ("a block has exactly one terminator"), so a
+    // `if (nargs == 1)` fast path would have to REPEAT the cell construction
+    // below in both arms.  The loop costs about twenty instructions; the
+    // duplicated seat would cost a reviewer more than that.
+    word caps = vecbody(capsV);
+    word i = nargs;
+    while (i != 0) {
+      vstore(caps, i - 1, vload(args, i - 1));
+      i = i - 1;
+    }
+    // THE CELL: applyPartGo's four fields with napp == 0 (see the header).
+    // `caps2` is RE-READ after the allocation — `allocKind(6, 4)` can scavenge,
+    // and `caps` would then name the block that was moved away (the cStrFill /
+    // applyPartGo lesson; this is why capsV is the root and `caps` is not).
+    word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
+    word caps2 = vecbody(capsV);
+    word arityW = wload(desc, 1) & (2147483647 * 2 + 1);
+    vstore(body, 0, desc);
+    vstore(body, 1, (arityW - nargs) * 8);
+    vstore(body, 2, caps2 + 1);
+    vstore(body, 3, nargs * 8);
+    return mkval(6, body);
+  };
+}
+// THE ARGUMENT PITCH IS THE VALUE STRIDE (perf word-arm-hostpath).  The
+// `rt_callN` chain below loads argument k through `buf + PITCH*k`, and `buf` is
+// whatever `Rt.apply-at` handed it — a slice of `struct Host`'s ROOTED SLOT
+// ARRAY.  On the word arm a slot is one word, so the pitch is 8 and the k-th
+// argument is `buf + 8k`; at the val arm's 40 argument k would be read from slot
+// 5k.  THIS DEFUN IS THE ONE THE CLASS'S CIRCULATING COUNTS MISSED (it is 15 of
+// the host path's 54 stride lines and 120 individual offsets), and it is the
+// reason the defect is a SILENT WRONG ANSWER rather than a crash: a wrong
+// argument reads a neighbouring slot, which is usually another live Value.
+defun Rt.callArity(disp : val) -> val {
+  *Disp dp = payload(disp, 0);
+  word code = dp->fn;
+  word caps = dp->caps;
+  word buf = dp->buf;
+  word arity = dp->arity;
+  if (mkbool(arity == 0)) {
+    word r = aggcall val rawsym("rt_call0")(code, caps);
+    return vecload(r, 0);
+  } else {
+    if (mkbool(arity == 1)) {
+      word r = aggcall val rawsym("rt_call1")(code, caps, buf);
+      return vecload(r, 0);
+    } else {
+      if (mkbool(arity == 2)) {
+        word r = aggcall val rawsym("rt_call2")(code, caps, buf, buf + VALBYTES);
+        return vecload(r, 0);
+      } else {
+        if (mkbool(arity == 3)) {
+          word r = aggcall val rawsym("rt_call3")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2);
+          return vecload(r, 0);
+        } else {
+          if (mkbool(arity == 4)) {
+            word r = aggcall val rawsym("rt_call4")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3);
+            return vecload(r, 0);
+          } else {
+            if (mkbool(arity == 5)) {
+              word r = aggcall val rawsym("rt_call5")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4);
+              return vecload(r, 0);
+            } else {
+              if (mkbool(arity == 6)) {
+                word r = aggcall val rawsym("rt_call6")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5);
+                return vecload(r, 0);
+              } else {
+                if (mkbool(arity == 7)) {
+                  word r = aggcall val rawsym("rt_call7")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6);
+                  return vecload(r, 0);
+                } else {
+                  if (mkbool(arity == 8)) {
+                    word r = aggcall val rawsym("rt_call8")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7);
+                    return vecload(r, 0);
+                  } else {
+                    if (mkbool(arity == 9)) {
+                      word r = aggcall val rawsym("rt_call9")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8);
+                      return vecload(r, 0);
+                    } else {
+                      if (mkbool(arity == 10)) {
+                        word r = aggcall val rawsym("rt_call10")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9);
+                        return vecload(r, 0);
+                      } else {
+                        if (mkbool(arity == 11)) {
+                          word r = aggcall val rawsym("rt_call11")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10);
+                          return vecload(r, 0);
+                        } else {
+                          if (mkbool(arity == 12)) {
+                            word r = aggcall val rawsym("rt_call12")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11);
+                            return vecload(r, 0);
+                          } else {
+                            if (mkbool(arity == 13)) {
+                              word r = aggcall val rawsym("rt_call13")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12);
+                              return vecload(r, 0);
+                            } else {
+                              if (mkbool(arity == 14)) {
+                                word r = aggcall val rawsym("rt_call14")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13);
+                                return vecload(r, 0);
+                              } else {
+                                if (mkbool(arity == 15)) {
+                                  word r = aggcall val rawsym("rt_call15")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14);
+                                  return vecload(r, 0);
+                                } else {
+                                  if (mkbool(arity == 16)) {
+                                    word r = aggcall val rawsym("rt_call16")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15);
+                                    return vecload(r, 0);
+                                  } else {
+                                    if (mkbool(arity == 17)) {
+                                      word r = aggcall val rawsym("rt_call17")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16);
+                                      return vecload(r, 0);
+                                    } else {
+                                      if (mkbool(arity == 18)) {
+                                        word r = aggcall val rawsym("rt_call18")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17);
+                                        return vecload(r, 0);
+                                      } else {
+                                        if (mkbool(arity == 19)) {
+                                          word r = aggcall val rawsym("rt_call19")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18);
+                                          return vecload(r, 0);
+                                        } else {
+                                          if (mkbool(arity == 20)) {
+                                            word r = aggcall val rawsym("rt_call20")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19);
+                                            return vecload(r, 0);
+                                          } else {
+                                            if (mkbool(arity == 21)) {
+                                              word r = aggcall val rawsym("rt_call21")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20);
+                                              return vecload(r, 0);
+                                            } else {
+                                              if (mkbool(arity == 22)) {
+                                                word r = aggcall val rawsym("rt_call22")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21);
+                                                return vecload(r, 0);
+                                              } else {
+                                                if (mkbool(arity == 23)) {
+                                                  word r = aggcall val rawsym("rt_call23")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22);
+                                                  return vecload(r, 0);
+                                                } else {
+                                                  if (mkbool(arity == 24)) {
+                                                    word r = aggcall val rawsym("rt_call24")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23);
+                                                    return vecload(r, 0);
+                                                  } else {
+                                                    if (mkbool(arity == 25)) {
+                                                      word r = aggcall val rawsym("rt_call25")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24);
+                                                      return vecload(r, 0);
+                                                    } else {
+                                                      if (mkbool(arity == 26)) {
+                                                        word r = aggcall val rawsym("rt_call26")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25);
+                                                        return vecload(r, 0);
+                                                      } else {
+                                                        if (mkbool(arity == 27)) {
+                                                          word r = aggcall val rawsym("rt_call27")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26);
+                                                          return vecload(r, 0);
+                                                        } else {
+                                                          if (mkbool(arity == 28)) {
+                                                            word r = aggcall val rawsym("rt_call28")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27);
+                                                            return vecload(r, 0);
+                                                          } else {
+                                                            if (mkbool(arity == 29)) {
+                                                              word r = aggcall val rawsym("rt_call29")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28);
+                                                              return vecload(r, 0);
+                                                            } else {
+                                                              if (mkbool(arity == 30)) {
+                                                                word r = aggcall val rawsym("rt_call30")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28, buf + VALBYTES29);
+                                                                return vecload(r, 0);
+                                                              } else {
+                                                                if (mkbool(arity == 31)) {
+                                                                  word r = aggcall val rawsym("rt_call31")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28, buf + VALBYTES29, buf + VALBYTES30);
+                                                                  return vecload(r, 0);
+                                                                } else {
+                                                                  word r = aggcall val rawsym("rt_call32")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28, buf + VALBYTES29, buf + VALBYTES30, buf + VALBYTES31);
+                                                                  return vecload(r, 0);
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+// THE copyWords :val->WORD FIX (stage-6 B1fix): copyWords was a :val loop — a
+// 40-byte blit + number boxing PER COPIED WORD (the B0perf-1 frameZero shape).
+// It is now
+// the rawAbi WORD defun pair Rt.copyWords/Rt.copyWordsGo: the WRAPPER is
+// (dst, src, n) -> word and owns ONE malloc(8) counter cell (libc malloc,
+// NOT a GC safepoint — the copy runs between two applyGo/applyTailGo
+// safepoints and the cell is never a Value, so nothing can collect it), the
+// LOOP is (dst, src, cnt) -> word and `recur`s on its THREE CONSTANT params
+// (dst=a0, src=a1, cnt=a2 -> jmp @body) with the decrementing count held in
+// the cell — exactly the frameZero discipline (state in memory, recur on
+// constant params).  No :val anywhere on the path, so no per-word blit.  The
+// copy is still exactly `n` words (indices n-1..0, 8 bytes each — the same
+// reverse order as before; all call sites copy into a fresh non-overlapping
+// buffer, so order is unobservable).
+// THE malloc'd COUNTER CELL IS GONE (bulkmem): the seat used to own ONE
+// malloc(8) cell, hand it to the `Rt.copyWordsGo` self-tail (state in memory,
+// recur on constant params — the frameZero discipline), and free it, so every
+// copy paid a malloc/free PAIR plus a `recur` per word.  `n` WORDS is `n * 8`
+// BYTES, which is `memcpy`'s signature, so the whole seat is one call: no
+// counter, no loop, no per-word store.  The old loop was order-independent
+// (n-1..0; every call site copies into a fresh, non-overlapping buffer, so the
+// direction is unobservable).
+defun Rt.copyWords(dst : word, src : word, n : word) -> word {
+  rawcall memcpy(dst, src, n * 8);
+  return 0;
+}
+// UNREACHED since the memcpy conversion (kept because `Mid.Rt.rawAbi` names the
+// key and a user `.mid` may call it): the counter-driven word copy.
+defun Rt.copyWordsGo(dst : word, src : word, cnt : word) -> word {
+  word i = wload(cnt, 0);
+  if (i == 0) {
+    return 0;
+  } else {
+    wstore(dst, i - 1, wload(src, i - 1));
+    wstore(cnt, 0, i - 1);
+    recur(dst, src, cnt);
+  }
+}
+// >>> QBE_W32-ONLY
+// THE VALUE-CELL COPY AT 4 BYTES (VAL-REMOVAL V1/U1c-2a).  `Rt.copyWords` above
+// is a MACHINE-word copy — 8 bytes a step — which is exactly right for the
+// runtime's C-shaped blocks (a frame header, a staged block's raw words) and
+// exactly wrong for a block of VALUE cells at 4 bytes, where a step is half a
+// machine word.  The apply family copies value cells, so it has its own seat,
+// spelled with the value-unit pair (`vload`/`vstore`) and therefore
+// width-following by construction.  IT EXISTS ONLY IN THE 4-BYTE TEXT: at 8
+// bytes the callers keep `Rt.copyWords` (one cell is one machine word there)
+// and the emit is byte-identical — the corpus is the proof, and the W32 region
+// is what keeps a defun nothing calls at 8 bytes out of the 8-byte .ssa.
+defun Rt.copyVals(dst : word, src : word, n : word) -> word {
+  rawcall memcpy(dst, src, n * VALBYTES);
+  return 0;
+}
+// UNREACHED since the memcpy conversion (kept for `rawAbi` and a user `.mid`,
+// as `Rt.copyWordsGo` above is).
+defun Rt.copyValsGo(dst : word, src : word, cnt : word) -> word {
+  word i = wload(cnt, 0);
+  if (i == 0) {
+    return 0;
+  } else {
+    vstore(dst, i - 1, vload(src, i - 1));
+    wstore(cnt, 0, i - 1);
+    recur(dst, src, cnt);
+  }
+}
+// <<< QBE_W32-ONLY
+// ===== Q1b STAGE 1: THE STAGING SEAT A `tcall` NEEDS =====================
+// Rt.stage-tail(argblock, nargs) -> buf stages ONE copy of the caller's
+// contiguous 40-byte-per-arg block into memory that SURVIVES the caller's
+// rt_frame_leave — the static tsbuf (globals word 12, malloc'd once in
+// Rt.boot) for <=3 args, the GC allocvec above that (or under
+// QBE_NOTTAILSTAGE=1, globals word 13).  It returns the buffer's address, and
+// the caller then `tcall`s the real callee with `buf + 40*i` as argument i.
+//
+// WHY A COPY AT ALL: a tcall returns straight to OUR caller, so our pooled
+// frame is left (returned to the pool) BEFORE the callee runs, and the
+// callee's rt_frame_enter may pop and MEMSET that same pooled block.  Passing
+// pointers into our own frame would therefore hand the callee its own
+// zeroing.  The copy is the whole reason the convention works.
+//
+// THE INVARIANT (inherited from the U3b-deleted Rt.tail-known, and stated here
+// because it guards a DIFFERENT consumer): at most ONE staged block is in
+// flight on THIS path — the static one — its args are read EXACTLY ONCE, by
+// the callee's prologue blit, and NO collection runs between the copy below
+// and that read (after returning buf the caller emits only the frame-leave and
+// the tcall).  A future editor
+// adding a GC alloc AFTER the copy breaks it SILENTLY: the moved args are
+// never re-read.  The callee side needs no change at all: `paramFacts.tailed`
+// already excludes a tail-called defun from the lazy pointer-read
+// optimization, so every tail-callee blits at entry.
+defun Rt.stage-tail(argblock : word, nargs : word) -> word {
+  // (VAL-REMOVAL U1c-3) WIDTH-PORTED — WHAT DIED HERE AND WHAT REPLACED IT.
+  // Until this unit the 4-byte arm was a die by name, because the staged arg
+  // block was copied by `Rt.copyWords` — the MACHINE-word copy, 8 bytes a step
+  // at either width — and a 4-byte arg cell is half of that step: arg 0 would
+  // swallow arg 1 and every later cell would land one cell too high, so a
+  // 4-byte tail call that reached here would hand the callee's prologue blit a
+  // CORRUPT arg block rather than a slow copy.
+  //
+  // The port is the 4-byte VALUE-CELL COPY at the same address, counting the
+  // cells instead of the words: the block's cells ARE value cells, one per
+  // argument — which is exactly why the 8-byte line multiplies by five (five
+  // machine words to the val arm's 40-byte cell) — so `Rt.copyVals` copies
+  // `nargs` cells and follows the width by construction (`vload`/`vstore`).
+  // The 8-byte arm keeps its own line VERBATIM inside a width region, so its
+  // emit is byte-identical (the corpus is the proof).
+  //
+  // WHAT DID NOT MOVE, and why it needed no argument of its own: the STORAGE
+  // seats are width-neutral.  `tsbuf` is malloc'd 120 bytes at Rt.boot (ample
+  // for three 4-byte cells), `allocvec(nargs)` is `nargs` value cells on
+  // either width, and the box between them (`payload(..)` of a `mknum`) is the
+  // same text at both — the two addresses it can carry are the boot tsbuf and
+  // the Mid heap, both of which live in the low region the 4-byte box needs.
+  word g = rawcall rt_glob_addr();
+  word tsbuf = wload(g, 12);
+  word noStage = wload(g, 13);
+  word buf = payload((mkbool(nargs <= 3) && mkbool(noStage == 0)) ? mknum(tsbuf) : mknum(allocvec(nargs)), 0);
+  // >>> QBE_W32-ONLY
+  // THE 4-BYTE ARM'S COPY: value cells, one per argument.  `Rt.copyVals` is
+  // `Rt.copyWords`'s VALUE-cell twin (vload/vstore, so it follows the width by
+  // construction) and it exists only in the 4-byte text — no `rtDeps` edge may
+  // name it (that edge is followed at 8 bytes too and would be `unknown
+  // global`), so it rides `Rt.word32Seeds` instead.
+  call Rt.copyVals(buf, argblock, nargs);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
+  call Rt.copyWords(buf, argblock, nargs * 5);
+  // <<< QBE_W64-ONLY
+  return buf;
+}
+// ===== U3b DELETED THE BOUNCE TRAMPOLINE (stage-6 B2: rt.zig rt_tail_known /
+// bounce).  Rt.tail-known (the `.tail` builder), Rt.bounce (the one-hop
+// unwrapper) and Rt.bounceGo (the `recur` chase loop) are GONE, together with
+// `struct Ret` above and the `:ret` result class in Lower's rawAbiRetClass.
+//
+// WHY THEY WERE DELETABLE, stated so a future reader does not re-derive it:
+// U3a made nothing BUILD a `.tail` request — the generic apply chain `tcall`s
+// straight into the callee (Rt.apply-tail -> Rt.applyTailGo -> rt_call2r ->
+// the closure), the arity-5+ static tail sites take the ordinary call, and
+// every closure call returns the finished Value.  With no builder, `Rt.bounce`
+// had nothing to unwrap and `Rt.bounceGo`'s kind==1 arm was unreachable, so
+// the 1e6-hop chase the trampoline used to perform is the tcall chain itself
+// (the `clostail-big` row is the instrument).  MEASURED at 3acd79a: 0 of 159
+// emitted corpus artifacts called either symbol.
+//
+// THE STAGING SEATS STAY — Rt.stage-tail above (the STATIC tail path, tsbuf +
+// QBE_NOTTAILSTAGE) and Rt.stage-apply (the F-site generic path, malloc only)
+// both still have callers, and their opposite storage rules are what
+// qbe-check's `tsbuf-apply` row witnesses.
+

@@ -1,2649 +1,1610 @@
-// ==================== STAGE 7A: THE MID EFFECT HOST =======================
-// The CEK effect-manager state machine of src/effectloop.zig, PORTED (plan
-// stage7-plan.md §3, §7.3's 7A row).  DEFAULT since stage 7's O2 (the ZIG host
-// was the `QBE_MIDHOST=0` opt-out (RETIRED at O4 with the Zig host)
-// O4 deletes it), and `Rt.main` picks between them at RUNTIME (a getenv hatch
-// spliced in by run.js at COMPILE time — see the markers around that arm, and
-// the comment there for why the splice is compile-time).
+// ============== THE OVERSIZED-LITERAL SPELLING (W32-LITERAL) ==============
+// NO LITERAL ABOVE 2^31-1 MAY BE TYPED IN THIS FILE.  The frontend's exact bound
+// is the signed i32 word on a 4-byte host (`ParserFast.maxExactInteger`, W5/w692),
+// so a self-hosted w32 compiler refuses the whole runtime with "integer literal
+// ... cannot be represented exactly" at the first one it meets.  The VALUE is
+// still needed at both widths, and the spelling that carries it is ARITHMETIC
+// OVER IN-RANGE PARTS — never a shift (`>>> 32` is masked, MEASURED, W64-LIT) and
+// never the wide literal back:
 //
-// THE STATE (plan §3.1): ONE `val[]` slot array, permanently ROOTED by
-// `Rt.rootPushValueArray`, and everything else plain WORDS in one malloc'd
-// C-heap blob.  The array is the Zig loop's `.slots` discipline verbatim: a
-// Value that must outlive ONE host defun's frame lives in a slot and is
-// re-read at the point of use (the `val` bridge's obligation 2,
-// Mid/RtLang/Ast.elm's B7 header).  A Value held inside a host defun's own
-// frame needs no such care: this machine's defuns are the runtime's ordinary
-// VALUE ABI (lean, framed), and a framed defun's binder slots are REGISTERED
-// ROOTS (Rt.frame-enter pushes `value_array(base, hdr)` and hdr->live is the
-// slot count), so the collector scans and UPDATES them in place.
+//   2^32       1073741824 * 4              2^32 - 1   2147483647 * 2 + 1
+//   2^33       1073741824 * 8              3 * 2^32   1073741824 * 12
+//   packed ASCII (a 47-bit word)  lo + hi * 1073741824 * 4,  hi = value >> 32,
+//                                 lo = value & 0xFFFFFFFF  (both < 2^31)
 //
-// WHY VALUE-ABI AND NOT THE rawAbi + indices SPLIT (a measured deviation from
-// plan §3.3, which proposed an all-rawAbi machine): a raw-word defun's tail
-// CANNOT JOIN two word-returning branches ("qbe: raw-abi defun tail If joins
-// two word-returning branches ... one branch must be a self-tail recur"), so
-// in a rawAbi defun a mid-block guard `if (c) { return 0; }` is refused, and
-// the 20-way ctor dispatch can only be written as a 20-deep if/ELSE nest whose
-// one branch recurs.  MEASURED on this tree (a 3-guard rawAbi loop and the
-// plan's §3.3 snippet both fail to compile).  In a VALUE defun the dispatch is
-// the natural chain Rt.deepEq already spells.  The word defuns here are the
-// ones whose body IS straight-line or a single-guard loop.
+// EXACT AT EVERY WIDTH, MEASURED, not argued: these operands are lifted to the
+// HOST word (`l` / i64), because `wload`/`wstore` are the `UnitMachine` nodes and
+// their stride is 8 bytes at BOTH widths (tests/elm-fixtures/W32VUnitMid.mid's
+// own note, re-measured on this unit's emitted IL at QBE_WORDWIDTH=32:
+// `storel 113723913172083`, and `region->magic` is a `loadl` + `ceql` against
+// the full constant).  `1073741824 * 4` therefore emits `=l mul` and is 2^32 at
+// w32 as well as at w64; the probe that re-derives each constant through a
+// division and a mask answers the exact halves on native w64, native w32 AND
+// js/wasm w32.
 //
-// THE BLOB IS malloc'd, NEVER A STACK LOCAL AND NEVER ON THE MID HEAP: as a
-// stack local it made a native caller's frame ~1.9 MB and SEGV'd the 8 MB
-// stack (effectloop.zig:1170-1178's own measurement), and the collector needs
-// the slot array's ADDRESS to stay put across collects (the root
-// registration).  Raw C-heap pointers are invisible to the GC, which is what
-// makes `mknum(blob)` / `payload(hN, 0)` a sound way to carry one in a Value.
-//
-// LAYOUT (byte offsets MEASURED against TestMain's 7A rows, which recompute
-// them from THESE declarations — Mid has no `sizeof`, so hostInit's malloc
-// size is an ARITHMETIC LITERAL and the pin is what keeps it honest):
-//
-//   @0        nslots    the count the root scan reads AT SCAN TIME
-//   @8        slots     the rooted val array; slot k is at byte 8 + 40k
-//   @1321248  nevals    high-water mark of the eval table (first-inactive reuse)
-//   @1321256  nactive   live evaluations
-//   @1321264  quit      the TaskQuit latch
-//   @1321272  cur       hostStepAll's cursor (a loop cursor LIVES IN MEMORY:
-//                       a self-tail `recur` may only pass its params back
-//                       unchanged — "raw-abi self-tail arg 1 is not the param
-//                       register" is the same rule's other face)
-//   @1321280  clr       hostClearGo's cursor
-//   @1321288  clrBase   hostClearGo's block base
-//   @1321296  evals     HostEv[128], 4224 bytes each
-//   @1860944  npoll     7C: the fd table's live count (the kernel's nfds)
-//   @1860952  poll      7C: the malloc'd `struct HostPoll` (a raw C pointer —
-//                       a SEPARATE allocation, see the decl's comment for why
-//                       it is not a field)
-//
-// THE SLOT ARRAY (33031 slots = 2 + 128 x 258 + 5):
-//   0        model
-//   1        update (the Program's updateFn)
-//   2..      per-evaluation blocks, 258 slots each: task, result, 256 frame
-//            slots (a frame slot holds the continuation/handler CLOSURE; the
-//            frame stack is push/pop only, so nframes indexes it directly —
-//            the Zig's `cont_slot` is the same index saved one level down)
-//   33026    SCR_CUR   the Cmd cons-walk cursor
-//   33027    SCR_A0    the applier's argument area: the SLOT's address plus
-//   33028    SCR_A1    consecutive VALUE cells (Rt.apply-at reads `buf + k *
-//                       VALBYTES`), so at the 4-byte width arg 1 lives in the
-//                       upper half of SCR_A0's word — inside the slot array, no
-//                       copy and no second referee, which is why the two are
-//                       addressed as `(33027 * 8) + k * VALBYTES`
-//   33029    SCR_RES   the applier's result cell
-//   33030    SCR_TMP   the spawn/pushFrame staging cell
-// The last eval block ends at slot 33025, so the five scratch cells are
-// outside every block.  SCR_* are consts-by-comment (Mid has no top-level
-// constants); TestMain pins the arithmetic against the declarations above.
-//
-// EFFECTS (plan §5.1): no sum types in Mid, so `etag` is a word (0 none,
-// 1 readFile, 2 exec, 3 sleep — the Zig enum order) beside ONE anonymous
-// promoted `union { ... }` block whose members are named once, globally.
-// 7A only ever sets etag = 0; 7B-7E fill the unions in.
-// the Rt.main arm above — KEPT by DEFAULT since O2, dropped only on
-// the now-deleted QBE_MIDHOST=0 escape hatch.  With the
-// region dropped the emit does not even PARSE the host, which is what makes
-// `Rt.load`'s `hosted` flag — the reachability gate — a STRUCTURAL question
-// ("does the surface define Rt.hostRun?") and not a text search: the selfhost
-// lane's Prelude has NO `String.contains` (MEASURED: `qbe-bootstrap.sh --status`
-// -> "err type error ... unknown name: String.contains").  A host-less build
-// also carries no host key at all, so `rtDeps`' host entries have no phantom
-// target.
-// "qbe-rt: error: " + a + b + "\n", then exit 1.  The Zig host raised a
-// VmError the deleted Zig host printed with this prefix; Rt.die has no prefix
-// (it is the runtime's own halt), so the port carries the prefix HERE and the
-// selfhost/gate rows that assert a stderr shape keep seeing it (plan §5.5,
-// gap G-J).  Two parameters because both the plain error and the unported-leaf
-// error share one printer.
-defun Rt.hostDieErr(a : word, b : word) -> word {
-  word pre = rawstr("qbe-rt: error: ");
-  val plen = call Rt.cStrLenGo(mknum(pre), mknum(0));
-  rawcall write(2, pre, payload(plen, 0));
-  val alen = call Rt.cStrLenGo(mknum(a), mknum(0));
-  rawcall write(2, a, payload(alen, 0));
-  val blen = call Rt.cStrLenGo(mknum(b), mknum(0));
-  rawcall write(2, b, payload(blen, 0));
-  rawcall write(2, rawstr("\n"), 1);
-  rawcall exit(1);
-  return 0;
-}
-defun Rt.dieErr(msg : word) -> word {
-  return call Rt.hostDieErr(rawstr(""), msg);
-}
-// THE UNPORTED SEAT IS GONE (stage 7E).  `Rt.hostDieUnported` existed for one
-// reason — 7A-7D implemented 18 of Runtime.elm's twenty Task constructors and
-// the rest had to die LOUD rather than be silently dropped — and 7E implements
-// the last two.  The defun is DELETED rather than left uncalled so that the
-// claim is checkable by grep: no "unported" text survives in this file, and a
-// later editor who wants a porting gate back has to write one, not reopen one.
-// The dispatch's tail is now the ZIG's own arm (its `unhandled Task effect`
-// message, printed through hostDieErr directly).
-
-defun Rt.hostNowMs(dummy : val) -> val {
-  HostTs t;
-  t.sec = 0;
-  t.nsec = 0;
-  rawcall clock_gettime(1, &t);           // 1 = CLOCK_MONOTONIC, an OUT param
-  word s = t.sec;
-  word ns = t.nsec;
-  return mknum((s * 1000) + (ns / 1000000));
+// THE MASKS ARE THE ONE PLACE THE READING CHANGES WITH WIDTH, AND IT MUST: `x` &
+// 0xFFFFFFFF is the IDENTITY at 4 bytes and the low-half extractor at 8, which
+// is exactly what the respelled `2147483647 * 2 + 1` gives at each width.  The
+// 8-byte-word seats that hold PACKED ASCII are named at each site below.
+defun Rt.getpid(dummy : val) -> val {
+  return mknum(rawcall getpid());
 }
 
-// ============== STAGE 7B: THE SYNCHRONOUS LEAVES + THE DEADLINES ==========
-// The leaves that neither suspend on an fd nor fork: TaskWrite, TaskWriteFile,
-// TaskReadLine (all SYNCHRONOUS in the Zig host too) and TaskSleep (the one
-// SUSPENDING leaf of 7B — it holds no fd, only an absolute monotonic
-// deadline), plus the six prim leaves that CALL an existing Mid defun.
-//
-// THE PRIM LEAVES NEED NO MACHINERY AT ALL: effectloop.zig's `leafPrim` wraps
-// the arg into a fresh `ValueArray` and calls `prims.execPrimitive` by NAME
-// (`runPrim` -> vaInit/vaPush, with the arg array and the stack rooted across
-// both).  Here the prim IS a Mid defun (`Rt.getenv`/`Rt.setenv`/`Rt.cd`/
-// `Rt.getcwd`/`Rt.getpid`/`Rt.glob`, runtime.mid's GROUP 3A/3B port), so the
-// leaf is one `call` and the `runPrim`/`varray` dance does not translate — it
-// DISAPPEARS (the port's one net deletion, plan §7.3's 7B row).
-//
-// NO RAW COPY OF A VALUE CROSSES AN ALLOCATING CALL (the `val` bridge's
-// obligation 2): every leaf reads its arguments out of the rooted slot array
-// (via the task vector's data pointer) BEFORE the allocating leaf call, and
-// writes its result straight into the eval's result slot, whose ADDRESS is a
-// slice of the C-heap-resident rooted array and therefore never moves.
-//
-// STRINGS ARE NUL-COPIED BEFORE A RAW CALL (plan §6 G-G), and for a stronger
-// reason than "not NUL-terminated": a string's data pointer is EVACUATED by
-// the collector (gc/scan.zig's scanValue: `.string => evacuate(str.data)`), so
-// `payload(str, 0)` is a MOVING pointer and the runtime's idiom — allocraw(len
-// + 1) + `Rt.cStrFill(bufN, str, 0)` + the rawcall — is the only shape that
-// re-reads the string from a rooted binder while the copy proceeds.
-defun Rt.hostWriteAll(fdN : val, ptrN : val, lenN : val) -> val {
-  word fd = payload(fdN, 0);
-  word ptr = payload(ptrN, 0);
-  word len = payload(lenN, 0);
-  if (mkbool(len <= 0)) {
-    return mknum(0);
-  } else {
-    word n = rawcall write(fd, ptr, len);
-    if (mkbool(n < 0)) {
-      if (mkbool(byteload(rawcall __errno_location(), 0) == 4)) {
-        recur(fdN, ptrN, lenN);            // EINTR: retry the same bytes
-      } else {
-        return mknum(0);                   // real error: stop (writeFdAll's
-      }                                    // best-effort contract)
-    } else {
-      if (mkbool(n == 0)) {
-        return mknum(0);
-      } else {
-        recur(fdN, mknum(ptr + n), mknum(len - n));
-      }
-    }
-  }
-}
-
-// The `s -> fd` sink both TaskWrite and TaskWriteFile use.
-defun Rt.hostWriteStr(fdN : val, str : val) -> val {
-  word len = len32(str);
-  word buf = allocraw(len + 1);
-  call Rt.cStrFill(mknum(buf), str, mknum(0));
-  return call Rt.hostWriteAll(fdN, mknum(buf), mknum(len));
-}
-
-// TaskWriteFile path contents — openat(WRONLY|CREAT|TRUNC, 0666) + write +
-// close (the flags are Rt.open's "out" arm's own literals).  AN OPEN FAILURE
-// COMPLETES SUCCESS WITH UNIT, exactly as the Zig does (`nativeio`'s sentinel
-// is the fixture that depends on the swallow).
-defun Rt.hostWriteFileLeaf(path : val, contents : val) -> val {
-  word len = len32(path);
-  word buf = allocraw(len + 2);
-  call Rt.cStrFill(mknum(buf), path, mknum(0));
-  word fd = rawcall openat(-100, buf, 577, 438);
-  if (mkbool(fd < 0)) {
+defun Rt.emptylist(a : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(payload(a, 0) == 0)) {
     return mknil;
   } else {
-    call Rt.hostWriteStr(mknum(fd), contents);
-    rawcall close(fd);
-    return mknil;
-  }
-}
-
-// --- TaskReadLine -------------------------------------------------------
-// Sync ON PURPOSE (stdin is ONE shared fd; interleaving reads of fd 0 is
-// meaningless — the Zig says so in the same words).  Byte at a time from fd 0,
-// stop at 0x0A or EOF, grow the accumulator by doubling.
-//
-// THE ACCUMULATOR IS A C-HEAP BLOCK, NEVER A VALUE: the collector cannot see
-// it, so it cannot move it, so the whole loop is free of the raw/stale class.
-// Layout (32 bytes): 0 len, 8 cap, 16 buf, 24 the 1-byte read scratch.
-// Growth copies through `Rt.memGo` (`struct CopyDesc` — the SAME descriptor
-// read-file-as-string's grow uses) and FREES the old block, so a long-lived
-// line reader does not leak.  The OOM arm returns 0 and the caller completes
-// with the bytes it already has — the Zig's `catch break`.
-defun Rt.hostLineGrow(cellN : val) -> val {
-  word cell = payload(cellN, 0);
-  word len = wload(cell, 0);
-  word cap = wload(cell, 1);
-  word old = wload(cell, 2);
-  word ncap = cap * 2;
-  word nbuf = rawcall malloc(ncap);
-  if (mkbool(nbuf == 0)) {
-    return mknum(0);
-  } else {
-    *CopyDesc d = rawcall malloc(24);
-    d->src = old;
-    d->dst = nbuf;
-    d->n = len;
-    call Rt.memGo(mknum([word](d)), mknum(0));
-    wstore(cell, 1, ncap);
-    wstore(cell, 2, nbuf);
-    rawcall free(old);
-    rawcall free(d);
-    return mknum(1);
-  }
-}
-defun Rt.hostReadLineLoop(cellN : val) -> val {
-  word cell = payload(cellN, 0);
-  word n = rawcall read(0, wload(cell, 3), 1);
-  if (mkbool(n <= 0)) {
-    return mknil;                          // EOF (0) or a read error
-  } else {
-    word b = byteload(wload(cell, 3), 0);
-    if (mkbool(b == 10)) {
-      return mknil;                        // 0x0A ends the line
-    } else {
-      word len = wload(cell, 0);
-      val grew = if (mkbool(len >= wload(cell, 1))) {
-        return call Rt.hostLineGrow(cellN);
-      } else {
-        return mknum(1);
-      };
-      if (mkbool(payload(grew, 0) == 0)) {
-        return mknil;                      // OOM: deliver what we have
-      } else {
-        bytestore(wload(cell, 2), len, b);
-        wstore(cell, 0, len + 1);
-        recur(cellN);
-      }
-    }
-  }
-}
-defun Rt.hostReadLine(dummy : val) -> val {
-  word cell = rawcall malloc(32);
-  word buf = rawcall malloc(128);
-  word one = rawcall malloc(1);
-  wstore(cell, 0, 0);
-  wstore(cell, 1, 128);
-  wstore(cell, 2, buf);
-  wstore(cell, 3, one);
-  call Rt.hostReadLineLoop(mknum(cell));
-  word len = wload(cell, 0);
-  word src = wload(cell, 2);
-  word dst = allocraw(len + 1);
-  *CopyDesc d = rawcall malloc(24);
-  d->src = src;
-  d->dst = dst;
-  d->n = len;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  bytestore(dst, len, 0);
-  val s = mkstr(dst, len);
-  rawcall free(d);
-  rawcall free(one);
-  // THE CURRENT BUFFER, re-read from the cell — NOT the one this defun
-  // malloc'd: a grow FREES the old block, so freeing `buf` here double-freed
-  // it (MEASURED, and only on a line longer than the first 128-byte buffer:
-  // `free(): double free detected in tcache 2`).  progio's stdin is longer
-  // than one buffer so the gate walks this path every run.
-  rawcall free(src);
-  rawcall free(cell);
-  return s;
-}
-
-// --- TaskReadFile + THE ACCUMULATOR (stage 7C) --------------------------
-// The Zig's leafReadFile/readFileDrain/readFileComplete (effectloop.zig:517-555)
-// — the FIRST SUSPENDING leaf that owns an fd, and the reason the poll table
-// exists at all.
-//
-// A REGULAR FILE DRAINS TO EOF SYNCHRONOUSLY (read() on a regular file never
-// returns EAGAIN), so this leaf normally finishes inside its own dispatch with
-// no poll — and THAT is what lets a readFile OVERTAKE a concurrently suspended
-// exec (the concurrency proof, `asyncorder`).  The SUSPENDED arm is a pipe, a
-// fifo or a terminal: the fd joins the table in hostRebuildPollfds, the poll
-// blocks on it, and hostDrainReady re-enters the drain.
-//
-// THE ACCUMULATOR IS A C-HEAP BLOCK, NEVER A VALUE (7B's readLine argument, and
-// for the same reason): the collector cannot see it, so it cannot move it, so
-// the whole loop is free of the raw/stale class.  Its three words live in the
-// eval's own effect (`rf.bptr/blen/bcap`), so the drain needs no cell and no
-// extra parameter — a `call Rt.*` carries at most THREE args.
-//
-// THE GROW, THE FREE ORDER AND THE OOM ARM ARE 7B's DOUBLE-FREE CLASS
-// (handoff-s7-7b-result): `hostRfGrow` FREES the old block, so every caller
-// re-reads `bptr` FROM THE EFFECT and never from a local taken before the
-// grow, and nothing reads a block after freeing it.  `free(0)` is a documented
-// no-op, which is what lets the first-grow path (bptr == 0) share the code.
-defun Rt.hostRfGrow(hN : val, iN : val, needN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word need = payload(needN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(need <= lp->evals[i].rf.bcap)) {
-    return mknil;                          // already big enough: no alloc
-  }
-  word ncap = 65536;                       // the first capacity: one read chunk
-  while (ncap < lp->evals[i].rf.bcap) {
-    ncap = ncap * 2;
-  }
-  while (ncap < need) {
-    ncap = ncap * 2;
-  }
-  word nbuf = rawcall malloc(ncap);
-  if (mkbool(nbuf == 0)) {
-    return mknil;                          // OOM: bcap is UNCHANGED, and that
-  }                                        // is the caller's failure signal
-  word old = lp->evals[i].rf.bptr;
-  word len = lp->evals[i].rf.blen;
-  *CopyDesc d = rawcall malloc(24);
-  d->src = old;
-  d->dst = nbuf;
-  d->n = len;                              // len == 0 on the first grow, and
-  call Rt.memGo(mknum([word](d)), mknum(0)); // memGo copies nothing for n == 0
-  rawcall free(d);
-  rawcall free(old);                       // free(0) on the first grow: a no-op
-  lp->evals[i].rf.bptr = nbuf;
-  lp->evals[i].rf.bcap = ncap;
-  return mknil;
-}
-
-// ONE read, then either append-and-loop (self-tail) or FINISH.  Returns
-// 0 = STILL PENDING (the eval suspends), 1 = COMPLETE (EOF, a real error, or
-// an OOM in the accumulator).
-//
-// THE WOULDBLOCK DISTINCTION IS THE POINT (plan §7.3's 7C risk): `read`
-// returning -1 with errno EAGAIN (11) is NOT an error — it is "no bytes yet,
-// poll again" — while any other errno completes with what has been gathered
-// (the Zig's `return true`).  EINTR (4) is retried in place, which is what
-// std.posix.read does internally in the Zig.
-//
-// THE ERRNO READ IS THE PRE-EXISTING ONE-BYTE `byteload(__errno_location(), 0)`
-// (the cffi plan's `errno < 256` shape, 7B's EINTR arm beside it).  It is
-// correct on Linux/x86_64 and is deliberately NOT re-spelled here — a widened
-// read is its own finding, not this unit's.
-//
-// EACH CONDITIONAL'S BRANCH DIVERGES (return/recur), which is what makes the
-// loop expressible at all: a mid-block `if` with two falling-through branches
-// is J7's loud reject.
-defun Rt.hostReadFileDrain(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word n = rawcall read(lp->evals[i].rf.fd, lp->evals[i].rf.tmp, 65536);
-  if (mkbool(n == 0)) {
-    return mknum(1);                       // EOF: complete with what we have
-  }
-  if (mkbool(n < 0)) {
-    word e = byteload(rawcall __errno_location(), 0);
-    if (mkbool(e == 4)) {
-      recur(hN, iN);                       // EINTR: retry the same read
-    } else {
-      if (mkbool(e == 11)) {
-        return mknum(0);                   // EAGAIN: STILL PENDING, poll again
-      } else {
-        return mknum(1);                   // a real error: complete as-is
-      }
-    }
-  }
-  word need = lp->evals[i].rf.blen + n;
-  call Rt.hostRfGrow(hN, iN, mknum(need));
-  if (mkbool(lp->evals[i].rf.bcap < need)) {
-    return mknum(1);                       // OOM: complete with what we have
-  }
-  *CopyDesc d = rawcall malloc(24);
-  d->src = lp->evals[i].rf.tmp;
-  d->dst = lp->evals[i].rf.bptr + lp->evals[i].rf.blen;
-  d->n = n;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  lp->evals[i].rf.blen = need;
-  recur(hN, iN);
-}
-
-// The Zig's readFileComplete: close the fd, build the String out of the
-// accumulator, free the accumulator AND the read chunk, clear the effect and
-// complete SUCCESS.
-//
-// THE STRING IS BUILT BEFORE THE FREE and out of `bptr` read ONCE — the count
-// is captured before the copy for the same reason (a free is not an alloc, but
-// the discipline that keeps the 7B double-free out is "read the effect's words,
-// use them, free last").
-defun Rt.hostReadFileComplete(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word len = lp->evals[i].rf.blen;
-  word src = lp->evals[i].rf.bptr;
-  word dst = allocraw(len + 1);
-  *CopyDesc d = rawcall malloc(24);
-  d->src = src;
-  d->dst = dst;
-  d->n = len;                              // an empty file copies nothing
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  bytestore(dst, len, 0);
-  val s = mkstr(dst, len);
-  rawcall close(lp->evals[i].rf.fd);       // the leaf opened it; it is valid
-  rawcall free(src);
-  rawcall free(lp->evals[i].rf.tmp);
-  lp->evals[i].rf.fd = -1;
-  lp->evals[i].rf.bptr = 0;
-  lp->evals[i].rf.blen = 0;
-  lp->evals[i].rf.bcap = 0;
-  lp->evals[i].rf.tmp = 0;
-  lp->evals[i].etag = 0;
-  vecstore(h + 8 + ((lp->evals[i].base + 1) * 8), 0, s);
-  return call Rt.hostCompleteOk(hN, iN);
-}
-
-// TaskReadFile — the leaf.  `openat(O_NONBLOCK)` (no CREAT, mode 0 — the Zig's
-// `.NONBLOCK` set), drain, and either complete or SUSPEND with etag = 1.
-//
-// AN OPEN FAILURE COMPLETES SUCCESS WITH THE EMPTY STRING (M6 parity, the
-// Zig's `catch` arm; `nativeio`'s sibling contract is the same for write).
-defun Rt.hostLeafReadFile(hN : val, iN : val, pathN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word len = len32(pathN);
-  word buf = allocraw(len + 2);
-  call Rt.cStrFill(mknum(buf), pathN, mknum(0));
-  word fd = rawcall openat(-100, buf, 2048, 0);   // O_RDONLY|O_NONBLOCK
-  if (mkbool(fd < 0)) {
-    val empty = "";
-    vecstore(h + 8 + ((lp->evals[i].base + 1) * 8), 0, empty);
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  lp->evals[i].rf.fd = fd;
-  lp->evals[i].rf.bptr = 0;
-  lp->evals[i].rf.blen = 0;
-  lp->evals[i].rf.bcap = 0;
-  lp->evals[i].rf.tmp = rawcall malloc(65536);
-  lp->evals[i].etag = 1;                   // the ladder's order: 1 readFile
-  if (payload(call Rt.hostReadFileDrain(hN, iN), 0) == 0) {
-    return mknil;                          // EAGAIN: the poll resumes it
-  }
-  return call Rt.hostReadFileComplete(hN, iN);
-}
-
-// --- the DEADLINE machinery (TaskSleep) ---------------------------------
-// A sleeping evaluation stays ACTIVE with `etag = 3` and an ABSOLUTE
-// monotonic deadline in `sl.deadline`; `hostStepGo`/`hostStepAllGo` skip any
-// eval whose etag is non-zero, so the driver is what wakes it:
-//
-//   hostStepAll -> hostFlushExpiredSleeps (complete every expired sleep, in
-//   deadline order) -> hostRunnableScan (any pure work left? loop) ->
-//   hostPollTimeout -> poll(0 fds, timeout) -> loop.
-//
-// A SLEEP IS THE ONLY PENDING EFFECT 7B CAN PRODUCE, so with no fd table yet
-// (7C owns it) the poll is a bounded SLEEP: poll(NULL, 0, ms) is the portable
-// way to spell one, and it is exactly what the Zig's npoll == 0 branch falls
-// through to.  `etag` values are the Zig enum's order (plan §5.1): 0 none,
-// 1 readFile, 2 exec, 3 sleep — so 7C/7D extend the same ladder.
-//
-// Rt.hostSleepScan — the earliest (or earliest EXPIRED) sleep, as an INDEX
-// (-1 = none).  `bestN` is the winner's index and `bestDN` its deadline, both
-// carried as params (the scan is a value self-tail, hostSpawnFind's shape)
-// rather than in a memory cursor, so nothing here touches `lp->cur`/`lp->clr`.
-// `nowN < 0` means "no expiry filter".
-defun Rt.hostSleepScan(hN : val, cellN : val) -> val {
-  word h = payload(hN, 0);
-  word c = payload(cellN, 0);
-  *HostScan s = [*HostScan](c);
-  *Host lp = [*Host](h);
-  if (mkbool(s->i >= lp->nevals)) {
-    return mknum(s->best);
-  } else {
-    word idx = s->i;
-    word d = lp->evals[idx].sl.deadline;
-    val earlier = mkbool(s->bestD < 0) || mkbool(d < s->bestD);
-    val expired = mkbool(s->now < 0) || mkbool(d <= s->now);
-    val take = if (mkbool(lp->evals[idx].etag == 3) && earlier && expired) {
-      s->best = idx;
-      s->bestD = d;
-      return mknum(1);
-    } else {
-      return mknum(0);
-    };
-    s->i = idx + 1;
-    recur(hN, cellN);
-  }
-}
-defun Rt.hostNearestSleep(hN : val) -> val {
-  word c = rawcall malloc(32);
-  *HostScan s = [*HostScan](c);
-  s->i = 0;
-  s->best = -1;
-  s->bestD = -1;
-  s->now = -1;
-  val idx = call Rt.hostSleepScan(hN, mknum(c));
-  word i = payload(idx, 0);
-  val d = mkbool(i < 0) ? mknum(-1) : mknum([*Host](payload(hN, 0))->evals[i].sl.deadline);
-  rawcall free(c);
-  return d;
-}
-// The poll timeout: the nearest deadline in ms (so a sleeping eval wakes the
-// poll instead of blocking past it), 0 once it is due, and -1 = block
-// indefinitely when nothing is pending.  The i32 clamp is the Zig's @min.
-defun Rt.hostPollTimeout(hN : val) -> val {
-  word d = payload(call Rt.hostNearestSleep(hN), 0);
-  if (mkbool(d < 0)) {
-    return mknum(-1);
-  } else {
-    word now = payload(call Rt.hostNowMs(mknil), 0);
-    word remain = d - now;
-    if (mkbool(remain <= 0)) {
-      return mknum(0);
-    } else {
-      if (mkbool(remain > 2147483647)) {
-        return mknum(2147483647);
-      } else {
-        return mknum(remain);
-      }
-    }
-  }
-}
-defun Rt.hostSleepComplete(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  lp->evals[i].etag = 0;
-  vecstore(h + 8 + ((lp->evals[i].base + 1) * 8), 0, mknil);
-  return call Rt.hostCompleteOk(hN, iN);
-}
-// Complete every expired sleep, EARLIEST FIRST; each completion may deliver
-// and spawn, so the scan restarts after each one.  `now` is re-read per
-// iteration (the Zig reads it once) — a completion that itself takes time can
-// only make more sleeps due, never fewer, and a freshly spawned sleep's
-// deadline is now+ms (strictly future for ms > 0), so this cannot livelock.
-defun Rt.hostFlushExpiredSleeps(hN : val) -> val {
-  word c = rawcall malloc(32);
-  *HostScan s = [*HostScan](c);
-  s->i = 0;
-  s->best = -1;
-  s->bestD = -1;
-  s->now = payload(call Rt.hostNowMs(mknil), 0);
-  val idx = call Rt.hostSleepScan(hN, mknum(c));
-  word i = payload(idx, 0);
-  rawcall free(c);
-  if (mkbool(i < 0)) {
-    return mknil;
-  } else {
-    call Rt.hostSleepComplete(hN, mknum(i));
-    recur(hN);
-  }
-}
-// Any evaluation that can make progress WITHOUT waiting (the Zig's
-// hasRunnable: active and no pending effect)?
-defun Rt.hostRunnableScan(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(i >= lp->nevals)) {
-    return mknum(0);
-  } else {
-    if (mkbool(lp->evals[i].active != 0) && mkbool(lp->evals[i].etag == 0)) {
-      return mknum(1);
-    } else {
-      recur(hN, mknum(i + 1));
-    }
-  }
-}
-
-// ============== STAGE 7C: THE fd TABLE + THE POLL =========================
-// The Zig's rebuildPollfds/addPoll/drainReady/cleanupAll (effectloop.zig:991,
-// 1010, 1081, 1115), ported for the one effect 7C makes suspendable
-// (readFile); the exec roles are 7D's and are already threaded through the
-// table so that unit only fills its arms in.
-//
-// THE LIFETIME (plan §6 gap G-H): ONE malloc'd `struct HostPoll` at hostInit,
-// its address in `lp->poll`, its 258 `struct pollfd` cells given to the kernel
-// every iteration.  Nothing reallocs it and nothing moves it, so the pointer
-// handed to poll() is the same object for the whole run, and a collect between
-// the rebuild and the drain can move every VALUE in the machine without
-// touching one byte of what the kernel wrote.
-//
-// THREE PARALLEL ARRAYS, NOT AN ARRAY OF STRUCTS WITH A POINTER IN IT: `fds` is
-// the C layout the kernel demands, `evals[k]` is the evaluation that owns fd k
-// and `roles[k]` says what a readiness event on it MEANS.  The role is
-// 1 readFile / 2 exec-stdout / 3 exec-stderr — the Zig's PollRole enum order.
-//
-// THE nfds INVARIANT: `lp->npoll` is written in exactly TWO places — set to 0
-// by hostRebuildPollfds, incremented by hostAddPoll — and the value handed to
-// poll() is read ONCE, in the same statement, from the field the scan just
-// filled.  There is no other reader and no other writer, so "nfds matches the
-// number of registered fds" is a structural property of the two defuns rather
-// than a number two places agree to compute (TestMain pins both).
-defun Rt.hostPollFd(hN : val, iN : val, roleN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word role = payload(roleN, 0);
-  *Host lp = [*Host](h);
-  if (role == 1) {
-    return mknum(lp->evals[i].rf.fd);      // readFile: one fd
-  }
-  if (role == 2) {
-    return mknum(lp->evals[i].ex.outfd);   // exec stdout (7D)
-  }
-  if (role == 3) {
-    return mknum(lp->evals[i].ex.errfd);   // exec stderr (7D)
-  }
-  return mknum(-1);
-}
-defun Rt.hostAddPoll(hN : val, iN : val, roleN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word role = payload(roleN, 0);
-  *Host lp = [*Host](h);
-  *HostPoll pp = [*HostPoll](lp->poll);
-  word fd = payload(call Rt.hostPollFd(hN, iN, roleN), 0);
-  if (mkbool(fd < 0)) {
-    return mknil;                          // no fd for this role: the Zig's
-  }                                        // `if (fd >= 0)` guard, ONE place
-                                           // NOTE FOR 7D: that guard rests on the
-                                           // NEGATIVE sentinel.  hostInit memsets
-                                           // the whole table, so a never-set
-                                           // `ex.outfd`/`ex.errfd` reads 0 — a
-                                           // VALID fd.  The exec leaf must write
-                                           // -1 into both when it spawns (the Zig's
-                                           // ExecEff defaults), or this guard
-                                           // registers stdin twice.
-  word n = lp->npoll;
-  if (mkbool(n >= 258)) {
-    call Rt.dieErr(rawstr("host: more than 258 pollfds (MAX_EVALS * 2 + 2)"));
-    return mknil;
-  }
-  pp->fds[n].fd = fd;
-  pp->fds[n].events = 1;                   // POLLIN
-  pp->fds[n].revents = 0;                  // the kernel's slot, zeroed for
-  pp->evals[n] = i;                        // every rebuild
-  pp->roles[n] = role;
-  lp->npoll = n + 1;
-  return mknil;
-}
-// ONE eval -> its poll entries, selected by its OWN etag (the Zig's switch on
-// the effect).  A runnable (0) or sleeping (3) eval registers NOTHING: a sleep
-// bounds the TIMEOUT (hostPollTimeout) rather than the fd set.
-defun Rt.hostRebuildPollGo(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (i >= lp->nevals) {
-    return mknil;
-  }
-  if (lp->evals[i].active == 0) {
-    recur(hN, mknum(i + 1));
-  }
-  if (lp->evals[i].etag == 1) {
-    call Rt.hostAddPoll(hN, mknum(i), mknum(1));
-    recur(hN, mknum(i + 1));
-  }
-  if (lp->evals[i].etag == 2) {
-    call Rt.hostAddPoll(hN, mknum(i), mknum(2));
-    call Rt.hostAddPoll(hN, mknum(i), mknum(3));
-    recur(hN, mknum(i + 1));
-  }
-  recur(hN, mknum(i + 1));
-}
-// The scan.  `npoll = 0` FIRST, then every eval appends — so the table is
-// exactly the live fds after the pass, never the union with the previous pass
-// (a stale entry would let the kernel report readiness on an fd the machine has
-// already closed and reused).
-//
-// THE CURSOR IS A PARAMETER, not `lp->cur`: hostStepAll owns `cur` for its own
-// pass and this scan must not disturb it.
-defun Rt.hostRebuildPollfds(hN : val) -> val {
-  word h = payload(hN, 0);
-  *Host lp = [*Host](h);
-  lp->npoll = 0;
-  return call Rt.hostRebuildPollGo(hN, mknum(0));
-}
-
-// ONE ready table entry.  Every guard is an early return (J7's divergence rule)
-// and each is load-bearing:
-//   * revents == 0 — the entry is not ready;
-//   * the eval is no longer active, or no longer carries the effect this ROLE
-//     belongs to (etag 1 readFile / 2 exec) — the table is one poll old, and a
-//     completion earlier in this same pass can free a slot and respawn a
-//     DIFFERENT evaluation into it.  The `etag` test is stricter than the Zig's
-//     bare `active` test and costs one load (7C; 7D extended it per role);
-//   * role 2/3 (7D) drain the exec's captured stdout/stderr into its
-//     accumulators — they do NOT complete it, because completion needs the
-//     child reaped as well (hostCompleteReady's `(oflags & 7) == 7`).
-// THE DRAIN IS RE-ENTERED FROM THE TABLE, NOT FROM A SAVED POINTER: the fd and
-// the accumulator are read out of the eval's effect words, so nothing here can
-// hold a pointer across the completion's allocations.
-defun Rt.hostPollEntry(hN : val, kN : val) -> val {
-  word h = payload(hN, 0);
-  word k = payload(kN, 0);
-  *Host lp = [*Host](h);
-  *HostPoll pp = [*HostPoll](lp->poll);
-  if (pp->fds[k].revents == 0) {
-    return mknil;
-  }
-  word ev = pp->evals[k];
-  word role = pp->roles[k];
-  if (lp->evals[ev].active == 0) {
-    return mknil;
-  }
-  if (role == 1) {
-    if (lp->evals[ev].etag != 1) {
-      return mknil;
-    }
-    if (payload(call Rt.hostReadFileDrain(hN, mknum(ev)), 0) == 0) {
-      return mknil;                        // EAGAIN again: still suspended
-    }
-    return call Rt.hostReadFileComplete(hN, mknum(ev));
-  }
-  if (role == 2) {
-    if (lp->evals[ev].etag != 2) {
-      return mknil;
-    }
-    return call Rt.hostExecDrainOut(hN, mknum(ev));
-  }
-  if (role == 3) {
-    if (lp->evals[ev].etag != 2) {
-      return mknil;
-    }
-    return call Rt.hostExecDrainErr(hN, mknum(ev));
-  }
-  return mknil;
-}
-defun Rt.hostDrainReadyGo(hN : val, iN : val, nN : val) -> val {
-  word i = payload(iN, 0);
-  if (mkbool(i >= payload(nN, 0))) {
-    return mknil;
-  }
-  call Rt.hostPollEntry(hN, mknum(i));
-  recur(hN, mknum(i + 1), nN);
-}
-// The drain pass.  `n` is the SNAPSHOT of npoll the caller took (the Zig's
-// `const n = self.npoll`): an eval that completes and respawns does not change
-// this pass's bound — the next rebuild re-derives the table.
-defun Rt.hostDrainReady(hN : val) -> val {
-  *Host lp = [*Host](payload(hN, 0));
-  return call Rt.hostDrainReadyGo(hN, mknum(0), mknum(lp->npoll));
-}
-
-// The Zig's cleanupAll (`defer loop.cleanupAll()`, LIFO with the root pop):
-// close every fd a SUSPENDED eval still holds and free its two C-heap blocks.
-// It is LOAD-BEARING exactly when the loop exits with work pending — TaskQuit
-// finishing the run while another evaluation sits suspended on a readFile or
-// an exec — and a no-op on the ordinary path, where a completion already
-// closed and freed.
-//
-// IT MAY ALLOCATE (7D): the exec arm frees the decoded plan tree, and the only
-// path to Rt.epFreeChains is the value ABI (`mknum(progW)` boxes the pointer).
-// That is safe ONLY because Rt.hostRun copies the final model out AFTER this
-// runs — while it ran BEFORE, the model sat in Rt.main's RAW `modelslot`
-// (malloc(40), unscanned), and a collect here would have moved the model in the
-// blob's slot 0 without updating that copy.  TestMain pins the order.
-defun Rt.hostCleanupGo(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (i >= lp->nevals) {
-    return mknil;
-  }
-  if (lp->evals[i].etag == 1) {
-    rawcall close(lp->evals[i].rf.fd);
-    rawcall free(lp->evals[i].rf.bptr);
-    rawcall free(lp->evals[i].rf.tmp);
-    lp->evals[i].rf.fd = -1;
-    lp->evals[i].rf.bptr = 0;
-    lp->evals[i].rf.blen = 0;
-    lp->evals[i].rf.bcap = 0;
-    lp->evals[i].rf.tmp = 0;
-    lp->evals[i].etag = 0;
-    recur(hN, mknum(i + 1));
-  }
-  if (lp->evals[i].etag == 2) {
-    call Rt.hostCloseFd(mknum(lp->evals[i].ex.outfd), mknum(0), mknum(-1));
-    call Rt.hostCloseFd(mknum(lp->evals[i].ex.errfd), mknum(0), mknum(-1));
-    rawcall free(lp->evals[i].ex.bptr);
-    rawcall free(lp->evals[i].ex.eptr);
-    call Rt.hostEpFreePlan(hN, mknum(i));
-    lp->evals[i].ex.pid = 0;
-    lp->evals[i].ex.outfd = -1;
-    lp->evals[i].ex.errfd = -1;
-    lp->evals[i].ex.bptr = 0;
-    lp->evals[i].ex.blen = 0;
-    lp->evals[i].ex.bcap = 0;
-    lp->evals[i].ex.eptr = 0;
-    lp->evals[i].ex.elen = 0;
-    lp->evals[i].ex.ecap = 0;
-    lp->evals[i].ex.oflags = 0;
-    lp->evals[i].ex.code = 0;
-    lp->evals[i].etag = 0;
-    recur(hN, mknum(i + 1));
-  }
-  recur(hN, mknum(i + 1));
-}
-defun Rt.hostCleanupAll(hN : val) -> val {
-  return call Rt.hostCleanupGo(hN, mknum(0));
-}
-
-// The Zig's setNonblocking (effectloop.zig:1357): GETFL, then SETFL with
-// O_NONBLOCK OR-ed in, through the VARIADIC `fcntl` declaration at the top of
-// this file (the FFI arc's U4 shape, pinned by tools/qbe/fixtures/ffic-vararg).
-//
-// NO 7C CALLER, DELIBERATELY: the readFile leaf asks `openat` for O_NONBLOCK
-// itself, exactly as the Zig does, so this seat's first caller is 7D's exec
-// pipes (`setNonblocking(outpipe[0])`).  It lands here because the declaration
-// it needs is part of this unit's FFI surface, and TestMain pins it by text —
-// an uncalled seat is invisible to a behavioural fixture.
-defun Rt.hostSetNonblocking(fdN : val) -> val {
-  word fd = payload(fdN, 0);
-  word fl = rawcall fcntl(fd, 3, 0);       // F_GETFL
-  if (fl < 0) {
-    return mknil;
-  }
-  rawcall fcntl(fd, 4, fl | 2048);         // F_SETFL, | O_NONBLOCK (0x800)
-  return mknil;
-}
-
-// ============== STAGE 7D: TaskExec — THE ASYNC EXEC =======================
-// The Zig's leafExec / execDrainOut / execDrainErr / execComplete /
-// registerChild / reapChildren / reapBlocking (effectloop.zig:559-679,
-// 1018-1079) and the free-function child side (execChild, singleCommandArgv,
-// effectloop.zig:1266-1306), ported onto the Mid decoder that already exists
-// for the PRIM route (Rt.exec-plan + the Rt.ep* family, groups 3B-2a/2b/2c).
-//
-// WHY THE HOST DECODES THE PLAN ITSELF: the Zig host classifies the plan
-// (singleCommandArgv) BEFORE running it — a single plain command becomes
-// fork + piped capture + poll + waitpid, and anything else falls back to the
-// SYNCHRONOUS prim runner.  Mid's synchronous runner is Rt.exec-plan, which
-// decodes AND runs in one body and so cannot be asked for the tree; the leaf
-// therefore decodes with the same Rt.epProg the prim route uses and, when the
-// classification fails, calls Rt.exec-plan (which decodes a SECOND time — one
-// extra decode on the complex path, never on the async one).
-//
-// THE CHILD SIDE IS COPIED FROM Rt.exec-run's CHILD ARM (runtime.mid:2645-
-// 2680), not invented: Rt.childBuiltin for the six in-process builtins, then
-// execvp, then the errno BYTE read, then 127/126 with the messages sitting at
-// cbuf+200/209/222.  THE `_exit` RULE — the child's last act is either
-// `_exit(bcode)` AFTER the builtin RETURNS, or `_exit` in the execvp-failure
-// arm.  NO `_exit` may sit between the dup2s and the builtin: the builtin
-// writes straight to fd 1/2 (write(2), no stdio), so exiting before it runs
-// produces EMPTY output with a plausible exit code — the "silently truncated
-// output" failure this unit's invariant list names, and one no gate row can
-// see (a truncated capture still parses).
-//
-// THE ROOTING DISCIPLINE FOR THE ACCUMULATORS (7B's readLine double-free
-// family): both accumulators are C-heap blocks whose three words live in the
-// eval's own effect (`ex.bptr/blen/bcap`, `ex.eptr/elen/ecap`).  Every reader
-// re-reads them FROM THE EFFECT after any call that allocates, and every
-// grow frees the old block only after the copy is published.  The two Strings
-// hostExecComplete builds are rooted by way of the eval's RESULT SLOT (a
-// slice of the registered slot array): build, store, re-read, use — so a
-// collect between the two allocations cannot leave a raw copy behind.
-
-// The 336-byte symbol/diagnostic buffer the DECODER reads and the CHILD's
-// messages come out of, byte-identical to the one Rt.exec-plan fills inline
-// (offsets 0..334, every byte written; TestMain's 7D CBUF row pins the two
-// against each other).  THE SAME BUFFER SERVES THREE READERS, which is why it
-// is a defun of its own:
-//   0..103   the decoder's own names — cons/string/number/symbol (0/8/16/24)
-//            the chain ops seq/and/or (32/40/48), the redirect kinds
-//            in/out/append/dup/hdoc/hstr (56..96).  Rt.epProg and every
-//            Rt.ep* helper compare the plan's symbols against THESE bytes.
-//   104..139 the child-side builtin names (echo/true/false/:/cd/pwd), "-n",
-//            HOME and "/" — Rt.childBuiltin / Rt.echoGo / Rt.childPwd /
-//            Rt.envHome / Rt.isChildBuiltin read them by offset.
-//   141..335 childW2's diagnostics and the mkstemp templates (exec-run's
-//            synchronous tail); 200/209/222 are the two this unit uses.
-defun Rt.hostEpCbuf(dummy : val) -> val {
-  word c = rawcall malloc(336);
-  if (mkbool(c == 0)) {
     word h = rawcall rt_halt();
     return mknil;
   }
-  rawcall memset(c, 0, 336);
-  call Rt.cStrFill(mknum(c + 0), "cons", mknum(0));
-  call Rt.cStrFill(mknum(c + 8), "string", mknum(0));
-  call Rt.cStrFill(mknum(c + 16), "number", mknum(0));
-  call Rt.cStrFill(mknum(c + 24), "symbol", mknum(0));
-  call Rt.cStrFill(mknum(c + 32), "seq", mknum(0));
-  call Rt.cStrFill(mknum(c + 40), "and", mknum(0));
-  call Rt.cStrFill(mknum(c + 48), "or", mknum(0));
-  call Rt.cStrFill(mknum(c + 56), "in", mknum(0));
-  call Rt.cStrFill(mknum(c + 64), "out", mknum(0));
-  call Rt.cStrFill(mknum(c + 72), "append", mknum(0));
-  call Rt.cStrFill(mknum(c + 80), "dup", mknum(0));
-  call Rt.cStrFill(mknum(c + 88), "hdoc", mknum(0));
-  call Rt.cStrFill(mknum(c + 96), "hstr", mknum(0));
-  call Rt.cStrFill(mknum(c + 104), "echo", mknum(0));
-  call Rt.cStrFill(mknum(c + 109), "true", mknum(0));
-  call Rt.cStrFill(mknum(c + 114), "false", mknum(0));
-  call Rt.cStrFill(mknum(c + 120), ":", mknum(0));
-  call Rt.cStrFill(mknum(c + 122), "cd", mknum(0));
-  call Rt.cStrFill(mknum(c + 125), "pwd", mknum(0));
-  call Rt.cStrFill(mknum(c + 129), "-n", mknum(0));
-  call Rt.cStrFill(mknum(c + 132), "HOME", mknum(0));
-  call Rt.cStrFill(mknum(c + 137), " ", mknum(0));
-  call Rt.cStrFill(mknum(c + 139), "/", mknum(0));
-  call Rt.cStrFill(mknum(c + 141), "Input redirect file not found: ", mknum(0));
-  call Rt.cStrFill(mknum(c + 173), "\n", mknum(0));
-  call Rt.cStrFill(mknum(c + 175), "Output redirect failed: ", mknum(0));
-  call Rt.cStrFill(mknum(c + 200), "shensh: ", mknum(0));
-  call Rt.cStrFill(mknum(c + 209), ": not found\n", mknum(0));
-  call Rt.cStrFill(mknum(c + 222), ": cannot execute\n", mknum(0));
-  call Rt.cStrFill(mknum(c + 240), "cd: ", mknum(0));
-  call Rt.cStrFill(mknum(c + 245), "pwd: cannot get cwd\n", mknum(0));
-  call Rt.cStrFill(mknum(c + 266), "/tmp/shensh-out.XXXXXX", mknum(0));
-  call Rt.cStrFill(mknum(c + 289), "/tmp/shensh-err.XXXXXX", mknum(0));
-  call Rt.cStrFill(mknum(c + 312), "/tmp/shensh-hdoc.XXXXXX", mknum(0));
-  return mknum(c);
 }
 
-// The Zig's singleCommandArgv as a PREDICATE OVER THE DECODED TREE: one seq
-// chain, one command, no subshell, no redirects, at least one argv entry.
-// Returns the command's address (`*CmdState`) or 0.  THE PREDICATE MUST AGREE
-// WITH THE ZIG'S EXACTLY (plan §7.3 7D's invariant): a plan the Zig runs
-// SYNCHRONOUSLY but this runs ASYNC (or the reverse) diverges on `fastexec`
-// and `asyncorder` without ever failing to compile.
-//   `op` is 0 `;` / 1 `&&` / 2 `||` (Rt.epChain's codes), so "seq only" is
-//   `op == 0`; `subprog != 0` is the Zig's `c.sub != null`; the argv test is
-//   BOTH `argc != 0` and `argv != 0` (Rt.epCmd leaves argv at 0 when the
-//   command has no words, and execvp would take a null char**).
-defun Rt.hostSingleCommandArgv(progN : val) -> val {
-  word progW = payload(progN, 0);
-  *Prog p = [*Prog](progW);
-  if (mkbool(p->nchains != 1)) {
-    return mknum(0);
-  }
-  word chains = p->chains;
-  *Chain ch = [*Chain](chains);
-  if (mkbool(ch->op != 0)) {
-    return mknum(0);
-  }
-  *Pipe pp = [*Pipe](ch->pipe);
-  if (mkbool(pp->ncmds != 1)) {
-    return mknum(0);
-  }
-  word cmds = pp->cmds;
-  *CmdState c = [*CmdState](cmds);
-  if (mkbool(c->subprog != 0)) {
-    return mknum(0);
-  }
-  if (mkbool(c->nredirs != 0)) {
-    return mknum(0);
-  }
-  if (mkbool(c->argc == 0)) {
-    return mknum(0);
-  }
-  if (mkbool(c->argv == 0)) {
-    return mknum(0);
-  }
-  return mknum(cmds);
+// A C-string equality against a static literal (bulkmem): both sides are
+// NUL-terminated — the call sites pass argv[0] and raw `rawstr` scratch offsets,
+// not strings — and whichever side terminates first decides, which is strcmp's
+// contract exactly.
+defun Rt.cStrEqLit(ptrN : val, litN : val, i : val) -> val {
+  return mkbool(rawcall strcmp(payload(ptrN, 0) + payload(i, 0), payload(litN, 0) + payload(i, 0)) == 0);
 }
 
-// `close(fd)` when `fd >= low` and `fd` is not the fd named by `keep` — the
-// Zig's guarded closes after the child's dup2s (`if (p[1] > 2) close(p[1])`)
-// and cleanupAll's (`if (fd >= 0) close(fd)`) in one seat.  A helper because
-// every BLOCK in this language must END with a terminator: `if (c) { close();
-// }` with a statement after it is not parseable, and the two-arm
-// `if (c) { stmt; return mknil; } else { return mknil; }` idiom (exec-run's)
-// reads as a conditional RETURN in every other language.
-defun Rt.hostCloseFd(fdN : val, lowN : val, keepN : val) -> val {
-  word fd = payload(fdN, 0);
-  word low = payload(lowN, 0);
-  word keep = payload(keepN, 0);
-  if (mkbool(fd >= low) && mkbool(fd != keep)) {
-    rawcall close(fd);
-    return mknil;
-  }
+defun Rt.wStr(fdN : val, ptrN : val) -> val {
+  val len = call Rt.cStrLenGo(ptrN, mknum(0));
+  rawcall write(payload(fdN, 0), payload(ptrN, 0), payload(len, 0));
   return mknil;
 }
 
-// THE IN-CHILD SEQUENCE — everything the forked child does, and NOTHING the
-// parent may run.  `spN` is a `*HostSpawn`: the four pipe ends, the argv the
-// decoded plan owns (a malloc'd char* array, NUL-terminated — plan §6 G-G's
-// "C-heap copy the decoded blob already is") and the `*Exec` scratch
-// Rt.childBuiltin reads its names out of.  There is no GC value in it and no
-// arity dance: one pointer in, `_exit` or `execvp` out.
-defun Rt.hostExecChild(spawnN : val) -> val {
-  word sp = payload(spawnN, 0);
-  *HostSpawn s = [*HostSpawn](sp);
-  rawcall close(s->outr);
-  rawcall close(s->errr);
-  rawcall dup2(s->outw, 1);
-  rawcall dup2(s->errw, 2);
-  call Rt.hostCloseFd(mknum(s->outw), mknum(3), mknum(-1));
-  call Rt.hostCloseFd(mknum(s->errw), mknum(3), mknum(s->outw));
-  val bcode = call Rt.childBuiltin(mknum(s->argc), mknum(s->argv), mknum(s->exec));
-  if (payload(bcode, 0) >= 0) {
-    rawcall _exit(payload(bcode, 0));
-    return mknil;
-  }
-  word a0 = wload(s->argv, 0);
-  word cbuf = [*Exec](s->exec)->cbuf;
-  rawcall execvp(a0, s->argv);
-  if (mkbool(byteload(rawcall __errno_location(), 0) == 2)) {
-    call Rt.wStr(mknum(2), mknum(cbuf + 200));
-    call Rt.wStr(mknum(2), mknum(a0));
-    call Rt.wStr(mknum(2), mknum(cbuf + 209));
-    rawcall _exit(127);
-    return mknil;
-  }
-  call Rt.wStr(mknum(2), mknum(cbuf + 200));
-  call Rt.wStr(mknum(2), mknum(a0));
-  call Rt.wStr(mknum(2), mknum(cbuf + 222));
-  rawcall _exit(126);
+defun Rt.wRaw(fdN : val, ptrN : val, lenN : val) -> val {
+  rawcall write(payload(fdN, 0), payload(ptrN, 0), payload(lenN, 0));
   return mknil;
 }
 
-// A C block -> a Mid String.  7C's hostReadFileComplete shape, factored out
-// because 7D builds TWO of them per completion (the Zig's valString over
-// each accumulator).
-defun Rt.hostCStrOf(ptrN : val, lenN : val) -> val {
-  word src = payload(ptrN, 0);
-  word len = payload(lenN, 0);
-  word dst = allocraw(len + 1);
-  *CopyDesc d = rawcall malloc(24);
-  d->src = src;
-  d->dst = dst;
-  d->n = len;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  bytestore(dst, len, 0);
-  return mkstr(dst, len);
+defun Rt.waitStatusCode(st : val) -> val {
+  if (mkbool((payload(st, 0) & 127) == 0)) {
+    return mknum((payload(st, 0) >>> 8) & 255);
+  } else {
+    return mknum(128 + (payload(st, 0) & 127));
+  }
 }
 
-// --- the two accumulators (7C's hostRfGrow, twice) ----------------------
-// DOUBLE-AND-COPY, read the effect, copy, THEN free and republish — the exact
-// order 7B's readLine got wrong.  `free(0)` is a documented no-op, so the
-// first grow (bptr == 0) shares the code.  An OOM leaves bcap UNCHANGED,
-// which is the caller's failure signal (it completes with what it has, the
-// Zig's `catch break`).
-defun Rt.hostExOutGrow(hN : val, iN : val, needN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word need = payload(needN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(need <= lp->evals[i].ex.bcap)) {
-    return mknil;
-  }
-  word ncap = 65536;
-  while (ncap < lp->evals[i].ex.bcap) {
-    ncap = ncap * 2;
-  }
-  while (ncap < need) {
-    ncap = ncap * 2;
-  }
-  word nbuf = rawcall malloc(ncap);
-  if (mkbool(nbuf == 0)) {
-    return mknil;
-  }
-  word old = lp->evals[i].ex.bptr;
-  word len = lp->evals[i].ex.blen;
-  *CopyDesc d = rawcall malloc(24);
-  d->src = old;
-  d->dst = nbuf;
-  d->n = len;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  rawcall free(old);
-  lp->evals[i].ex.bptr = nbuf;
-  lp->evals[i].ex.bcap = ncap;
-  return mknil;
+// THE TERMINATOR WALK, delegated (bulkmem): the input IS a C string (raw
+// strings, argv strings, readdir names, symbol names — none carries a length),
+// so the libc routine that does exactly this is `strlen`.  `i` is the start
+// offset, which is why the answer is `i + strlen(p + i)`; every caller passes 0
+// and the loop it replaces began its walk at `i` too.
+defun Rt.cStrLenGo(ptrN : val, i : val) -> val {
+  return mknum!(payload(i, 0) + rawcall strlen(payload(ptrN, 0) + payload(i, 0)));
 }
-defun Rt.hostExErrGrow(hN : val, iN : val, needN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word need = payload(needN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(need <= lp->evals[i].ex.ecap)) {
-    return mknil;
-  }
-  word ncap = 65536;
-  while (ncap < lp->evals[i].ex.ecap) {
-    ncap = ncap * 2;
-  }
-  while (ncap < need) {
-    ncap = ncap * 2;
-  }
-  word nbuf = rawcall malloc(ncap);
-  if (mkbool(nbuf == 0)) {
-    return mknil;
-  }
-  word old = lp->evals[i].ex.eptr;
-  word len = lp->evals[i].ex.elen;
-  *CopyDesc d = rawcall malloc(24);
-  d->src = old;
-  d->dst = nbuf;
-  d->n = len;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  rawcall free(old);
-  lp->evals[i].ex.eptr = nbuf;
-  lp->evals[i].ex.ecap = ncap;
+
+// A C-string copy INCLUDING the terminator is `strcpy`'s whole contract (it
+// stops at the terminator and writes it), so the byte loop is one call.
+defun Rt.cStrCopyGo(srcN : val, dstN : val, i : val) -> val {
+  rawcall strcpy(payload(dstN, 0) + payload(i, 0), payload(srcN, 0) + payload(i, 0));
   return mknil;
 }
 
-// The two EOF arms — close ONCE (the fd becomes -1, so a second entry through
-// the poll table is a no-op), set this stream's bit in oflags, and report
-// COMPLETE.  One defun per stream because the fd and the bit are fields of
-// different names, and a shared one would have to index the union by hand.
-defun Rt.hostExOutEof(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  call Rt.hostCloseFd(mknum(lp->evals[i].ex.outfd), mknum(0), mknum(-1));
-  lp->evals[i].ex.outfd = -1;
-  lp->evals[i].ex.oflags = lp->evals[i].ex.oflags | 1;
-  return mknum(1);
-}
-defun Rt.hostExErrEof(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  call Rt.hostCloseFd(mknum(lp->evals[i].ex.errfd), mknum(0), mknum(-1));
-  lp->evals[i].ex.errfd = -1;
-  lp->evals[i].ex.oflags = lp->evals[i].ex.oflags | 2;
-  return mknum(1);
+// The buffer's fill from a LENGTH-PREFIXED string (bytes at payload word 0,
+// length at len32) plus the terminator the seat's name promises: `memcpy` of
+// `len - i` bytes, then the NUL at `len`.  The one text seat whose length comes
+// from the prefix rather than a walk.
+defun Rt.cStrFill(bufN : val, str : val, i : val) -> val {
+  word ln = payload32(str, 1);
+  word st = payload(i, 0);
+  if (mkbool(st >= ln)) {
+    bytestore(payload(bufN, 0), st, 0);
+    return bufN;
+  }
+  rawcall memcpy(payload(bufN, 0) + st, payload(str, 0) + st, ln - st);
+  bytestore(payload(bufN, 0), ln, 0);
+  return bufN;
 }
 
-// --- the drains (the Zig's execDrainOut/execDrainErr) -------------------
-// ONE fd, drained until it would block.  The 65536-byte chunk is malloc'd per
-// ENTRY and freed on every exit (plan §6 G-K: a 64 KiB Mid local is a
-// 1.6k-slot frame, and 7C's readFile keeps its chunk for the effect's whole
-// lifetime only because a readFile is exactly one slurp).
-//
-// THE WOULDBLOCK DISCIPLINE IS 7C's, MEASURED THERE BY MUTATION: -1 with
-// EAGAIN (11) is "no bytes yet, poll again" and leaves the fd OPEN with the
-// eof bit CLEAR, any other errno closes and completes (the Zig's `break`),
-// and EINTR (4) retries the SAME read.  The errno read is the pre-existing
-// one-byte byteload — deliberately not widened here.
-defun Rt.hostExecDrainOutGo(hN : val, iN : val, tmpN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word tmp = payload(tmpN, 0);
-  *Host lp = [*Host](h);
-  word n = rawcall read(lp->evals[i].ex.outfd, tmp, 65536);
-  if (mkbool(n == 0)) {
-    return call Rt.hostExOutEof(hN, iN);
-  }
+defun Rt.readFull(fdN : val, bufN : val, countN : val) -> val {
+  word n = rawcall read(payload(fdN, 0), payload(bufN, 0), payload(countN, 0));
   if (mkbool(n < 0)) {
-    word e = byteload(rawcall __errno_location(), 0);
-    if (mkbool(e == 4)) {
-      recur(hN, iN, tmpN);
+    if (mkbool(byteload(rawcall __errno_location(), 0) == 4)) {
+      return call Rt.readFull(fdN, bufN, countN);
     }
-    if (mkbool(e == 11)) {
-      return mknum(0);
-    }
-    return call Rt.hostExOutEof(hN, iN);
+    return mknum(-1);
   }
-  word need = lp->evals[i].ex.blen + n;
-  call Rt.hostExOutGrow(hN, iN, mknum(need));
-  if (mkbool(lp->evals[i].ex.bcap < need)) {
-    return call Rt.hostExOutEof(hN, iN);
-  }
-  *CopyDesc d = rawcall malloc(24);
-  d->src = tmp;
-  d->dst = lp->evals[i].ex.bptr + lp->evals[i].ex.blen;
-  d->n = n;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  lp->evals[i].ex.blen = need;
-  recur(hN, iN, tmpN);
-}
-defun Rt.hostExecDrainErrGo(hN : val, iN : val, tmpN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word tmp = payload(tmpN, 0);
-  *Host lp = [*Host](h);
-  word n = rawcall read(lp->evals[i].ex.errfd, tmp, 65536);
-  if (mkbool(n == 0)) {
-    return call Rt.hostExErrEof(hN, iN);
-  }
-  if (mkbool(n < 0)) {
-    word e = byteload(rawcall __errno_location(), 0);
-    if (mkbool(e == 4)) {
-      recur(hN, iN, tmpN);
-    }
-    if (mkbool(e == 11)) {
-      return mknum(0);
-    }
-    return call Rt.hostExErrEof(hN, iN);
-  }
-  word need = lp->evals[i].ex.elen + n;
-  call Rt.hostExErrGrow(hN, iN, mknum(need));
-  if (mkbool(lp->evals[i].ex.ecap < need)) {
-    return call Rt.hostExErrEof(hN, iN);
-  }
-  *CopyDesc d = rawcall malloc(24);
-  d->src = tmp;
-  d->dst = lp->evals[i].ex.eptr + lp->evals[i].ex.elen;
-  d->n = n;
-  call Rt.memGo(mknum([word](d)), mknum(0));
-  rawcall free(d);
-  lp->evals[i].ex.elen = need;
-  recur(hN, iN, tmpN);
-}
-defun Rt.hostExecDrainOut(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(lp->evals[i].ex.outfd < 0)) {
-    return mknum(1);
-  }
-  word tmp = rawcall malloc(65536);
-  if (mkbool(tmp == 0)) {
-    return call Rt.hostExOutEof(hN, iN);
-  }
-  val rc = call Rt.hostExecDrainOutGo(hN, iN, mknum(tmp));
-  rawcall free(tmp);
-  return rc;
-}
-defun Rt.hostExecDrainErr(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(lp->evals[i].ex.errfd < 0)) {
-    return mknum(1);
-  }
-  word tmp = rawcall malloc(65536);
-  if (mkbool(tmp == 0)) {
-    return call Rt.hostExErrEof(hN, iN);
-  }
-  val rc = call Rt.hostExecDrainErrGo(hN, iN, mknum(tmp));
-  rawcall free(tmp);
-  return rc;
+  return mknum(n);
 }
 
-// --- the children table: DERIVED, not a side table ---------------------
-// The Zig keeps `children: [MAX_EVALS]Child{pid, eval}` beside the eval array
-// and scans it in reapChildren/reapBlocking.  Here the same information IS
-// the eval's effect (`ex.pid`, with 0 meaning "no child or already reaped"),
-// so a second table would be a second copy of one fact — the class of bug
-// where two places must agree.  registerChild therefore has nothing to
-// append to: it writes the pid into the effect, and it exists as a NAMED SEAT
-// so the reap's "who owns this pid" question has one documented answer.
-defun Rt.hostRegisterChild(hN : val, iN : val, pidN : val) -> val {
-  word h = payload(hN, 0);
+// A CopyDesc is (src, dst, n) — a plain C memory range — and every caller
+// copies into a FRESH block (the slurps' growth path mallocs the destination
+// before building the descriptor and frees the old one after), so `memcpy` is
+// the op.  `i` stays as the offset the descriptor's walk began at.
+defun Rt.memGo(blkN : val, iN : val) -> val {
+  word src = [*CopyDesc](payload(blkN, 0))->src;
+  word dst = [*CopyDesc](payload(blkN, 0))->dst;
+  word end = [*CopyDesc](payload(blkN, 0))->n;
   word i = payload(iN, 0);
-  word pid = payload(pidN, 0);
-  *Host lp = [*Host](h);
-  lp->evals[i].ex.pid = pid;
+  if (mkbool(i >= end)) {
+    return mknil;
+  }
+  rawcall memcpy(dst + i, src + i, end - i);
   return mknil;
 }
 
-// WNOHANG reap: does NOT block, marks the child's exit on the eval, and
-// CLEARS the pid so the same pid is never waited on twice (a second waitpid
-// would either be ECHILD or — after the kernel recycles the number — reap
-// somebody else's child).  `stw` is an 8-byte C cell: the kernel writes FOUR
-// bytes of wait status, so the cell is zeroed first and read back as a word
-// (Rt.exec-run's `waitStatus = 0` before `waitpid`, same discipline, without
-// the struct-slot address this language cannot spell).
-defun Rt.hostReapGo(hN : val, iN : val, stN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word stw = payload(stN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(i >= lp->nevals)) {
-    rawcall free(stw);
+defun Rt.close(stream : val) -> val {
+  word isStr = payload(stream, 1) > 1;
+  if (mkbool(isStr)) {
+    word r = payload(call Rt.ssClose(mknum(payload(stream, 0))), 0);
+    if (mkbool(r == -2)) {
+      word h = rawcall rt_halt();
+      return mknil;
+    }
+    return mknil;
+  } else {
+    word f = payload(stream, 0);
+    if (mkbool(f != 0)) {
+      rawcall close(f);
+      return mknil;
+    }
     return mknil;
   }
-  if (lp->evals[i].active == 0) {
-    recur(hN, mknum(i + 1), stN);
-  }
-  if (lp->evals[i].etag != 2) {
-    recur(hN, mknum(i + 1), stN);
-  }
-  if (mkbool(lp->evals[i].ex.pid <= 0)) {
-    recur(hN, mknum(i + 1), stN);
-  }
-  wstore(stw, 0, 0);
-  word pid = lp->evals[i].ex.pid;
-  word rc = rawcall waitpid(pid, stw, 1);
-  if (mkbool(rc == pid)) {
-    word code = payload(call Rt.waitStatusCode(mknum(wload(stw, 0))), 0);
-    lp->evals[i].ex.code = code;
-    lp->evals[i].ex.oflags = lp->evals[i].ex.oflags | 4;
-    lp->evals[i].ex.pid = 0;
-    recur(hN, mknum(i + 1), stN);
-  }
-  if (mkbool(rc < 0)) {
-    lp->evals[i].ex.pid = 0;               // ECHILD: nothing left to wait for
-    recur(hN, mknum(i + 1), stN);
-  }
-  recur(hN, mknum(i + 1), stN);            // rc == 0: WNOHANG, still running
-}
-defun Rt.hostReapChildren(hN : val) -> val {
-  word stw = rawcall malloc(8);
-  if (mkbool(stw == 0)) {
-    return mknil;
-  }
-  return call Rt.hostReapGo(hN, mknum(0), mknum(stw));
 }
 
-// BLOCKING reap, and it may only ever be called when the poll table is EMPTY
-// (npoll == 0): a child blocked writing into a pipe we are not draining would
-// deadlock this waitpid for as long as the child lives.  That is exactly the
-// state the driver reaches here — every pipe has already EOF'd, which means
-// the child has closed its ends, so the zombie is either there already or a
-// few microseconds away (the Zig's comment on the WNOHANG race, effectloop:1050).
-// EINTR retries the SAME child; ECHILD clears the pid and moves on.
-defun Rt.hostReapBlockGo(hN : val, iN : val, stN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word stw = payload(stN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(i >= lp->nevals)) {
-    rawcall free(stw);
-    return mknum(0);
-  }
-  if (lp->evals[i].active == 0) {
-    recur(hN, mknum(i + 1), stN);
-  }
-  if (lp->evals[i].etag != 2) {
-    recur(hN, mknum(i + 1), stN);
-  }
-  if (mkbool(lp->evals[i].ex.pid <= 0)) {
-    recur(hN, mknum(i + 1), stN);
-  }
-  wstore(stw, 0, 0);
-  word pid = lp->evals[i].ex.pid;
-  word rc = rawcall waitpid(pid, stw, 0);
-  if (mkbool(rc < 0) && mkbool(byteload(rawcall __errno_location(), 0) == 4)) {
-    recur(hN, iN, stN);
-  }
-  if (mkbool(rc == pid)) {
-    word code = payload(call Rt.waitStatusCode(mknum(wload(stw, 0))), 0);
-    lp->evals[i].ex.code = code;
-    lp->evals[i].ex.oflags = lp->evals[i].ex.oflags | 4;
-    lp->evals[i].ex.pid = 0;
-    rawcall free(stw);
-    return mknum(1);
-  }
-  lp->evals[i].ex.pid = 0;
-  recur(hN, mknum(i + 1), stN);
-}
-defun Rt.hostReapBlocking(hN : val) -> val {
-  word stw = rawcall malloc(8);
-  if (mkbool(stw == 0)) {
-    return mknum(0);
-  }
-  return call Rt.hostReapBlockGo(hN, mknum(0), mknum(stw));
+defun Rt.write-byte(byte : val, stream : val) -> val {
+  word buf = allocraw(1);
+  bytestore(buf, 0, payload(byte, 0));
+  rawcall write(payload(stream, 0), buf, 1);
+  return byte;
 }
 
-// Free the decoded tree and CLEAR the field, so the second caller (a
-// completion and then cleanupAll on the same eval) cannot free it twice.
-// The zero test is a guard rather than a `free(0)`-style no-op because the
-// tree is walked through Rt.epFreeChains, which dereferences it.
-defun Rt.hostEpFreePlan(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word progW = lp->evals[i].ex.prog;
-  lp->evals[i].ex.prog = 0;
-  if (mkbool(progW == 0)) {
-    return mknil;
+@rec
+defun Rt.deepEq(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) == payload(bb, 0));
   }
-  word chains = [*Prog](progW)->chains;
-  return call Rt.epFreeChains(mknum(progW), mknum(chains), mknum(0));
+  if (mkbool(tagis(a, 1)) && mkbool(tagis(bb, 1))) {
+    return mkbool(len32(a) == len32(bb)) && call Rt.bytesEqGo(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 2))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 3)) && mkbool(tagis(bb, 3))) {
+    return mkbool(payload32(a, 0) == payload32(bb, 0));
+  }
+  if (mkbool(tagis(a, 12)) && mkbool(tagis(bb, 12))) {
+    return mkbool(fload(a) f== fload(bb));
+  }
+  if (mkbool(tagis(a, 5))) {
+    return mkbool(tagis(bb, 5));
+  }
+  if (mkbool(tagis(a, 4)) && mkbool(tagis(bb, 4))) {
+    if (mkbool(payload32(call Rt.deepEq(vecload(vecbody(a), 0), vecload(vecbody(bb), 0)), 0) == 0)) {
+      return false;
+    }
+    recur(vecload(vecbody(a), 1), vecload(vecbody(bb), 1));
+  }
+  if (mkbool(tagis(a, 14)) && mkbool(tagis(bb, 14))) {
+    // A RECORD'S FIELD COUNT, the same reader (perf word-arm-area3rt, the
+    // re-review's item 3): `len32` here was the SAME wrong-kind read as the
+    // vector arm below and the ten-site sweep missed it.  A record's count is
+    // its header's count word on the word arm exactly as a vector's is.
+    // NOT `vecEq` (perf word-arm-records R2): a word-arm record's body is
+    // `[data | namesBase]`, so `vecEq`'s `veclen` bound would compare the NAMES
+    // word as a value — and the names arrays of two equal records need not be
+    // the same object (a literal's is a static content-keyed blob, an appended
+    // record's is a runtime-built array).  `recEqGo` compares the DATA words
+    // and the counts, nothing else.
+    return call Rt.recEqGo(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 10)) && mkbool(tagis(bb, 10))) {
+    // THE ELEMENT COUNT, not the byte length (perf word-arm-area3rt): a
+    // word-arm vector's count lives in its GC HEADER, so `len32` — payload word
+    // 1, which is a STRING's byte length — reads element 1 here.  `veclen` is
+    // `payload32(v, 1)` on the val arm and the header count on the word arm.
+    return mkbool(veclen(a) == veclen(bb)) && call Rt.vecEq(a, bb, mknum(0));
+  }
+  return false;
 }
 
-// --- completion (the Zig's execComplete + completeReady) ----------------
-// cons(code, cons(out, err)) — what Runtime.elm's decodeExec returns.  THE
-// TWO STRINGS ARE ROOTED THROUGH THE EVAL'S RESULT SLOT: it is a slice of the
-// registered slot array, so a collect between the second String's allocation
-// and the first cons updates it in place, and re-reading (never reusing a
-// local taken before an allocation) is 7B's rule applied to values instead of
-// C blocks.
-defun Rt.hostExecComplete(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
-  word code = lp->evals[i].ex.code;
-  word olen = lp->evals[i].ex.blen;
-  word elen = lp->evals[i].ex.elen;
-  word oaddr = lp->evals[i].ex.bptr;
-  word eaddr = lp->evals[i].ex.eptr;
-  vecstore(resAddr, 0, call Rt.hostCStrOf(mknum(oaddr), mknum(olen)));
-  val errS = call Rt.hostCStrOf(mknum(eaddr), mknum(elen));
-  val inner = call Rt.cons(vecload(resAddr, 0), errS);
-  vecstore(resAddr, 0, inner);
-  vecstore(resAddr, 0, call Rt.cons(mknum(code), vecload(resAddr, 0)));
-  rawcall free(oaddr);
-  rawcall free(eaddr);
-  call Rt.hostEpFreePlan(hN, iN);
-  lp->evals[i].ex.pid = 0;
-  lp->evals[i].ex.outfd = -1;
-  lp->evals[i].ex.errfd = -1;
-  lp->evals[i].ex.bptr = 0;
-  lp->evals[i].ex.blen = 0;
-  lp->evals[i].ex.bcap = 0;
-  lp->evals[i].ex.eptr = 0;
-  lp->evals[i].ex.elen = 0;
-  lp->evals[i].ex.ecap = 0;
-  lp->evals[i].ex.oflags = 0;
-  lp->evals[i].ex.code = 0;
-  lp->evals[i].etag = 0;
-  return call Rt.hostCompleteOk(hN, iN);
-}
-// The Zig's completeReady: an exec evaluation completes when its child has
-// been REAPED and both pipes have EOF'd — one predicate, `(oflags & 7) == 7`,
-// over the three booleans the Zig keeps separately.  `n` is the caller's
-// SNAPSHOT of nevals: a completion delivers a message, which can spawn into
-// the table, and this pass must not chase what it just created.
-defun Rt.hostCompleteReadyGo(hN : val, iN : val, nN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(i >= payload(nN, 0))) {
-    return mknil;
+@!rec
+defun Rt.deepEq(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) == payload(bb, 0));
   }
-  if (lp->evals[i].active == 0) {
-    recur(hN, mknum(i + 1), nN);
+  if (mkbool(tagis(a, 1)) && mkbool(tagis(bb, 1))) {
+    return mkbool(len32(a) == len32(bb)) && call Rt.bytesEqGo(a, bb, mknum(0));
   }
-  if (lp->evals[i].etag != 2) {
-    recur(hN, mknum(i + 1), nN);
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 2))) {
+    return call Rt.symEq(a, bb, mknum(0));
   }
-  if ((lp->evals[i].ex.oflags & 7) != 7) {
-    recur(hN, mknum(i + 1), nN);
+  if (mkbool(tagis(a, 3)) && mkbool(tagis(bb, 3))) {
+    return mkbool(payload32(a, 0) == payload32(bb, 0));
   }
-  call Rt.hostExecComplete(hN, mknum(i));
-  recur(hN, mknum(i + 1), nN);
-}
-defun Rt.hostCompleteReady(hN : val) -> val {
-  *Host lp = [*Host](payload(hN, 0));
-  return call Rt.hostCompleteReadyGo(hN, mknum(0), mknum(lp->nevals));
+  if (mkbool(tagis(a, 12)) && mkbool(tagis(bb, 12))) {
+    return mkbool(fload(a) f== fload(bb));
+  }
+  if (mkbool(tagis(a, 5))) {
+    return mkbool(tagis(bb, 5));
+  }
+  if (mkbool(tagis(a, 4)) && mkbool(tagis(bb, 4))) {
+    if (mkbool(payload32(call Rt.deepEq(vecload(vecbody(a), 0), vecload(vecbody(bb), 0)), 0) == 0)) {
+      return false;
+    }
+    recur(vecload(vecbody(a), 1), vecload(vecbody(bb), 1));
+  }
+  if (mkbool(tagis(a, 10)) && mkbool(tagis(bb, 10))) {
+    // THE ELEMENT COUNT, not the byte length (perf word-arm-area3rt): a
+    // word-arm vector's count lives in its GC HEADER, so `len32` — payload word
+    // 1, which is a STRING's byte length — reads element 1 here.  `veclen` is
+    // `payload32(v, 1)` on the val arm and the header count on the word arm.
+    return mkbool(veclen(a) == veclen(bb)) && call Rt.vecEq(a, bb, mknum(0));
+  }
+  return false;
 }
 
-// --- THE LEAF ----------------------------------------------------------
-// TaskExec: decode, classify, and either fork+execvp (async) or run the
-// complex plan through the synchronous prim runner.
-//
-// THE NEGATIVE SENTINEL IS WRITTEN FIRST (7C handed this note over): hostInit
-// memsets the state, so a never-set `ex.outfd`/`ex.errfd` reads 0 — a VALID
-// fd — and hostAddPoll's `fd < 0` guard would register stdin twice.  The
-// effect's whole word set is initialised before anything can fail, so every
-// later arm (drain, complete, cleanup) sees a decodable state.
-//
-// THE PLAN VALUE IS RE-READ FROM THE ROOTED SLOT AFTER THE DECODE: Rt.epProg
-// allocates (mknum boxes the tree pointer), so both the task vector and the
-// plan Value can MOVE; the C pointers (cbuf, the decoded tree) cannot, which
-// is why the tree is carried as a raw word and the plan as a slot re-read.
-defun Rt.hostLeafExec(hN : val, iN : val, planN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  lp->evals[i].ex.prog = 0;
-  lp->evals[i].ex.pid = 0;
-  lp->evals[i].ex.outfd = -1;
-  lp->evals[i].ex.errfd = -1;
-  lp->evals[i].ex.bptr = 0;
-  lp->evals[i].ex.blen = 0;
-  lp->evals[i].ex.bcap = 0;
-  lp->evals[i].ex.eptr = 0;
-  lp->evals[i].ex.elen = 0;
-  lp->evals[i].ex.ecap = 0;
-  lp->evals[i].ex.oflags = 0;
-  lp->evals[i].ex.code = 0;
-  word cbuf = payload(call Rt.hostEpCbuf(mknil), 0);
-  word xst = rawcall malloc(sizeof(Exec) * 8);
-  rawcall memset(xst, 0, sizeof(Exec) * 8);
-  [*Exec](xst)->cbuf = cbuf;
-  word stw = rawcall malloc(24);
-  [*Scratch](stw)->cbuf = cbuf;
-  [*Scratch](stw)->depth = 0;
-  [*Scratch](stw)->lim = 0;
-  word progW = payload(call Rt.epProg(planN, mknum(stw)), 0);
-  rawcall free(stw);
-  if (mkbool(progW < 0)) {
-    rawcall free(xst);
-    rawcall free(cbuf);
-    call Rt.hostDieErr(rawstr("exec-plan: malformed plan"), rawstr(""));
-    return mknil;
+// LENGTH-PREFIXED byte ranges (bulkmem): a string is `mkstr(data, len)`, so
+// equality is `memcmp` over `len - i` bytes from the offset.  (The callers
+// already compare `len32(a) == len32(bb)` before they get here, so `len32(a)`
+// bounds both.)
+defun Rt.bytesEqGo(a : val, bb : val, i : val) -> val {
+  word off = payload(i, 0);
+  word ln = len32(a);
+  if (mkbool(off >= ln)) {
+    return true;
   }
-  word cmdAddr = payload(call Rt.hostSingleCommandArgv(mknum(progW)), 0);
-  if (mkbool(cmdAddr == 0)) {
-    rawcall free(xst);
-    rawcall free(cbuf);
-    word chains = [*Prog](progW)->chains;
-    call Rt.epFreeChains(mknum(progW), mknum(chains), mknum(0));
-    word tv = vecbody(vecload(h + 8 + (lp->evals[i].base * 8), 0));
-    vecstore(h + 8 + ((lp->evals[i].base + 1) * 8), 0, call Rt.exec-plan(vecload(tv, 1)));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  word argc = [*CmdState](cmdAddr)->argc;
-  word argv = [*CmdState](cmdAddr)->argv;
-  word pb = rawcall malloc(16);
-  *HostPipe po = [*HostPipe](pb);
-  *HostPipe pe = [*HostPipe](pb + 8);
-  word rcOut = rawcall pipe(pb);
-  if (mkbool(rcOut < 0)) {
-    rawcall free(pb);
-    rawcall free(xst);
-    rawcall free(cbuf);
-    word ch1 = [*Prog](progW)->chains;
-    call Rt.epFreeChains(mknum(progW), mknum(ch1), mknum(0));
-    call Rt.hostDieErr(rawstr("exec-plan: fork/pipe failed"), rawstr(""));
-    return mknil;
-  }
-  word rcErr = rawcall pipe(pb + 8);
-  if (mkbool(rcErr < 0)) {
-    rawcall close(po->rd);
-    rawcall close(po->wr);
-    rawcall free(pb);
-    rawcall free(xst);
-    rawcall free(cbuf);
-    word ch2 = [*Prog](progW)->chains;
-    call Rt.epFreeChains(mknum(progW), mknum(ch2), mknum(0));
-    call Rt.hostDieErr(rawstr("exec-plan: fork/pipe failed"), rawstr(""));
-    return mknil;
-  }
-  word pid = rawcall fork();
-  if (mkbool(pid < 0)) {
-    rawcall close(po->rd);
-    rawcall close(po->wr);
-    rawcall close(pe->rd);
-    rawcall close(pe->wr);
-    rawcall free(pb);
-    rawcall free(xst);
-    rawcall free(cbuf);
-    word ch3 = [*Prog](progW)->chains;
-    call Rt.epFreeChains(mknum(progW), mknum(ch3), mknum(0));
-    call Rt.hostDieErr(rawstr("exec-plan: fork/pipe failed"), rawstr(""));
-    return mknil;
-  }
-  if (mkbool(pid == 0)) {
-    word sp = rawcall malloc(sizeof(HostSpawn) * 8);
-    [*HostSpawn](sp)->argc = argc;
-    [*HostSpawn](sp)->argv = argv;
-    [*HostSpawn](sp)->outr = po->rd;
-    [*HostSpawn](sp)->outw = po->wr;
-    [*HostSpawn](sp)->errr = pe->rd;
-    [*HostSpawn](sp)->errw = pe->wr;
-    [*HostSpawn](sp)->exec = xst;
-    call Rt.hostExecChild(mknum(sp));
-    rawcall _exit(127);                    // belt: hostExecChild never returns
-    return mknil;
-  }
-  rawcall close(po->wr);
-  rawcall close(pe->wr);
-  call Rt.hostSetNonblocking(mknum(po->rd));
-  call Rt.hostSetNonblocking(mknum(pe->rd));
-  lp->evals[i].ex.outfd = po->rd;
-  lp->evals[i].ex.errfd = pe->rd;
-  lp->evals[i].ex.prog = progW;
-  call Rt.hostRegisterChild(hN, mknum(i), mknum(pid));
-  lp->evals[i].etag = 2;
-  rawcall free(pb);
-  rawcall free(xst);
-  rawcall free(cbuf);
-  return mknil;
+  return mkbool(rawcall memcmp(payload(a, 0) + off, payload(bb, 0) + off, ln - off) == 0);
 }
 
-// ===================== STAGE 7E: LISTDIR + STAT =========================
-// THE LAST TWO LEAVES, and with them the unported set is EMPTY: every one of
-// Runtime.elm's twenty Task constructors has a real arm in hostDispatch below,
-// so nothing reaches the loud unknown-ctor seat any more (see that seat's note,
-// and TestMain's 7E UNPORTED row, which asserts the ABSENCE of a porting gate
-// rather than its text).
-//
-// BOTH LEAVES ARE SYNCHRONOUS: no etag, no poll registration, no state in the
-// effect union — the Zig's leafListDir/leafStat are the same, because a
-// directory walk and an fstatat never block.  What they do NOT share with the
-// Zig is the SHAPE of the record builders: the Zig spelled five explicit
-// rootPush/rootPop pairs per record, while here every intermediate is a `val`
-// binder, which is a rooted frame slot for the whole body (Lower's WithRoots
-// note: rt_frame_enter registers the pooled frame as one ROOT_VALUE_ARRAY, so
-// a `val` binder survives a collect in place — that is what makes the plain
-// `val p1 = call Rt.cons(..)` chain below safe across the next allocation).
-//
-// THE RECORDS ARE ASSOC CHAINS, not compiled vectors — the shape the Zig's
-// runPrim("@p") built, and the shape `statplus` exists to pin arithmetic on.
-
-// TaskListDir — openat(O_DIRECTORY) then the getdents64 walk.
-//
-// A FAILED OPEN COMPLETES SUCCESS WITH [] — the Zig's `catch` arm, and
-// leafReadFile's empty-string parity: Io.listDir has no failure channel on
-// this route, so an unreadable directory is an empty listing, not an error.
-//
-// THE FLIP: the walk visits the entries in the KERNEL'S raw fs order (never
-// sorted — sorting is app-side, `dirunit` re-sorts through Set) and PREPENDS
-// each record, so the accumulator ends up REVERSED; `Rt.revGo` flips it after
-// the dirfd is closed.
-//
-// THE ONE DELIBERATE DIVERGENCE FROM THE ZIG'S STRUCTURE:  effectloop.zig
-// drains the names into page_allocator storage FIRST, closes the fd, and only
-// then builds the Elm list — explicitly "so no GC allocation happens while the
-// fd is open".  THIS PORT BUILDS THE RECORDS DURING THE WALK, i.e. it DOES
-// allocate with the dirfd open, and that is safe for a reason the split
-// existed to approximate: the two raw things in play are C HEAP (the fd, an
-// i32 in `struct HostDir`, and the getdents64 buffer), so the collector can
-// neither see nor move them, and no Mid value describes either.  The address
-// held across the record's allocations (`nptr`) is a C pointer for the same
-// reason — the same class 7D's `oaddr`/`eaddr` already are.  What the split
-// bought (an alloc-free window around a raw resource) holds here BY
-// CONSTRUCTION rather than by ordering.  The flip stays after the close
-// because it needs no resource at all.
-defun Rt.hostLeafListDir(hN : val, iN : val, pathN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
-  word len = len32(pathN);
-  word pb = allocraw(len + 2);
-  call Rt.cStrFill(mknum(pb), pathN, mknum(0));
-  vecstore(resAddr, 0, mknil);             // the accumulator: EMPTY and ROOTED
-  word fd = rawcall openat(-100, pb, 589824, 0);   // O_RDONLY|O_DIRECTORY|O_CLOEXEC
-  if (mkbool(fd < 0)) {
-    return call Rt.hostCompleteOk(hN, iN); // the Zig's failed-open arm: []
-  }
-  word cell = rawcall malloc(32);
-  [*HostDir](cell)->fd = fd;
-  [*HostDir](cell)->buf = rawcall malloc(4096);
-  [*HostDir](cell)->off = 0;
-  [*HostDir](cell)->nread = 0;
-  call Rt.hostListDirDrain(hN, iN, mknum(cell));
-  rawcall close(fd);
-  rawcall free([*HostDir](cell)->buf);
-  rawcall free(cell);
-  vecstore(resAddr, 0, call Rt.revGo(vecload(resAddr, 0), mknil));
-  return call Rt.hostCompleteOk(hN, iN);
+// A SYMBOL'S NAME IS A NUL-TERMINATED C STRING, not a length-prefixed string
+// (allocKind(2, 1): one body word, the name pointer), so the libc op that means
+// this loop is `strcmp` — the walk stopped at the terminator exactly as strcmp
+// does, and there is no `len` to memcmp.
+defun Rt.symEq(a : val, bb : val, i : val) -> val {
+  return mkbool(rawcall strcmp(payload(a, 0) + payload(i, 0), payload(bb, 0) + payload(i, 0)) == 0);
 }
 
-// ONE getdents64 call per iteration; the entries inside that chunk are
-// hostListDirChunk's.  THE TWO ZIG `break :drain` ARMS (a read error, and EOF)
-// ARE ONE ARM HERE — both STOP THE WALK AND KEEP WHAT IS ALREADY ACCUMULATED —
-// and the "stop" is simply this defun NOT recurring (gap G-B: Mid has no
-// labelled break, so there is no loop label to escape and no flag to thread).
-// The accumulator is not in the loop's hands at all: it lives in the eval's
-// result slot, so returning early cannot lose it.
-defun Rt.hostListDirDrain(hN : val, iN : val, cellN : val) -> val {
-  word c = payload(cellN, 0);
-  *HostDir dd = [*HostDir](c);
-  word n = rawcall getdents64(dd->fd, dd->buf, 4096);
-  if (mkbool(n <= 0)) {
-    return mknil;                          // 0 = EOF, < 0 = a read error
+// A RECORD'S STRUCTURAL EQUALITY (perf word-arm-records R2), over its DATA
+// words.  The count is `veclen - 1` (the names word is not a field), and the
+// names are deliberately NOT compared: two records with the same row carry the
+// same field names by construction, and the arrays themselves differ by
+// provenance (a literal's static content-keyed blob vs an appended record's
+// runtime-built array) — comparing them as values would make equality depend on
+// how the record was built, which is the `vecEq`-on-records defect this defun
+// replaces.
+defun Rt.recEqGo(a : val, bb : val, i : val) -> val {
+  if (mkbool(veclen(a) != veclen(bb))) {
+    return false;
   }
-  dd->nread = n;
-  dd->off = 0;
-  call Rt.hostListDirChunk(hN, iN, cellN);
-  recur(hN, iN, cellN);
+  if (mkbool(payload(i, 0) >= veclen(a) - 1)) {
+    return true;
+  }
+  if (mkbool(payload32(call Rt.deepEq(vecload(vecbody(a), payload(i, 0)), vecload(vecbody(bb), payload(i, 0))), 0) == 0)) {
+    return false;
+  }
+  return call Rt.recEqGo(a, bb, mknum(payload(i, 0) + 1));
 }
 
-// ONE CHUNK of entries, walked `off` to `nread`.  Returns when the chunk is
-// exhausted, which is the caller's signal to ask the kernel for more.
-//
-// THE STRIDE IS d_reclen, NEVER A FIXED SIZE: a record is 19 bytes of headers
-// plus a NUL-terminated name padded to 8, so the only correct walk is
-// `off += reclen`.  The name is read IN PLACE (the buffer is reused by the next
-// getdents64 call) and copied into a Mid String before the step returns.
-//
-// '.' AND '..' ARE SKIPPED (Go os.ReadDir parity) — the Zig's two byte tests,
-// kept as one boolean because a second `if` would need a second `recur` on the
-// same path.
-defun Rt.hostListDirChunk(hN : val, iN : val, cellN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word c = payload(cellN, 0);
-  *HostDir dd = [*HostDir](c);
-  *Host lp = [*Host](h);
-  word off = dd->off;
-  if (mkbool(off >= dd->nread)) {
-    return mknil;                          // the chunk is done
+defun Rt.vecEq(a : val, bb : val, i : val) -> val {
+  if (mkbool(payload(i, 0) >= veclen(a))) {
+    return true;
   }
-  word base = dd->buf + off;
-  *Dirent d = [*Dirent](base);
-  word rlen = d->reclen;
-  word dtype = d->dtype;
-  word nptr = base + 19;                   // ino 8 + off 8 + reclen 2 + dtype 1
-  word nlen = payload(call Rt.cStrLenGo(mknum(nptr), mknum(0)), 0);
-  word b0 = byteload(nptr, 0);
-  word b1 = byteload(nptr, 1);
-  val skip = (mkbool(nlen == 1) && mkbool(b0 == 46)) || ((mkbool(nlen == 2) && mkbool(b0 == 46)) && mkbool(b1 == 46));
-  if (payload32(skip, 0) != 0) {
-    dd->off = off + rlen;
-    recur(hN, iN, cellN);                  // '.' / '..': skipped, not listed
+  if (mkbool(payload32(call Rt.deepEq(vecload(vecbody(a), payload(i, 0)), vecload(vecbody(bb), payload(i, 0))), 0) == 0)) {
+    return false;
   }
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
-  val nm = call Rt.hostCStrOf(mknum(nptr), mknum(nlen));
-  val isDirV = call Rt.hostDirIsDir(mknum(dd->fd), mknum(nptr), mknum(dtype));
-  vecstore(resAddr, 0, call Rt.hostDirRecord(nm, isDirV, vecload(resAddr, 0)));
-  dd->off = off + rlen;
-  recur(hN, iN, cellN);
+  recur(a, bb, mknum(payload(i, 0) + 1));
 }
 
-// THE d_type ARM, with the DT_UNKNOWN FALLBACK PER ENTRY (never per directory —
-// one record's type says nothing about the next one's): DT_UNKNOWN (0) fstatats
-// the name RELATIVE TO THE OPEN DIRFD with AT_SYMLINK_NOFOLLOW (256), which is
-// Go DirEntry.IsDir's parity — a symlink TO a directory is NOT a directory here
-// (the symlink-following question is TaskStat's, and it answers the other way).
-//
-// MEASURED GAP: this host's filesystems report real d_types for every entry the
-// gate sees, so the fallback arm has NO fixture — it is pinned by TEXT (7E
-// DT_UNKNOWN row) only.  Same class of stated gap as 7C's OOM arms.
-defun Rt.hostDirIsDir(fdN : val, nameN : val, dtypeN : val) -> val {
-  word dt = payload(dtypeN, 0);
-  if (mkbool(dt != 0)) {
-    return mkbool(dt == 4);                // DT_DIR, and no syscall for it
+@rec @eqPtrFast
+defun Rt.=(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) == payload(bb, 0));
   }
-  Stat st;
-  word rc = rawcall fstatat(payload(fdN, 0), payload(nameN, 0), &st, 256);
-  if (mkbool(rc != 0)) {
-    return false;                          // the Zig's `!= 0 -> false`
+  if (mkbool(tagis(a, 1)) && mkbool(tagis(bb, 1))) {
+    return mkbool(len32(a) == len32(bb)) && call Rt.bytesEqGo(a, bb, mknum(0));
   }
-  return mkbool((st.mode & 61440) == 16384);   // S_IFMT == S_IFDIR
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 2))) {
+    return mkbool(payload(a, 0) == payload(bb, 0)) || call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 3)) && mkbool(tagis(bb, 3))) {
+    return mkbool(payload32(a, 0) == payload32(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    return mkbool(fload(call Rt.asF(a)) f== fload(call Rt.asF(bb)));
+  }
+  if ((mkbool(tagis(a, 4)) && mkbool(tagis(bb, 2))) || (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 4)))) {
+    return false;
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 8))) {
+    return mkbool(payload(a, 0) == payload(bb, 0)) || call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 8)) && mkbool(tagis(bb, 2))) {
+    return mkbool(payload(a, 0) == payload(bb, 0)) || call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 4)) && mkbool(tagis(bb, 4))) {
+    return call Rt.deepEq(a, bb);
+  }
+  if (mkbool(tagis(a, 14)) && mkbool(tagis(bb, 14))) {
+    return call Rt.deepEq(a, bb);
+  }
+  if (mkbool(tagis(a, 10)) && mkbool(tagis(bb, 10))) {
+    return call Rt.deepEq(a, bb);
+  }
+  return mkbool(tagis(a, 5)) && mkbool(tagis(bb, 5));
 }
 
-// ONE {name, isDir} record, pair-consed onto `tailN`.  Three params is the lean
-// ABI's whole budget, and it is exactly what this needs.
-//
-// THE TAIL IS CONSED ON THE OUTSIDE (the Zig's dirRecord comment records the
-// bug this exists for): the record's spine ends at nil, and threading the list
-// tail into the isDir pair BURIES the rest of the list inside the record — then
-// `assoc`/field j read the tail instead of the boolean.  So: build the record
-// to nil, then cons it onto the tail.
-defun Rt.hostDirRecord(nameN : val, isDirN : val, tailN : val) -> val {
-  val pName = call Rt.@p(call Rt.intern("name"), nameN);
-  val inner = call Rt.cons(call Rt.@p(call Rt.intern("isDir"), isDirN), mknil);
-  val rec = call Rt.cons(pName, inner);
-  return call Rt.cons(rec, tailN);
+@rec @!eqPtrFast
+defun Rt.=(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) == payload(bb, 0));
+  }
+  if (mkbool(tagis(a, 1)) && mkbool(tagis(bb, 1))) {
+    return mkbool(len32(a) == len32(bb)) && call Rt.bytesEqGo(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 2))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 3)) && mkbool(tagis(bb, 3))) {
+    return mkbool(payload32(a, 0) == payload32(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    return mkbool(fload(call Rt.asF(a)) f== fload(call Rt.asF(bb)));
+  }
+  if ((mkbool(tagis(a, 4)) && mkbool(tagis(bb, 2))) || (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 4)))) {
+    return false;
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 8))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 8)) && mkbool(tagis(bb, 2))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 4)) && mkbool(tagis(bb, 4))) {
+    return call Rt.deepEq(a, bb);
+  }
+  if (mkbool(tagis(a, 14)) && mkbool(tagis(bb, 14))) {
+    return call Rt.deepEq(a, bb);
+  }
+  if (mkbool(tagis(a, 10)) && mkbool(tagis(bb, 10))) {
+    return call Rt.deepEq(a, bb);
+  }
+  return mkbool(tagis(a, 5)) && mkbool(tagis(bb, 5));
 }
 
-// TaskStat — fstatat(AT_FDCWD) with symlinks FOLLOWED (flag 0, Go os.Stat's
-// parity), completing `{ size, mode, mtimeMs, isDir, isFile }`.
-//
-// A FAILED STAT COMPLETES THE ZERO RECORD, AND THE ZERO IS STRUCTURAL: the
-// 144-byte block is memset to 0 BEFORE the call, so ENOENT leaves
-// size = mode = mtimeMs = 0 and `mode & S_IFMT` = 0 — neither a dir nor a file.
-// That is the Zig's five `if (ok)` arms with no `ok` flag to get wrong (it is
-// also what `statunit`'s absent-path line pins).
-defun Rt.hostLeafStat(hN : val, iN : val, pathN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word len = len32(pathN);
-  word pb = allocraw(len + 2);
-  call Rt.cStrFill(mknum(pb), pathN, mknum(0));
-  word stW = rawcall malloc(144);          // 18 words: struct Stat, U6-measured
-  rawcall memset(stW, 0, 144);
-  rawcall fstatat(-100, pb, stW, 0);       // AT_FDCWD, flag 0 = FOLLOW symlinks
-  call Rt.hostStatRecord(hN, iN, mknum(stW));
-  rawcall free(stW);
-  return call Rt.hostCompleteOk(hN, iN);
+@!rec @eqPtrFast
+defun Rt.=(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) == payload(bb, 0));
+  }
+  if (mkbool(tagis(a, 1)) && mkbool(tagis(bb, 1))) {
+    return mkbool(len32(a) == len32(bb)) && call Rt.bytesEqGo(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 2))) {
+    return mkbool(payload(a, 0) == payload(bb, 0)) || call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 3)) && mkbool(tagis(bb, 3))) {
+    return mkbool(payload32(a, 0) == payload32(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    return mkbool(fload(call Rt.asF(a)) f== fload(call Rt.asF(bb)));
+  }
+  if ((mkbool(tagis(a, 4)) && mkbool(tagis(bb, 2))) || (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 4)))) {
+    return false;
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 8))) {
+    return mkbool(payload(a, 0) == payload(bb, 0)) || call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 8)) && mkbool(tagis(bb, 2))) {
+    return mkbool(payload(a, 0) == payload(bb, 0)) || call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 4)) && mkbool(tagis(bb, 4))) {
+    return call Rt.deepEq(a, bb);
+  }
+  if (mkbool(tagis(a, 10)) && mkbool(tagis(bb, 10))) {
+    return call Rt.deepEq(a, bb);
+  }
+  return mkbool(tagis(a, 5)) && mkbool(tagis(bb, 5));
 }
 
-// The {size, mode, mtimeMs, isDir, isFile} record — FIVE assoc pairs, field j
-// of the source at depth j, so the list is built right-to-left and the LAST
-// pair prepended is `size` (the source's first field).
-//
-// THE OFFSETS ARE THE U6 FIXTURE'S, not re-derived: mode @24 (byte), size @48,
-// mtim @88 (sec) and @96 (nsec) out of `struct Stat` above.  `statunit` is this
-// row's behavioural oracle — a wrong `size` offset breaks its `s12-ok`/`s8-ok`
-// lines and a wrong `mode` offset breaks `treg-ok`/`tdir-ok`, so the field
-// numbers are MEASURED by a green arm-B row, not just by this comment.
-defun Rt.hostStatRecord(hN : val, iN : val, stN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  *Stat st = [*Stat](payload(stN, 0));
-  word mode = st->mode;
-  word sz = st->size;
-  word ms = (st->mtim.sec * 1000) + (st->mtim.nsec / 1000000);
-  val isDir = mkbool((mode & 61440) == 16384);
-  val isFile = mkbool((mode & 61440) == 32768);
-  val fFile = call Rt.cons(call Rt.@p(call Rt.intern("isFile"), isFile), mknil);
-  val fDir = call Rt.cons(call Rt.@p(call Rt.intern("isDir"), isDir), fFile);
-  val fMtime = call Rt.cons(call Rt.@p(call Rt.intern("mtimeMs"), mknum(ms)), fDir);
-  val fMode = call Rt.cons(call Rt.@p(call Rt.intern("mode"), mknum(mode)), fMtime);
-  val fSize = call Rt.cons(call Rt.@p(call Rt.intern("size"), mknum(sz)), fMode);
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
-  vecstore(resAddr, 0, fSize);
-  return mknil;
+@!rec @!eqPtrFast
+defun Rt.=(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) == payload(bb, 0));
+  }
+  if (mkbool(tagis(a, 1)) && mkbool(tagis(bb, 1))) {
+    return mkbool(len32(a) == len32(bb)) && call Rt.bytesEqGo(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 2))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 3)) && mkbool(tagis(bb, 3))) {
+    return mkbool(payload32(a, 0) == payload32(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    return mkbool(fload(call Rt.asF(a)) f== fload(call Rt.asF(bb)));
+  }
+  if ((mkbool(tagis(a, 4)) && mkbool(tagis(bb, 2))) || (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 4)))) {
+    return false;
+  }
+  if (mkbool(tagis(a, 2)) && mkbool(tagis(bb, 8))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 8)) && mkbool(tagis(bb, 2))) {
+    return call Rt.symEq(a, bb, mknum(0));
+  }
+  if (mkbool(tagis(a, 4)) && mkbool(tagis(bb, 4))) {
+    return call Rt.deepEq(a, bb);
+  }
+  if (mkbool(tagis(a, 10)) && mkbool(tagis(bb, 10))) {
+    return call Rt.deepEq(a, bb);
+  }
+  return mkbool(tagis(a, 5)) && mkbool(tagis(bb, 5));
 }
 
-// ========================== THE STATE ------------------------------------
-// `hN` is the blob's ADDRESS boxed into a Value (`mknum(blob)`), and every
-// defun below unboxes it at the top (`payload(hN, 0)`) — the runtime's own
-// idiom (Rt.gcAlloc, Rt.vecStorePlain).  Indices are boxed the same way.  It is a
-// number Value, so it cannot be mistaken for a GC pointer and the collector
-// never touches it.
-//
-// Rt.hostInit — allocate and root the state, seed the model and the update
-// closure.  Returns mknum(blob).
-//
-// THE MALLOC SIZE IS ARITHMETIC, NOT `sizeof(struct Host)`: the blob's layout
-// is what TestMain RECOMPUTES from struct Host above, so a field added without
-// this line is a red row rather than a heap overflow.  The literal is
-// 8 (nslots) + 33031 x 40 (the slot array) + 6 x 8 (nevals..clrBase) +
-// 128 x 4224 (the eval table, sizeof(struct HostEv) = 528 words = 4224 bytes:
-// 4 + 512 + 1 + the 11-word effect union, 7D's HostEX growing it by `code`) +
-// 16 (7C's npoll and poll), i.e. 1861984 in stage 7D.
-//
-// THE SLOT ARRAY IS THE ONLY TERM THAT MOVES, and it moves as a FAMILY, not as
-// a literal: the array's element width comes from `struct Host`'s `slots` field,
-// which `Check` sizes as a WORD — 8 bytes at EVERY width, so this literal is
-// `33031 * 8` and NOT `33031 * VALBYTES` (which is 4 at the 4-byte width and is
-// the value unit, not the slot unit).  The size here, the five scratch-cell
-// addresses (`33026..33030`), the eval `base` slots and the task/result cells
-// are all that one stride.  The blob is 804992 bytes =
-// 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16 at BOTH widths, and
-// `128 * 4224` does not move: `struct HostEv` holds no `val` (its 256
-// `HostFrame`s are two WORDS each), so the eval table's stride is
-// width-independent.  Sizing the literal at the value unit would leave the
-// offsets `Check` writes into it past the block — see `struct Host`'s `slots`
-// field and the MEASURED trap it caused.
-//
-// THE fd TABLE IS A SECOND, SEPARATE ALLOCATION (7C) and it DOES use `sizeof`
-// — a fresh block has no established literal-and-pin discipline to inherit, and
-// `sizeof(HostPoll) * 8` cannot drift from the declaration the way a hand-added
-// byte count can.  258 x 8 bytes x 3 arrays, memset to zero: `hostAddPoll`
-// writes all three of `fd`/`events`/`revents` for an entry it registers, so the
-// zero is the property that a NEVER-REGISTERED cell can never be polled.
-// Rt.hostInit — allocate the host blob and its fd table, and NOTHING ELSE.
-//
-// THE SLOT-ARRAY ROOT AND THE TWO PROGRAM WORDS BELONG TO `Rt.hostRun`, and
-// that split is the fix for a MEASURED rooting defect, not tidying.  A root
-// pushed between `frame-enter` and `frame-leave` is truncated by that frame's
-// OWN leave (`Rt.frame-leave` -> `rootPopTo(hdr->wm)`, and `wm` is snapshotted
-// at enter, BEFORE the frame's own array push).  This defun is classified
-// ALLOCATING on the word arm — the `mknum(blob)` that closes it is a boxing
-// seat — so it HAS a frame there, and when the blob's root was pushed here
-// this defun's leave dropped it before the caller ever got the handle.  The
-// 33031-slot array is the ONLY root for every host-lane Value, so from that
-// moment on the whole host lane ran unrooted: MEASURED on the t7.elm andThen
-// churn, `slot[4]` held a live closure at QBE_HEAP_MB=512 and the churn's own
-// string text "1800x179" at QBE_HEAP_MB=64, at an UNCHANGED address (the block
-// was reclaimed and reused, the slot never updated).  `Rt.hostRun`'s frame
-// spans the whole run, so a root established there lives exactly as long as
-// the blob is used and its leave releases it.
-//
-// NOTHING IS STORED IN THE SLOTS HERE, which is the second half of the fix:
-// the `mknum` below still allocates (it is a boxing seat), and it must run
-// while the array is EMPTY — otherwise the window "values written, not yet
-// rooted" would span that allocation.
-defun Rt.hostInit(progAddrN : val) -> val {
-  word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16;
-  word blob = rawcall malloc(bytes);
-  rawcall memset(blob, 0, bytes);
-  *Host lp = [*Host](blob);
-  lp->nslots = 33031;
-  word pollBytes = sizeof(HostPoll) * 8;
-  word pp = rawcall malloc(pollBytes);
-  rawcall memset(pp, 0, pollBytes);
-  lp->npoll = 0;
-  lp->poll = pp;
-  return mknum(blob);
+defun Rt.asF(x : val) -> val {
+  if (mkbool(tagis(x, 12))) {
+    return x;
+  }
+  return mkflt(itof(payload(x, 0)));
 }
 
-// Rt.hostIsProgram — the Program predicate (the rt_is_program C seat's
-// vector[Program, m0, c0, update] whose head is the bare symbol 'Program'.
-defun Rt.hostIsProgram(vN : val) -> val {
-  if (tagis(vN, 10) == 0) {
-    return mkbool(0);
+defun Rt.toI32(x : val) -> val {
+  if (mkbool(tagis(x, 12))) {
+    return mknum(ftoi32(fload(x)));
   }
-  if (veclen(vN) != 4) {
-    return mkbool(0);
-  }
-  word d = vecbody(vN);
-  if (d == 0) {
-    return mkbool(0);
-  }
-  val head = vecload(d, 0);
-  if (tagis(head, 2) == 0) {
-    return mkbool(0);
-  }
-  return mkbool(call Rt.cStrEq(payload(head, 0), rawstr("Program")) != 0);
-}
-
-// Rt.hostArity — the EXPECTED VECTOR LENGTH of a Task ctor (len == ctor arity
-// + 1), or 0 for "not a Task ctor".  The Zig's taskArity, and the guard that
-// turns a malformed Task into a dropped evaluation instead of an
-// out-of-bounds read of its payload.
-//
-// DISPATCH IS ON CONTENT, NEVER ON A SYMBOL POINTER (plan §5.2, MEASURED):
-// LSymbol lowers a symbol literal to STATIC DATA, bypassing the interner, so
-// the interner's canonical-pointer property does not hold between a compiled
-// tag and an interned name — pointer equality would compare the tag against 20
-// interned names and never match.
-//
-// THE TAG'S NAME IS payload(tag, 0): a symbol Value is {tag=2, name pointer at
-// payload word 0} — MEASURED off the emitted IL for a ctor (`storew 2, %s3;
-// storel $d3, +8`, gc/types.zig's `sym: { name }`).  NOT word 1: nothing
-// writes word 1 of a symbol.
-defun Rt.hostArity(tagN : val) -> val {
-  word nm = payload(tagN, 0);
-  if (call Rt.cStrEq(nm, rawstr("TaskSucceed")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskFail")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskAndThen")) != 0) {
-    return mknum(3);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskOnError")) != 0) {
-    return mknum(3);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskWrite")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskReadLine")) != 0) {
-    return mknum(1);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskReadFile")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskWriteFile")) != 0) {
-    return mknum(3);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskExec")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGetenv")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskSetenv")) != 0) {
-    return mknum(3);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskCd")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGetcwd")) != 0) {
-    return mknum(1);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGetpid")) != 0) {
-    return mknum(1);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGlob")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskNow")) != 0) {
-    return mknum(1);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskSleep")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskQuit")) != 0) {
-    return mknum(1);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskListDir")) != 0) {
-    return mknum(2);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskStat")) != 0) {
-    return mknum(2);
+  if (mkbool(tagis(x, 0))) {
+    return x;
   }
   return mknum(0);
 }
 
-// ========================== THE APPLIER ==================================
-// Rt.apply-at — THE applier seat, and the ONE place the two APPLIER TRAPS
-// (plan §4.1) are handled:
+defun Rt.revGo(l : val, acc : val) -> val {
+  if (mkbool(tagis(l, 4))) {
+    return call Rt.revGo(vecload(vecbody(l), 1), call Rt.cons(vecload(vecbody(l), 0), acc));
+  }
+  return acc;
+}
+
+// THE TEXT PATH IS A BYTE BUFFER, NOT A CONS LIST (text-fix).  A string is
+// the runtime's native string (tag 1: bytes at payload word 0, length at
+// len32) everywhere the printer touches it: an integer's decimal text and a
+// symbol's name are written STRAIGHT into ONE `allocraw` buffer and wrapped
+// with `mkstr`, and Rt.cn2 concatenates two of them by copying two byte
+// ranges into one buffer of len(a)+len(b)+1.  MEASURED (handoff-prof-fixes-
+// result, handoff-osier-prof-result): the old shape built a cons cell PER
+// BYTE (Rt.dgs / Rt.nameBytes / Rt.bytesOf -> Rt.cons) and then walked that
+// list three more times (countL, appendL, fillGo) — 18-24% of the run in
+// libc memset (4.9e9 calls, 1.25 TB, mostly 64-511-byte blocks, i.e. the cons
+// cells) plus ~15% in the walks themselves.  THE RUNTIME SEMANTICS ARE
+// UNCHANGED: a string is still a `val` (tag 1 over a raw block), so the val
+// bridge rules and rooting are exactly as they were — the buffer is a raw
+// GC block, the string a value over it, and no printer ordering moves.
 //
-//   1. THE ENTRY IS Rt.callArity, NOT Rt.apply/Rt.applyGo.  (This was the
-//      pre-U3a reason: applyGo's saturated arm built a `:ret` TAIL and returned
-//      mknum(retbuf) — an UNFORCED tail, i.e. a heap address where a value is
-//      expected; the probe printed that address and SEGV'd.  U3a removed the
-//      `.tail` shape entirely, so the reason is now the SEAT and not the
-//      shape: Rt.callArity is the arity-dispatch seat this host is written
-//      against, and the shape it returns is `vecload(rt_callN(...), 0)` — a
-//      REAL value.  TestMain pins that `Rt.apply`/`Rt.applyGo` must not appear
-//      in the host's applier.)
-//   2. THE Disp's `arity` IS THE CLOSURE'S STATIC ARITY (wload(desc,1)), NOT
-//      `arity - rem`.  With `arity - rem` (0 for a global closure) the call
-//      passes zero args and returns garbage.  This is the silent-wrong.
-//   3. THE PARTIAL ARM (stage 7 O3-fix).  7A left it unported and LOUD: a
-//      closure arriving with `rem != arity` (napp != 0, i.e. something had
-//      already been applied) died naming the missing capture/args interleave.
-//      That guard is what the seed-built compiler now trips — MEASURED at O3's
-//      re-frozen seed, compiling one source: `arity=2 rem=1 nargs=1`, i.e. a
-//      SATURATED call on a HALF-APPLIED closure (not `nargs < rem`: the
-//      missing case was the interleave in the saturated arm).  All three
-//      nargs/rem shapes are now handled:
+// Rt.bytesToStr SURVIVES for the one caller whose INPUT REALLY IS a byte list
+// — Rt.shen.bytes->string, i.e. Shen's bytes->string — with its walkers
+// countL/countGo/fillGo.  Their depth was the LENGTH OF THE TEXT as a
+// build-up recursion: MEASURED 2026-10-19 from a crash stack, the seed-built
+// compiler printing ONE 26 KB emitted defun had 26 061 q_Rt.countL frames
+// live when it hit the guard page at the default 8 MiB (fillGo's 440-byte
+// frame reached the same wall at 64 MiB), and the printed corpus contains a
+// 672 628-byte defun.  Both are accumulators over `recur` — the tree's loop
+// idiom (Rt.gcEnvNum: state travels in the arguments) — so the walk costs
+// O(1) native stack at any text size.
+defun Rt.numText(n : val) -> val {
+  word nw = payload(n, 0);
+  if (nw == 0) {
+    word z = allocraw(2);
+    bytestore(z, 0, 48);
+    bytestore(z, 1, 0);
+    return mkstr(z, 1);
+  }
+  val cnt = call Rt.digitCount(mknum(nw), mknum(0));
+  word nd = payload(cnt, 0);
+  if (nw < 0) {
+    word ln = nd + 1;
+    word sb = allocraw(ln + 1);
+    bytestore(sb, 0, 45);
+    // `n`, NOT `mknum(nw)` (perf word-arm-area4).  Under the word arm a value
+    // outside i61 is BOXED, so `mknum(nw)` is an ALLOCATION — and it would run
+    // with `sb` (a raw byte pointer into a cell nothing can reach yet) live
+    // across it: the exact rawroot defect that cost 5699 of 6000 surviving
+    // strings in perf word-arm-rawroot.  `n` already holds nw and
+    // `Rt.numFill` reads it with `payload(m, 0)`, so passing the Value is the
+    // same number with no round-trip and no allocation.  THE VAL ARM KEEPS
+    // `mknum(nw)`: its emit is frozen (corpus 159/159 byte-identical) and there
+    // the round-trip allocates nothing.
+    call Rt.numFill(mknum(sb + ln - 1), n);
+    bytestore(sb, ln, 0);
+    return mkstr(sb, ln);
+  }
+  word bp = allocraw(nd + 1);
+  // `n` for `mknum(nw)`, for the reason stated at the negative branch above.
+  call Rt.numFill(mknum(bp + nd - 1), n);
+  bytestore(bp, nd, 0);
+  return mkstr(bp, nd);
+}
+
+// The decimal digit COUNT of n (`m / 10` truncates toward zero, so this
+// terminates on a negative m too and the magnitude is never negated — for
+// INT64_MIN `0 - m` would overflow).  :val params with `recur` and a `mknum`
+// per step, exactly like Rt.countGo: a `mknum` is a FRAME-SLOT box (a 40-byte
+// aggregate store through the destination slot), NOT a GC allocation, so this
+// defun is non-allocating and therefore FRAME-FREE — which is what makes it
+// safe to call with an unrooted raw buffer in hand.  (A WORD-ABI loop cannot
+// do this: `raw-abi self-tail arg 0 is not the param register a0` — the word
+// loop may only recur on its constant params, copyWords' malloc'd counter.)
+defun Rt.digitCount(m : val, i : val) -> val {
+  if (payload(m, 0) == 0) {
+    return i;
+  }
+  recur(mknum(payload(m, 0) / 10), mknum(payload(i, 0) + 1));
+}
+
+// The digits of m, written RIGHT-TO-LEFT from `p` — the backward fill
+// Rt.gcNum already does, so no index arithmetic and no second pass.
+// `d + neg * (0 - 2 * d)` is |d| without a branch (`d < 0` is a 0/1 word),
+// which keeps INT64_MIN's digits exact.  Non-allocating, frame-free: see
+// digitCount's note.
+defun Rt.numFill(p : val, m : val) -> val {
+  word q = payload(m, 0) / 10;
+  word d = payload(m, 0) - q * 10;
+  word neg = d < 0;
+  bytestore(payload(p, 0), 0, 48 + d + neg * (0 - 2 * d));
+  if (q == 0) {
+    return p;
+  }
+  recur(mknum(payload(p, 0) - 1), mknum(q));
+}
+
+defun Rt.bytesToStr(bs : val) -> val {
+  val count = call Rt.countL(bs);
+  word bufW = allocraw(payload(count, 0) + 1);
+  val bufN = mknum(bufW);
+  call Rt.fillGo(bs, bufN, mknum(0));
+  return mkstr(bufW, payload(count, 0));
+}
+
+defun Rt.countL(l : val) -> val {
+  return call Rt.countGo(l, mknum(0));
+}
+
+defun Rt.countGo(l : val, n : val) -> val {
+  if (mkbool(tagis(l, 5))) {
+    return n;
+  } else {
+    recur(vecload(vecbody(l), 1), mknum(payload(n, 0) + 1));
+  }
+}
+
+defun Rt.fillGo(l : val, bufN : val, i : val) -> val {
+  if (mkbool(tagis(l, 5))) {
+    return mknil;
+  }
+  bytestore(payload(bufN, 0), payload(i, 0), payload(vecload(vecbody(l), 0), 0));
+  recur(vecload(vecbody(l), 1), bufN, mknum(payload(i, 0) + 1));
+}
+
+// THE WORD-ARM TWINS (perf word-arm-area3rt).  The cons cell IS its two body
+// words: `Rt.allocCons` allocates code 4 with count 2 (32 B, header included)
+// and returns the BODY, the two elements are stored INLINE, and the Value word
+// is `body OR ...001`.
 //
-//        nargs < rem   PARTIAL: hand the same (state, closure) pair to
-//                      Rt.applyPartGo — the ONE source of the interleave,
-//                      shared with applyGo/applyTailGo's own partial arms, so
-//                      the host and the generated-code route cannot drift.
-//        nargs > rem   OVER-APPLIED: apply the first `rem` through THIS seat
-//                      (a recursive call, so it lands in one of the other two
-//                      arms) and `recur` on the result with the rest.  `rem`
-//                      is at least 1 or the loop makes no progress, so a grand
-//                      total application of an ALREADY fully applied closure
-//                      (rem == 0) still DIES — loudly, and it cannot arise
-//                      from compiled code (a closure is built with rem ==
-//                      arity and saturation returns a VALUE, so no rem == 0
-//                      closure ever survives as a value).
-//        nargs == rem  SATURATED: `napp == 0` is the 7A path (a Disp, the full
-//                      static arity, Rt.callArity).  `napp > 0` is the arm
-//                      that was missing: the params are the applied cells
-//                      then the new args, which is exactly rt_call2r's
-//                      two-range bridge (the same call applyGo's saturated
-//                      arm makes, and NOT Rt.apply/Rt.applyGo — trap 1).
+// THE @consArr FUSION FLAG IS ABSENT HERE ON PURPOSE.  On the val arm the flag
+// picks between "payload word 0 = &pair[0], word 1 unwritten" and "two interior
+// pointers", i.e. between two ways of reaching a SEPARATE pair.  Inline, the
+// pair is the cell, so there is one shape and nothing to fuse — the flag keeps
+// its two defuns only because the flag is a build knob both arms must accept.
+@consArr
+defun Rt.cons(car : val, cdr : val) -> val {
+  return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 7, this constructor.
+    val censSeat7 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(7), mknum(32)) : mknil;
+    word pair = vecbody(call Rt.allocCons(mknum(0)));
+    vecstore(pair, 0, car);
+    vecstore(pair, 1, cdr);
+    return mkval(4, pair);
+  };
+}
+
+@!consArr
+defun Rt.cons(car : val, cdr : val) -> val {
+  return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 7, this constructor.
+    val censSeat7 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(7), mknum(32)) : mknil;
+    word pair = vecbody(call Rt.allocCons(mknum(0)));
+    vecstore(pair, 0, car);
+    vecstore(pair, 1, cdr);
+    return mkval(4, pair);
+  };
+}
+
+// THE WORD-ARM TWINS OF THE TUPLE PRIM (perf word-arm-hostpath), and they are
+// `Rt.cons`'s twins VERBATIM because `Rt.@p`'s val body is `Rt.cons`'s val body
+// verbatim — the two defuns are the same constructor under two names (`@p` is
+// the pair the host's record builder uses: `Rt.hostStatRecord` conses
+// `@p(intern("size"), v)`).  `Rt.cons` was twinned by perf word-arm-area3rt and
+// THIS ONE WAS MISSED, which is the sibling-armed shape: a fix applied to one
+// of two identical bodies leaves the other silently on the old arm.
 //
-// THE TWO DIE MESSAGES 7A KEPT FOR THE UNPORTED CASES ARE GONE BECAUSE THE
-// CASES ARE PORTED, not because they were reworded: `a partially applied
-// closure reached the applier` and `the applier was handed a different number
-// of arguments than the closure's arity` described states that are now normal
-// input.  What remains dies by name: the non-function value, a half-applied
-// closure with no env (the runtime's own message, same condition as applyGo's
-// saturated arm), and the rem == 0 over-application above.
+// WHAT THE OMISSION DID, MEASURED rather than argued: `allocvec(2)` on this arm
+// allocates a RAW block (code 1), so `mkval(4, ..)` tagged a cell whose HEADER
+// KIND is 1 — a pair that answers `tagis(pair, 4)` FALSE.  `Rt.assocGo` guards
+// its pair test on exactly that, so every host-built record read answered NIL,
+// and `Rt.snd(nil)` then refused BY NAME ("element base of a word that is
+// neither a fixnum nor a heap object").  It is the first defect the host path
+// could reach only once it RAN: `Io.stat` + one field read is the minimal
+// reproducer, and it is why `dirunit`/`statplus`/`statunit` refused after the
+// stride port landed while the other four host groups already agreed.
 //
-// `bufN` is the caller's argument area as a BOXED raw address: `nargs`
-// CONTIGUOUS Value cells that the caller keeps reachable from a registered
-// root (Rt.callArity needs buf + STRIDE*k, which is why a slice of the rooted
-// slot array IS the argument buffer — no copy, no second referee).  THE CELL
-// WIDTH IS THE LAYOUT'S (perf word-arm-hostpath): on the word arm these are
-// 8-byte cells, so the over-applied arm's `recur` steps by 8 and `Rt.callArity`
-// reads argument k at `buf + 8k`.  This is the site the class was really about —
-// `buf` is a slice of `struct Host`'s slot array, so the applier and the blob
-// must agree on the stride or argument k is read from slot 5k.
-defun Rt.apply-at(cN : val, bufN : val, nargsN : val) -> val {
-  word buf = payload(bufN, 0);
-  word nargs = payload(nargsN, 0);
-  if (tagis(cN, 6) == 0) {
-    call Rt.dieErr(rawstr("host: apply of a non-function value"));
-    return mknil;
+// THE @consArr FUSION FLAG IS ABSENT FOR `Rt.cons`'s reason: inline, the pair
+// IS the cell, so there is one shape and nothing to fuse.
+@consArr
+defun Rt.@p(car : val, cdr : val) -> val {
+  return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 8, this constructor
+    // (`Rt.cons`'s twin — the host's pair builder, and its own static site).
+    val censSeat8 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(8), mknum(32)) : mknil;
+    word pair = vecbody(call Rt.allocCons(mknum(0)));
+    vecstore(pair, 0, car);
+    vecstore(pair, 1, cdr);
+    return mkval(4, pair);
+  };
+}
+
+@!consArr
+defun Rt.@p(car : val, cdr : val) -> val {
+  return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 8, this constructor
+    // (`Rt.cons`'s twin — the host's pair builder, and its own static site).
+    val censSeat8 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(8), mknum(32)) : mknil;
+    word pair = vecbody(call Rt.allocCons(mknum(0)));
+    vecstore(pair, 0, car);
+    vecstore(pair, 1, cdr);
+    return mkval(4, pair);
+  };
+}
+
+// THE CONCATENATION (text-fix): ONE buffer of len(a)+len(b)+1, TWO byte
+// copies, ZERO cons cells — where this used to be bytesOf -> appendL ->
+// bytesToStr, i.e. 2*(la+lb) cons cells plus four walks of the result.
+// `Rt.byteCopyGo` is the loop (3 :val params, the LEAN-ABI bound), and it
+// advances BOTH pointers, so the second copy starts at buf+la.
+defun Rt.cn2(x : val, y : val) -> val {
+  word lx = len32(x);
+  word ly = len32(y);
+  word buf = allocraw(lx + ly + 1);
+  call Rt.byteCopyGo(mknum(buf), mknum(payload(x, 0)), mknum(lx));
+  call Rt.byteCopyGo(mknum(buf + lx), mknum(payload(y, 0)), mknum(ly));
+  bytestore(buf, lx + ly, 0);
+  return mkstr(buf, lx + ly);
+}
+
+// n bytes from src to dst, both pointers advancing: the ONLY copy loop the
+// text path needs (cn2, joinFill, substring, symToStr).  Non-allocating and
+// therefore FRAME-FREE (a `mknum` is a frame-slot box, not a GC allocation —
+// see digitCount), which is what lets a caller hold a freshly `allocraw`'d
+// buffer across it: no safepoint, so nothing can scavenge the unrooted block
+// (the cStrFill lesson).
+//
+// THE LOOP WAS WORD-WIDE MID CODE (perf U2: 8 bytes a step while n >= 8, then
+// the byte tail) — a hand-written memcpy, MEASURED at 52.9% of the self-emit's
+// CPU.  It is now the libc routine itself (bulkmem), which is that same loop
+// taken to vector width; `memcpy` is not a GC safepoint either, so the
+// frame-free property and every caller's fresh-buffer assumption are unchanged.
+// The RETURN contract stands: the ADVANCED dst (dst+n), which joinFill threads
+// as its offset.
+defun Rt.byteCopyGo(dst : val, src : val, n : val) -> val {
+  word dw = payload(dst, 0);
+  word sw = payload(src, 0);
+  word cnt = payload(n, 0);
+  if (mkbool(cnt == 0)) {
+    return dst;
   }
-  word code = payload(cN, 0);
-  word arity = wload(code, 1) & (2147483647 * 2 + 1);
-  // THE FIFTH CLOSURE-COUNT SITE, and the one a four-site sweep misses: the
-  // HOST applier reads the same body word, so an unscaled read here makes
-  // `nargs > rem` true for every call and the over-applied arm walks the
-  // argument buffer at the wrong stride.
-  word rem = payload32(cN, 1) / 8;
-  if (nargs > rem) {
-    if (rem == 0) {
-      call Rt.dieErr(rawstr("host: the applier was handed more arguments than an already fully applied closure"));
-      return mknil;
+  rawcall memcpy(dw, sw, cnt);
+  return mknum(dw + cnt);
+}
+
+// THE LINEAR JOIN (perf U1): join a LIST OF STRINGS around a separator in
+// O(total) bytes — ONE length walk, ONE allocraw, ONE copy per piece into a
+// running offset.  The Prelude's `join` used to be a right fold of
+// String.append (Rt.cn2), which re-copies BOTH operands at every step: N
+// parts of total length L copy about L*N/2 bytes into N intermediate
+// buffers.  That is the quadratic emit the perf plan measured (byteCopyGo
+// 52.9% of the self-emit's CPU, the per-process fixed cost's dominant term).
+// Precedent: Rt.repeat's doubling rebuild (Rt.repGo), same class of fix.
+//
+// THE ELEMENTS ARE STRINGS.  The wrapper's scheme is String -> List String ->
+// String and the checker enforces it at every call site, so this walk reads
+// len32/payload directly instead of coercing through Rt.strOf: a coercion
+// ALLOCATES for a number, and an allocation between `allocraw` and the copies
+// would be a safepoint holding the buffer unrooted (the cStrFill lesson —
+// the same reason cn2 is safe today).
+//
+// Three val params per defun, the LEAN-ABI bound; the separator rides as a
+// param rather than needing a fourth slot.
+defun Rt.join(sep : val, strs : val) -> val {
+  word n = payload(call Rt.joinLen(sep, strs, mknum(0)), 0);
+  word buf = allocraw(n + 1);
+  bytestore(buf, n, 0);
+  call Rt.joinFill(strs, mknum(buf), sep);
+  return mkstr(buf, n);
+}
+
+// Pass 1: total = sum(len32(s)) + sepLen between neighbours.  The separator
+// goes only BETWEEN, never after the last — the tail test here is the
+// fold's `case rest of [] -> ""` arm, and it is why the accumulator can be a
+// single slot (a count-plus-length pair would need a fourth param).
+defun Rt.joinLen(sep : val, strs : val, acc : val) -> val {
+  if (mkbool(tagis(strs, 5))) {
+    return acc;
+  }
+  val s = vecload(vecbody(strs), 0);
+  val rest = vecload(vecbody(strs), 1);
+  if (mkbool(tagis(rest, 5))) {
+    recur(sep, rest, mknum(payload(acc, 0) + len32(s)));
+  }
+  recur(sep, rest, mknum(payload(acc, 0) + len32(s) + len32(sep)));
+}
+
+// Pass 2: copy each piece at the running offset.  byteCopyGo RETURNS the
+// advanced dst pointer, so the offset threads through the return value and
+// this defun needs no fourth slot.  Frame-free (byteCopyGo and the mknum
+// boxes allocate nothing), so the caller's fresh buffer is safe across it.
+defun Rt.joinFill(strs : val, dstN : val, sep : val) -> val {
+  if (mkbool(tagis(strs, 5))) {
+    return dstN;
+  }
+  val s = vecload(vecbody(strs), 0);
+  val rest = vecload(vecbody(strs), 1);
+  val p = call Rt.byteCopyGo(mknum(payload(dstN, 0)), mknum(payload(s, 0)), mknum(len32(s)));
+  if (mkbool(tagis(rest, 5))) {
+    return p;
+  }
+  val q = call Rt.byteCopyGo(p, mknum(payload(sep, 0)), mknum(len32(sep)));
+  recur(rest, q, sep);
+}
+
+// A symbol's name is a NUL-terminated C string (payload word 0); one buffer,
+// one length walk, one copy.  The arity dropped to 1 with the cons list it
+// used to thread its index through.
+defun Rt.symToStr(s : val) -> val {
+  val len = call Rt.cStrLenGo(mknum(payload(s, 0)), mknum(0));
+  word n = payload(len, 0);
+  word buf = allocraw(n + 1);
+  call Rt.byteCopyGo(mknum(buf), mknum(payload(s, 0)), mknum(n));
+  bytestore(buf, n, 0);
+  return mkstr(buf, n);
+}
+
+defun Rt.strOf(x : val) -> val {
+  if (mkbool(tagis(x, 1))) {
+    return x;
+  }
+  if (mkbool(tagis(x, 0))) {
+    return call Rt.numText(x);
+  }
+  if (mkbool(tagis(x, 2))) {
+    return call Rt.symToStr(x);
+  }
+  if (mkbool(tagis(x, 3))) {
+    if (mkbool(payload32(x, 0) != 0)) {
+      return "true";
     }
-    val f2 = call Rt.apply-at(cN, bufN, mknum(rem));
-    recur(f2, mknum(buf + rem * VALBYTES), mknum(nargs - rem));
-  } else {
-    if (nargs < rem) {
-      *ApplyState sp = rawcall malloc(32);
-      sp->args = buf;
-      sp->nargs = nargs;
-      sp->live = nargs;
-      sp->env = payload(cN, 2) - 1;
-      val p = call Rt.applyPartGo(mknum(sp), cN);
-      rawcall free(sp);
-      return p;
-    } else {
-      word napp = arity - rem;
-      if (napp > 0) {
-        word env = payload(cN, 2) - 1;
-        if (env == 0) {
-          call Rt.die(rawstr("qbe-rt: closure env missing for applied args"));
-          return mknil;
-        }
-        word r = aggcall val rawsym("rt_call2r")(wload(code, 0), env, napp, buf, rem);
-        return vecload(r, 0);
-      } else {
-        *Disp dp = rawcall malloc(32);
-        dp->fn = wload(code, 0);
-        dp->caps = payload(cN, 2) - 1;
-        dp->buf = buf;
-        dp->arity = arity;
-        val r = call Rt.callArity(mknum(dp));
-        rawcall free(dp);
-        return r;
-      }
+    return "false";
+  }
+  if (mkbool(tagis(x, 5))) {
+    return "[]";
+  }
+  return "[?]";
+}
+
+defun Rt.floatCopy(outN : val, bufN : val, i : val) -> val {
+  if (mkbool(payload(i, 0) < 0)) {
+    return mknil;
+  }
+  bytestore(payload(bufN, 0), payload(i, 0), byteload(payload(outN, 0) + 8, payload(i, 0)));
+  return call Rt.floatCopy(outN, bufN, mknum(payload(i, 0) - 1));
+}
+
+// ===== THE FLOAT PARSE (String.toFloat's conversion) =====
+// Rt.strToFloat: a decimal STRING Value -> the f64 libc's strtod produces.
+//
+// WHY LIBC AND NOT AN ELM DIGIT WALK: a correctly rounded decimal->binary
+// conversion needs more working precision than one f64 carries.  The Elm side
+// used to do it as ONE exact-operand division of an Int significand by a power
+// of ten, which is correctly rounded only while the significand fits 2^53 and
+// the power fits 2^22 — past that the Int shift WRAPPED and the answer was
+// garbage (MEASURED: "6.022e23" -> 6039713751687496000, "1e22" ->
+// 1864712049423024000, "5e-324" -> 0).  strtod is correctly rounded over the
+// whole range, and it is the SAME oracle the printer already round-trips
+// through (Rt.fShortest), so a printed float parses back to its own bits by
+// construction.
+//
+// THE GRAMMAR IS THE ELM SIDE'S: strtod accepts more than String.toFloat may
+// (leading whitespace, hex, "1.", a trailing "abc"), so Prelude.stringToFloat
+// validates the string FIRST and only a validated one reaches this seat — the
+// same trusted-body split as the `joinPrim` seat.
+//
+// THE COPY IS Rt.cStrFill's (len32 + the byte walk + the NUL), the established
+// path-copy shape (Rt.cd / Rt.getenv / Rt.open).  Nothing between allocraw and
+// strtod can collect — cStrFill and strtod are both allocation-free — so the
+// GC-heap buffer's address stays live across them.
+defun Rt.strToFloat(s : val) -> val {
+  word len = len32(s);
+  word buf = allocraw(len + 1);
+  call Rt.cStrFill(mknum(buf), s, mknum(0));
+  return mkflt(rawcall strtod(buf, 0));
+}
+
+// ===== THE FLOAT TEXT (ZIGHOST Z4a) =====
+// Rt.floatText: a float Value's PRINTED form — the retired Zig seat's contract
+// (values.floatText:254-268) rebuilt on libc's correctly-rounded formatter.
+//
+// WHY strfromd + strtod AND NOT A DIGIT ALGORITHM: the text is the SHORTEST
+// ROUND-TRIP representation (what Zig's `{d}` prints), so the digit count is a
+// PROPERTY of the value, not a fixed precision.  Rt.fShortest asks glibc for p
+// significant digits (p = 1..17, `%.{p-1}e`) and keeps the first p whose
+// strtod round-trip returns the SAME BITS — the standard shortest-repr
+// definition, with both directions delegated to a correctly-rounded libc.  17
+// is the guaranteed bound (no f64 needs more), so the loop terminates.
+//
+// THE RULES ON TOP, and where each is pinned by a committed golden:
+//   * NaN / Infinity / -Infinity spelled literally — float-nan (produced by
+//     0.0/0.0), float-infLit, float-negInfLit, float-infArith, float-fdivZero;
+//   * a ".0" suffix on an INTEGRAL expansion — float-lit (1.5? no: it has a
+//     dot) / float-tiny's neighbours: 12.0 (floatfun), 2.0 (floatlit),
+//     10000000000000000000000.0 (float-big);
+//   * THE EXPONENT SWITCH DOES NOT EXIST ON THIS TREE — MEASURED, and it
+//     refutes the zighost plan's "exponent switch at the JS thresholds 1e-7 /
+//     1e+22": Zig's `{d}` prints the full DECIMAL expansion, never an exponent
+//     form.  1e-7 prints 0.0000001 (float-tiny) and 1e22 prints
+//     10000000000000000000000.0 (float-big).  So this port has NO switch, and
+//     the comment in tools/qbe/qbe-check.sh and the fixture that say
+//     "exponential" are corrected in the same commit.
+//
+// THE 64-BYTE TRUNCATION IS PART OF THE CONTRACT, MEASURED, not an accident to
+// be tidied away: the retired seat's buffer is 64 bytes, its `{d}` call FAILS
+// for a longer expansion, and the bytes it leaves behind are the expansion
+// truncated at 64.  float-maxF (17 significant digits + 47 zeros = 64) and
+// float-denorm (0.0000…, 62 zeros) are exactly that, so the port truncates at
+// 64 too.  A longer buffer would print the CORRECT text and turn both goldens
+// red — the goldens are the specification here.
+//
+// THE SCRATCH is ONE malloc'd 136-byte cell, C-heap (invisible to the
+// collector), because the text is assembled byte by byte:
+//   +0   .. +63   the output text (the 64-byte truncation bound)
+//   +64  .. +71   the printf format ("%.16e" — built per call, p varies)
+//   +72  .. +111  strfromd's rendering (a %.16e of any f64 fits in 25 bytes)
+//   +112          neg  (0/1)   the sign, from the rendered text's leading '-'
+//   +120          p            the shortest round-trip digit count
+//   +128          e            the decimal exponent (value = 0.<p digits>e^e)
+// It is freed after the bytes are copied into the GC string.
+
+// Rt.fRender: render x at p significant digits into the scratch, and return
+// the RENDERING's address.  glibc's %.*e always emits exactly p digits (no
+// trailing zeros are possible at the SHORTEST p, or a smaller p would have
+// round-tripped), so the caller never has to count them.
+defun Rt.fRender(scratchN : val, pN : val, xN : val) -> val {
+  word s = payload(scratchN, 0);
+  word p = payload(pN, 0);
+  // THE PRECISION IS ONE OR TWO DIGITS.  `%.{p-1}e` needs p-1 decimals, and
+  // p-1 reaches 16 at the shortest-round-trip bound — so a single-byte format
+  // builder writes "%.@e" for every p >= 11 and glibc ABORTS on the invalid
+  // conversion (MEASURED: float-maxF and every other 17-digit value died with
+  // SIGABRT and no output, and the Z4a float matrix could not see it because
+  // the printer was still the Zig seat then — only the printer flip routes a
+  // printed float through THIS formatter).  The bytes are written
+  // unconditionally at fixed offsets, with the 'e'/NUL position conditional.
+  word d = p - 1;
+  word two = payload((d >= 10) ? mknum(1) : mknum(0), 0);
+  word fmt = s + 64;
+  bytestore(fmt, 0, 37);
+  bytestore(fmt, 1, 46);
+  bytestore(fmt, 2, payload((two != 0) ? mknum(48 + d / 10) : mknum(48 + d), 0));
+  bytestore(fmt, 3, payload((two != 0) ? mknum(48 + d - (d / 10) * 10) : mknum(101), 0));
+  bytestore(fmt, 4, payload((two != 0) ? mknum(101) : mknum(0), 0));
+  bytestore(fmt, 5, 0);
+  word n = rawcall strfromd(s + 72, 40, fmt, fload(xN));
+  return mknum(s + 72);
+}
+
+// Rt.fShortest: the shortest-round-trip search.  Each arm leaves its OWN
+// rendering in the scratch, so the LAST one (the winner) is the one the caller
+// reads — no second render.  A NON-FINITE value returns p = 0 (see the arm's
+// comment): glibc renders it as "nan"/"inf"/"-nan"/"-inf", which no round-trip
+// search can converge on, and the first letter is the test.
+defun Rt.fShortest(scratchN : val, pN : val, xN : val) -> val {
+  word src = payload(call Rt.fRender(scratchN, pN, xN), 0);
+  // NON-FINITE FIRST, by the RENDERING's first letter ('n' or 'i', after an
+  // optional '-').  This replaced a bit test on the value that was WRONG in a
+  // way only a golden could show: `0.0 / 0.0` on this backend produces a NaN
+  // with the SIGN BIT SET, and the exponent field read by signed division
+  // (bits / 2^52) truncates toward zero for a negative word — so the seat
+  // missed its own NaN arm and rendered "-n.0" (MEASURED: midgc-str printed
+  // 0 instead of 100).  The text cannot lie about which of the four
+  // non-finite spellings it is.
+  word c0 = byteload(src, 0);
+  word c = payload((c0 == 45) ? mknum(byteload(src, 1)) : mknum(c0), 0);
+  if (mkbool(c == 110) || mkbool(c == 105)) {
+    return mknum(0);
+  }
+  word back = payload(mkflt(rawcall strtod(src, 0)), 0);
+  if (mkbool(back == payload(xN, 0))) {
+    return pN;
+  }
+  return call Rt.fShortest(scratchN, mknum(payload(pN, 0) + 1), xN);
+}
+
+// Rt.fExpAt: the index just past the rendering's 'e'.  A SCAN, not arithmetic:
+// `%.0e` emits NO decimal point ("1e-07") while `%.2e` does ("4.25e+01"), so
+// the 'e' is not at a fixed offset — MEASURED: computing it as sign+p+1 put
+// the exponent reader on the '+' for every p >= 2 and on a digit for p == 1,
+// which is what turned 42.5 into 0.0000…0.
+defun Rt.fExpAt(srcN : val, iN : val) -> val {
+  word src = payload(srcN, 0);
+  word i = payload(iN, 0);
+  word c = byteload(src, i);
+  if (mkbool(c == 0)) {
+    return mknum(i);
+  }
+  if (mkbool(c == 101)) {
+    return mknum(i + 1);
+  }
+  return call Rt.fExpAt(mknum(src), mknum(i + 1));
+}
+
+// Rt.fExpGo: the decimal exponent, read from the SIGN onward (`+` and `-` both
+// occur; the digits accumulate left to right).
+defun Rt.fExpGo(srcN : val, iN : val, accN : val) -> val {
+  word src = payload(srcN, 0);
+  word i = payload(iN, 0);
+  word c = byteload(src, i);
+  if (mkbool(c == 0)) {
+    return accN;
+  }
+  if (mkbool(c == 45)) {
+    return mknum(0 - payload(call Rt.fExpGo(mknum(src), mknum(i + 1), accN), 0));
+  }
+  if (mkbool(c == 43)) {
+    return call Rt.fExpGo(mknum(src), mknum(i + 1), accN);
+  }
+  return call Rt.fExpGo(mknum(src), mknum(i + 1), mknum(payload(accN, 0) * 10 + (c - 48)));
+}
+
+// Rt.fDigit: digit k of the rendering.  Digit 0 sits at the rendering's start
+// (after the sign), digit k>0 one byte later because of the '.' — so the byte
+// offset is k for 0 and k+1 for the rest.
+defun Rt.fDigit(srcN : val, idxN : val, negN : val) -> val {
+  word idx = payload(idxN, 0);
+  word off = payload((idx == 0) ? mknum(0) : mknum(idx + 1), 0);
+  return mknum(byteload(payload(srcN, 0), payload(negN, 0) + off));
+}
+
+// Rt.fEmitByte: byte j of the DECIMAL EXPANSION — a pure function of j, so the
+// writer below needs no state but the scratch's three meta words.  `lead` is
+// the number of integer digits (exponent + 1):
+//   lead >= p   all-integer: the digits, then zeros out to `lead`
+//   0 < lead < p  digits[0..lead] '.' digits[lead..p]
+//   lead <= 0    "0." then (-lead) zeros then every digit
+defun Rt.fEmitByte(scratchN : val, jN : val) -> val {
+  word s = payload(scratchN, 0);
+  word j = payload(jN, 0);
+  word neg = wload(s, 14);
+  word p = wload(s, 15);
+  word e = wload(s, 16);
+  word lead = e + 1;
+  word src = s + 72;
+  if (mkbool(neg != 0) && mkbool(j == 0)) {
+    return mknum(45);
+  }
+  word k = j - neg;
+  if (mkbool(lead >= p)) {
+    if (mkbool(k < p)) {
+      return call Rt.fDigit(mknum(src), mknum(k), mknum(neg));
     }
+    return mknum(48);
   }
-}
-
-// Rt.hostCall — the host-side wrapper: apply `contAddr`'s closure to the
-// argument area (SCR_A0 ..) and leave the value in SCR_RES.  Two stages
-// because the RESULT must land in a ROOTED cell before anything else can
-// allocate; `r` is a frame binder (a root) and the store right after the call
-// is the only thing that reads it.
-defun Rt.hostCall(hN : val, contAddrN : val, nargsN : val) -> val {
-  word h = payload(hN, 0);
-  val r = call Rt.apply-at(vecload(vecbody(contAddrN), 0), mknum(h + 8 + (33027 * 8)), nargsN);
-  vecstore(h + 8 + (33029 * 8), 0, r);
-  return mknil;
-}
-
-// ========================== THE EVAL TABLE ===============================
-// Rt.hostClearGo — nil SCR_* .. `clrBase + 257`.  A loop cursor LIVES IN
-// MEMORY (`lp->clr`): a self-tail `recur` may only hand its params back
-// unchanged, so an incrementing counter cannot be a parameter here.
-defun Rt.hostClearGo(hN : val) -> val {
-  word h = payload(hN, 0);
-  *Host lp = [*Host](h);
-  if (lp->clr >= 258) {
-    return mknil;
-  } else {
-    vecstore(h + 8 + ((lp->clrBase + lp->clr) * 8), 0, mknil);
-    lp->clr = lp->clr + 1;
-    recur(hN);
-  }
-}
-defun Rt.hostClearFrom(hN : val, baseN : val) -> val {
-  word h = payload(hN, 0);
-  *Host lp = [*Host](h);
-  lp->clrBase = payload(baseN, 0);
-  lp->clr = 0;
-  return call Rt.hostClearGo(hN);
-}
-
-// Rt.hostDeactivate — the Zig's deactivate: drop the evaluation, release every
-// slot of its block (the array is permanently rooted, so a stale Value there
-// would keep dead closures alive for the whole run) and forget the effect.
-defun Rt.hostDeactivate(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  lp->evals[i].active = 0;
-  lp->nactive = lp->nactive - 1;
-  lp->evals[i].nframes = 0;
-  lp->evals[i].etag = 0;
-  return call Rt.hostClearFrom(hN, mknum(2 + (i * 258)));
-}
-
-// Rt.hostSpawnAt — put `taskAddr`'s task into eval i's block.  `gen` is the
-// LOGICAL-eval token (the Zig's generation counter): it is bumped on every
-// spawn into this slot, and hostStepGo keeps stepping only while it is
-// unchanged — a deliver() can free this slot and spawn a NEW evaluation into
-// it, which the loop must not step under the stale one's state.
-defun Rt.hostSpawnAt(hN : val, taskAddrN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word taskAddr = payload(taskAddrN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word base = 2 + (i * 258);
-  lp->evals[i].active = 1;
-  lp->evals[i].base = base;
-  lp->evals[i].gen = lp->evals[i].gen + 1;
-  lp->evals[i].nframes = 0;
-  lp->evals[i].etag = 0;
-  lp->nactive = lp->nactive + 1;
-  call Rt.hostClearFrom(hN, mknum(base));
-  vecstore(h + 8 + (base * 8), 0, vecload(taskAddr, 0));
-  return mknil;
-}
-
-// Rt.hostSpawnFind — first INACTIVE slot (the Zig's first-inactive reuse), or
-// append.  `i` advances as a VALUE param: this is a short scan and a self-tail
-// `recur` on a changed Value is the runtime's own loop shape (Rt.applyTailGo).
-defun Rt.hostSpawnFind(hN : val, taskAddrN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (i >= lp->nevals) {
-    if (lp->nevals >= 128) {
-      call Rt.dieErr(rawstr("host: more than 128 concurrent evaluations"));
-      return mknil;
-    } else {
-      lp->nevals = lp->nevals + 1;
-      return call Rt.hostSpawnAt(hN, taskAddrN, iN);
+  if (mkbool(lead > 0)) {
+    if (mkbool(k < lead)) {
+      return call Rt.fDigit(mknum(src), mknum(k), mknum(neg));
     }
-  } else {
-    if (lp->evals[i].active != 0) {
-      recur(hN, taskAddrN, mknum(i + 1));
-    } else {
-      return call Rt.hostSpawnAt(hN, taskAddrN, iN);
+    if (mkbool(k == lead)) {
+      return mknum(46);
     }
+    return call Rt.fDigit(mknum(src), mknum(k - 1), mknum(neg));
   }
-}
-defun Rt.hostSpawn(hN : val, taskAddrN : val) -> val {
-  return call Rt.hostSpawnFind(hN, taskAddrN, mknum(0));
+  if (mkbool(k == 0)) {
+    return mknum(48);
+  }
+  if (mkbool(k == 1)) {
+    return mknum(46);
+  }
+  if (mkbool(k < 2 + (0 - lead))) {
+    return mknum(48);
+  }
+  return call Rt.fDigit(mknum(src), mknum(k - 2 + lead), mknum(neg));
 }
 
-// Rt.hostSpawnFromCmd — one evaluation per Task in a Cmd (a cons list of
-// Tasks, nil-terminated).  ALLOCATION-FREE apart from the boxed index, so the
-// list's interior pointers stay valid throughout; the cursor is a ROOTED slot
-// (SCR_CUR), and the task is staged into SCR_TMP before the spawn so the
-// cons cell is never the thing the block clear walks over.
-defun Rt.hostSpawnFromCmd(hN : val, curAddrN : val) -> val {
-  word h = payload(hN, 0);
-  word curAddr = payload(curAddrN, 0);
-  val cur = vecload(curAddr, 0);
-  if (tagis(cur, 4) == 0) {
+// Rt.fEmit: write the expansion into the scratch's output area, byte by byte,
+// and return the byte count — TRUNCATED at the 64-byte bound the goldens pin.
+defun Rt.fEmit(scratchN : val, jN : val) -> val {
+  word s = payload(scratchN, 0);
+  word j = payload(jN, 0);
+  word neg = wload(s, 14);
+  word p = wload(s, 15);
+  word e = wload(s, 16);
+  word lead = e + 1;
+  word rest = payload((lead > 0) ? mknum(p + 1) : mknum(2 + (0 - lead) + p), 0);
+  word totalU = payload((lead >= p) ? mknum(lead) : mknum(rest), 0);
+  word total = neg + totalU;
+  word bound = payload((total > 64) ? mknum(64) : mknum(total), 0);
+  if (mkbool(j >= bound)) {
+    return mknum(bound);
+  }
+  bytestore(s, j, payload(call Rt.fEmitByte(scratchN, mknum(j)), 0));
+  return call Rt.fEmit(scratchN, mknum(j + 1));
+}
+
+defun Rt.floatText(xN : val) -> val {
+  word s = rawcall malloc(136);
+  word p = payload(call Rt.fShortest(mknum(s), mknum(1), xN), 0);
+  if (mkbool(p == 0)) {
+    // NON-FINITE (Rt.fShortest's own test, on the rendering): 'n' is NaN, 'i'
+    // is an infinity, and the sign is the rendering's leading '-'.
+    word c0 = byteload(s + 72, 0);
+    word nneg = payload((c0 == 45) ? mknum(1) : mknum(0), 0);
+    word c = payload((c0 == 45) ? mknum(byteload(s + 72, 1)) : mknum(c0), 0);
+    rawcall free(s);
+    if (mkbool(c == 110)) {
+      return "NaN";
+    }
+    return (nneg != 0) ? "-Infinity" : "Infinity";
+  }
+  // The sign comes from the RENDERING, not from the bit test: it is what the
+  // text carries, and -0.0 must print "-0.0" (float-negZeroInv's sibling).
+  word src = s + 72;
+  word sneg = payload((byteload(src, 0) == 45) ? mknum(1) : mknum(0), 0);
+  word e = payload(call Rt.fExpGo(mknum(src), call Rt.fExpAt(mknum(src), mknum(0)), mknum(0)), 0);
+  wstore(s, 14, sneg);
+  wstore(s, 15, p);
+  wstore(s, 16, e);
+  word n = payload(call Rt.fEmit(mknum(s), mknum(0)), 0);
+  // THE ".0" RULE: an all-integer expansion carries no '.', and the suffix is
+  // written only when the seat's own bound allows it (n + 2 <= 64).  Both
+  // bytes are stored unconditionally — past the text they are inside the
+  // scratch and unread — and the LENGTH is the conditional value.
+  bytestore(s, n, 46);
+  bytestore(s, n + 1, 48);
+  word lead = e + 1;
+  word dot = payload((mkbool(lead >= p) && mkbool(n + 2 <= 64)) ? mknum(n + 2) : mknum(n), 0);
+  word out = allocraw(dot);
+  call Rt.copyWords(out, s, (dot + 7) / 8);
+  rawcall free(s);
+  return mkstr(out, dot);
+}
+
+// ===== THE PRINTER (ZIGHOST Z4b) =====
+// Rt.printValue: the driver's output walk — values.printValue:272-319 (C:
+// zincvm.c:383-404), tag for tag, into ONE malloc'd grow-by-doubling buffer
+// that is written to stdout in a single call and then newline-terminated.
+//
+// THE CONTRACT, and why it is byte-exact rather than "close": EVERY golden in
+// this repo is the program's printed output, so this walk IS the corpus oracle.
+// The shapes, each the reference's:
+//   number   the decimal (Rt.numText — the same i64 text primStr printed)
+//   string   "…" with the RAW bytes (no escaping — the reference does not escape)
+//   symbol   the name, unquoted (a NUL-terminated C string: payload word 0)
+//   boolean  true / false
+//   cons     [cons CAR . CDR], recursively
+//   record   [record v0 v1 …] — POSITIONAL, in canonical (sorted) order
+//   nil      []
+//   vector   [vector N]
+//   stream   [stream in|out]
+//   error    [error "message"]
+//   prim     [prim name]
+//   mark     mark
+//   float    Rt.floatText's text (Z4a — the ONE float formatter; this walk
+//            does not reimplement it)
+//   lambda   REFUSED BY NAME.  The reference prints "[lambda {code} {code_len}
+//            env={env} {env_len}]" — two POINTER VALUES in the text, so no
+//            golden could pin it and no port could reproduce it.  A program
+//            whose printed result is a closure gets a named fatal instead of an
+//            address that differs every run.
+// Anything else (tag 13, which the collector's own walks also treat as
+// unknown) is refused by name too.
+//
+// THE BUFFER is a {buf, len, cap} state block (malloc'd, 32 bytes) so the walk
+// needs no mutable globals: Rt.pvByte/pvN/pvS/pvZ append, Rt.pvNeed doubles
+// through Rt.copyWords, and the whole thing is freed after the write.  The walk
+// is FRAMED (a val defun): every numText/floatText call is a GC allocation and
+// the Value being printed must stay rooted across it.
+defun Rt.pvNeed(stN : val, needN : val) -> val {
+  word st = payload(stN, 0);
+  word len = wload(st, 1);
+  word cap = wload(st, 2);
+  if (mkbool(len + payload(needN, 0) <= cap)) {
+    return mknum(0);
+  }
+  word nc = payload((cap == 0) ? mknum(256) : mknum(cap * 2), 0);
+  word nb = rawcall malloc(nc);
+  word old = wload(st, 0);
+  call Rt.copyWords(nb, old, (len + 7) / 8);
+  val freed = if (old != 0) {
+    rawcall free(old);
     return mknil;
   } else {
-    vecstore(h + 8 + (33030 * 8), 0, vecload(vecbody(cur), 0));
-    vecstore(curAddr, 0, vecload(vecbody(cur), 1));
-    call Rt.hostSpawn(hN, mknum(h + 8 + (33030 * 8)));
-    recur(hN, curAddrN);
-  }
+    return mknil;
+  };
+  wstore(st, 0, nb);
+  wstore(st, 2, nc);
+  return call Rt.pvNeed(stN, needN);
 }
 
-// ========================== THE CEK CORE =================================
-// Rt.hostPushFrame — push a continuation frame.  The Zig took the closure as
-// an argument; here the DISPATCH stages it into SCR_TMP first (three params is
-// the whole register budget, and `kind` is one of them).
-defun Rt.hostPushFrame(hN : val, iN : val, kindN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word kind = payload(kindN, 0);
-  *Host lp = [*Host](h);
-  word n = lp->evals[i].nframes;
-  if (n >= 256) {
-    call Rt.dieErr(rawstr("host: continuation stack overflow (256 frames)"));
-    return mknil;
-  } else {
-    word slot = lp->evals[i].base + 2 + n;
-    lp->evals[i].frames[n].kind = kind;
-    lp->evals[i].frames[n].cont = slot;
-    lp->evals[i].nframes = n + 1;
-    vecstore(h + 8 + (slot * 8), 0, vecload(h + 8 + (33030 * 8), 0));
-    return mknil;
-  }
+defun Rt.pvN(stN : val, pN : val, nN : val) -> val {
+  word n = payload(nN, 0);
+  word grown = payload(call Rt.pvNeed(stN, mknum(n)), 0);
+  word st = payload(stN, 0);
+  word len = wload(st, 1);
+  call Rt.byteCopyGo(mknum(wload(st, 0) + len), mknum(payload(pN, 0)), mknum(n));
+  wstore(st, 1, len + n);
+  return mknum(0);
 }
 
-// Rt.hostDispatch — ONE step of one evaluation: the Zig's stepEval's 89-line
-// dispatch chain, ctor for ctor.  `task` is the eval's task slot (read FRESH
-// every step, and the slot is a ROOT, so `task` survives anything the arms do).
-defun Rt.hostDispatch(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
+defun Rt.pvByte(stN : val, cN : val) -> val {
+  word grown = payload(call Rt.pvNeed(stN, mknum(1)), 0);
+  word st = payload(stN, 0);
+  word len = wload(st, 1);
+  bytestore(wload(st, 0), len, payload(cN, 0));
+  wstore(st, 1, len + 1);
+  return mknum(0);
+}
+
+// a NUL-terminated C string (a symbol's, a prim's, an error's message, or a
+// static piece like "[cons ")
+defun Rt.pvZ(stN : val, pN : val) -> val {
+  val ln = call Rt.cStrLenGo(mknum(payload(pN, 0)), mknum(0));
+  return call Rt.pvN(stN, mknum(payload(pN, 0)), ln);
+}
+
+// a Mid string Value's bytes (data at payload word 0, length at word 1's low half)
+defun Rt.pvS(stN : val, vN : val) -> val {
+  return call Rt.pvN(stN, mknum(payload(vN, 0)), mknum(payload32(vN, 1)));
+}
+
+defun Rt.pvRec(stN : val, vN : val, iN : val) -> val {
   word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  word base = lp->evals[i].base;
-  word taskAddr = h + 8 + (base * 8);
-  word resAddr = taskAddr + 8;
-  val task = vecload(taskAddr, 0);
-  if (tagis(task, 10) == 0) {
-    return call Rt.hostDeactivate(hN, iN);
-  }
-  word len = veclen(task);
-  if (len < 1) {
-    return call Rt.hostDeactivate(hN, iN);
-  }
-  val tag = vecload(vecbody(task), 0);
-  if (tagis(tag, 2) == 0) {
-    return call Rt.hostDeactivate(hN, iN);
-  }
-  word nm = payload(tag, 0);
-  word want = payload(call Rt.hostArity(tag), 0);
-  if (mkbool(want != 0) && mkbool(len != want)) {
-    return call Rt.hostDeactivate(hN, iN);
-  }
-  // A FRESH data pointer: the arity probe above allocates (mknum), so a raw
-  // copy of the vector's data base taken before it is stale after it.
-  word tv = vecbody(task);
-  if (call Rt.cStrEq(nm, rawstr("TaskSucceed")) != 0) {
-    vecstore(resAddr, 0, vecload(tv, 1));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskFail")) != 0) {
-    vecstore(resAddr, 0, vecload(tv, 1));
-    return call Rt.hostCompleteErr(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskAndThen")) != 0) {
-    val cont = vecload(tv, 1);
-    val inner = vecload(tv, 2);
-    vecstore(h + 8 + (33030 * 8), 0, cont);
-    call Rt.hostPushFrame(hN, iN, mknum(0));
-    vecstore(taskAddr, 0, inner);
-    return mknil;
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskOnError")) != 0) {
-    val cont = vecload(tv, 1);
-    val inner = vecload(tv, 2);
-    vecstore(h + 8 + (33030 * 8), 0, cont);
-    call Rt.hostPushFrame(hN, iN, mknum(1));
-    vecstore(taskAddr, 0, inner);
-    return mknil;
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskWrite")) != 0) {
-    val s = vecload(tv, 1);
-    call Rt.hostWriteStr(mknum(1), s);
-    vecstore(resAddr, 0, mknil);
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskReadLine")) != 0) {
-    vecstore(resAddr, 0, call Rt.hostReadLine(mknil));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  // TaskReadFile SUSPENDS unless the file drains to EOF at once (a regular file
-  // always does; a pipe does not).  The leaf owns etag/complete from here.
-  if (call Rt.cStrEq(nm, rawstr("TaskReadFile")) != 0) {
-    val path = vecload(tv, 1);
-    return call Rt.hostLeafReadFile(hN, iN, path);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskWriteFile")) != 0) {
-    val path = vecload(tv, 1);
-    val contents = vecload(tv, 2);
-    call Rt.hostWriteFileLeaf(path, contents);
-    vecstore(resAddr, 0, mknil);
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  // THE PRIM LEAVES: one `call` each — the Zig's leafPrim/runPrim/varray
-  // wrapper has no Mid counterpart (the prim IS a defun).  The argument is
-  // read out of the rooted slot BEFORE the call allocates.
-  if (call Rt.cStrEq(nm, rawstr("TaskGetenv")) != 0) {
-    val a = vecload(tv, 1);
-    vecstore(resAddr, 0, call Rt.getenv(a));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskSetenv")) != 0) {
-    val n2 = vecload(tv, 1);
-    val v2 = vecload(tv, 2);
-    vecstore(resAddr, 0, call Rt.setenv(n2, v2));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskCd")) != 0) {
-    val p3 = vecload(tv, 1);
-    vecstore(resAddr, 0, call Rt.cd(p3));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGetcwd")) != 0) {
-    vecstore(resAddr, 0, call Rt.getcwd(mknil));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGetpid")) != 0) {
-    vecstore(resAddr, 0, call Rt.getpid(mknil));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskGlob")) != 0) {
-    val g1 = vecload(tv, 1);
-    vecstore(resAddr, 0, call Rt.glob(g1));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskNow")) != 0) {
-    vecstore(resAddr, 0, call Rt.hostNowMs(mknil));
-    return call Rt.hostCompleteOk(hN, iN);
-  }
-  // TaskSleep SUSPENDS: record the absolute deadline, leave the eval ACTIVE
-  // with etag = 3 and complete NOTHING — hostStepAllGo skips it from here on
-  // and the driver's flush wakes it (hostFlushExpiredSleeps -> sleepComplete).
-  if (call Rt.cStrEq(nm, rawstr("TaskSleep")) != 0) {
-    word ms = payload(vecload(tv, 1), 0);
-    word now = payload(call Rt.hostNowMs(mknil), 0);
-    lp->evals[i].etag = 3;
-    lp->evals[i].sl.deadline = now + ms;
-    return mknil;
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskExec")) != 0) {
-    val plan = vecload(tv, 1);
-    return call Rt.hostLeafExec(hN, iN, plan);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskQuit")) != 0) {
-    lp->quit = 1;
-    return call Rt.hostDeactivate(hN, iN);
-  }
-  // 7E's TWO — the last leaves.  Both are SYNCHRONOUS, so both own the
-  // completion from their leaf (the readFile/exec pattern, minus the etag: a
-  // directory walk and an fstatat never suspend).
-  if (call Rt.cStrEq(nm, rawstr("TaskListDir")) != 0) {
-    val dp = vecload(tv, 1);
-    return call Rt.hostLeafListDir(hN, iN, dp);
-  }
-  if (call Rt.cStrEq(nm, rawstr("TaskStat")) != 0) {
-    val sp = vecload(tv, 1);
-    return call Rt.hostLeafStat(hN, iN, sp);
-  }
-  // THE UNPORTED SET IS EMPTY (stage 7E — this unit's headline): every one of
-  // Runtime.elm's TWENTY Task constructors has a real arm above, so NO porting
-  // gate is left and the string "unported" appears nowhere in this file.
+  // `reclen` IS `payload32(v, 1) * (1 - tagis(v, nil))` — the nil factor exists
+  // because a `{}` literal's payload words are unzeroed.  pvRec only ever sees a
+  // record (pvV dispatches on tag 14), so on the VAL arm the factor is 1 and the
+  // read is unchanged; the WORD arm must read the HEADER's count instead
+  // (perf word-arm-area3rt), and `reclen` is a payload read.
   //
-  // WHAT SURVIVES HERE IS THE ZIG'S OWN `else`: effectloop.zig's stepEval ends
-  // in `throwShen(unhandledTaskMsg(...))` for a ctor name outside taskArity's
-  // twenty.  Such a name is reachable — Rt.hostArity answers 0 for it, so the
-  // arity gate above skips and the chain falls through — and it must stay
-  // LOUD: a silent deactivate would leave the continuation unresumed and the
-  // program apparently working, which is the Zig's stated reason for the arm.
-  call Rt.hostDieErr(rawstr("unhandled Task effect: "), nm);
+  // ARM-SPLICED, NOT REWRITTEN: replacing the val arm's `reclen` with `veclen`
+  // would drop the nil factor from the VAL emit and move the corpus — MEASURED,
+  // and the corpus moving is a BUG report, not a re-freeze.  Every other site in
+  // this unit could be rewritten in place because `veclen`'s val arm IS
+  // `payload32(v, 1)`; this one could not.
+  // THE RECORD'S LENGTH IS `veclen - 1` (perf word-arm-records R2): the header
+  // count is `n + 1` because the LAST body word is the field-NAMES base, a raw
+  // pointer that is NOT a value to print.  A bare `veclen` here prints one
+  // extra element — the names word, which reads as a fixnum.
+  if (mkbool(i >= veclen(vN) - 1)) {
+    return mknum(0);
+  }
+  call Rt.pvByte(stN, mknum(32));
+  call Rt.pvV(stN, vecload(vecbody(vN), i));
+  return call Rt.pvRec(stN, vN, mknum(i + 1));
+}
+
+defun Rt.pvV(stN : val, vN : val) -> val {
+  if (mkbool(tagis(vN, 0))) {
+    call Rt.pvS(stN, call Rt.numText(vN));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 1))) {
+    call Rt.pvByte(stN, mknum(34));
+    call Rt.pvS(stN, vN);
+    call Rt.pvByte(stN, mknum(34));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 2))) {
+    call Rt.pvZ(stN, mknum(payload(vN, 0)));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 3))) {
+    if (mkbool(payload32(vN, 0) != 0)) {
+      call Rt.pvZ(stN, mknum(rawstr("true")));
+      return mknum(0);
+    }
+    call Rt.pvZ(stN, mknum(rawstr("false")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 5))) {
+    call Rt.pvZ(stN, mknum(rawstr("[]")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 4))) {
+    call Rt.pvZ(stN, mknum(rawstr("[cons ")));
+    call Rt.pvV(stN, vecload(vecbody(vN), 0));
+    call Rt.pvZ(stN, mknum(rawstr(" . ")));
+    call Rt.pvV(stN, vecload(vecbody(vN), 1));
+    call Rt.pvZ(stN, mknum(rawstr("]")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 14))) {
+    call Rt.pvZ(stN, mknum(rawstr("[record")));
+    call Rt.pvRec(stN, vN, mknum(0));
+    call Rt.pvZ(stN, mknum(rawstr("]")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 10))) {
+    call Rt.pvZ(stN, mknum(rawstr("[vector ")));
+    call Rt.pvS(stN, call Rt.numText(mknum(veclen(vN))));
+    call Rt.pvZ(stN, mknum(rawstr("]")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 11))) {
+    if (mkbool(payload32(vN, 1) != 0)) {
+      call Rt.pvZ(stN, mknum(rawstr("[stream in]")));
+      return mknum(0);
+    }
+    call Rt.pvZ(stN, mknum(rawstr("[stream out]")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 9))) {
+    call Rt.pvZ(stN, mknum(rawstr("[error \"")));
+    call Rt.pvZ(stN, mknum(payload(vN, 0)));
+    call Rt.pvZ(stN, mknum(rawstr("\"]")));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 8))) {
+    call Rt.pvZ(stN, mknum(rawstr("[prim ")));
+    call Rt.pvZ(stN, mknum(payload(vN, 0)));
+    call Rt.pvZ(stN, mknum(rawstr("]")));
+    return mknum(0);
+  }
+  // NO MARK BRANCH ON THE WORD ARM (perf word-arm-area3rt).  The mark tag is a
+  // VAL-ARM collector artifact — a poisoned 40-byte Value the marker leaves in
+  // a dead cell — and a word-arm mark is a HEADER BIT, never a value word, so
+  // no word-arm value can carry it.  The tag is also `WordNoForm` (there is no
+  // word encoding to test), so the honest twin is to DROP the test rather than
+  // refuse the whole printer: a `...111` word still falls through to the
+  // "unknown value tag" die below, which is loud.
+  if (mkbool(tagis(vN, 12))) {
+    call Rt.pvS(stN, call Rt.floatText(vN));
+    return mknum(0);
+  }
+  if (mkbool(tagis(vN, 6))) {
+    call Rt.die(rawstr("qbe-rt: printValue: a lambda prints as code/env ADDRESSES, refused by name (no golden can pin an address)"));
+    return mknum(0);
+  }
+  call Rt.die(rawstr("qbe-rt: printValue: unknown value tag"));
+  return mknum(0);
+}
+
+defun Rt.printValue(xN : val) -> val {
+  word st = rawcall malloc(32);
+  wstore(st, 0, 0);
+  wstore(st, 1, 0);
+  wstore(st, 2, 0);
+  call Rt.pvV(mknum(st), xN);
+  rawcall write(1, wload(st, 0), wload(st, 1));
+  rawcall write(1, rawstr("\n"), 1);
+  word buf = wload(st, 0);
+  val freed = if (buf != 0) {
+    rawcall free(buf);
+    return mknil;
+  } else {
+    return mknil;
+  };
+  rawcall free(st);
+  // The reference returns 1 after "qbe-rt: print failed" when its ALLOCATING
+  // writer fails (an OOM).  Here the buffer is libc malloc, whose failure is a
+  // null deref rather than a returnable error, so the failure arm has no
+  // reachable input and the code is 0 — stated, not silently dropped.
+  return mknum(0);
+}
+
+defun Rt.assocGo(k : val, l : val) -> val {
+  if (mkbool(tagis(l, 4))) {
+    val pair = vecload(vecbody(l), 0);
+    if (mkbool(tagis(pair, 4)) && call Rt.deepEq(k, vecload(vecbody(pair), 0))) {
+      return pair;
+    }
+    return call Rt.assocGo(k, vecload(vecbody(l), 1));
+  }
+  if (mkbool(tagis(l, 5))) {
+    return mknil;
+  }
+  word h = rawcall rt_halt();
   return mknil;
 }
 
-// Rt.hostCompleteOk — success: no frame -> deliver; OnError -> pass the
-// success through (and release the frame's closure); AndThen -> apply the
-// continuation to the result and step again.
-//
-// THE ZIG CLEARS THE FRAME SLOT BEFORE APPLYING.  THIS PORT CLEARS IT AFTER:
-// the slot is the closure's ROOT for the duration of the call, and clearing
-// after costs one store and removes the only window in which the applier's
-// target is unreachable.
-defun Rt.hostCompleteOk(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (lp->evals[i].nframes == 0) {
-    return call Rt.hostDeliver(hN, iN);
-  } else {
-    word n = lp->evals[i].nframes - 1;
-    word kind = lp->evals[i].frames[n].kind;
-    word cs = lp->evals[i].frames[n].cont;
-    lp->evals[i].nframes = n;
-    if (kind == 1) {
-      vecstore(h + 8 + (cs * 8), 0, mknil);
-      recur(hN, iN);
-    } else {
-      word contAddr = h + 8 + (cs * 8);
-      vecstore(h + 8 + (33027 * 8), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 8), 0));
-      call Rt.hostCall(hN, mknum(contAddr), mknum(1));
-      vecstore(contAddr, 0, mknil);
-      vecstore(h + 8 + (lp->evals[i].base * 8), 0, vecload(h + 8 + (33029 * 8), 0));
-      return mknil;
-    }
-  }
+defun Rt.recGet(rec : val, field : val) -> val {
+  return call Rt.recGetGo(rec, field, mknum(0));
 }
 
-// Rt.hostCompleteErr — the mirror: no frame -> drop the message (the Zig's
-// "drop the msg"); AndThen -> the error propagates through; OnError -> apply
-// the handler to the error.
-defun Rt.hostCompleteErr(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  if (lp->evals[i].nframes == 0) {
-    return call Rt.hostDeactivate(hN, iN);
-  } else {
-    word n = lp->evals[i].nframes - 1;
-    word kind = lp->evals[i].frames[n].kind;
-    word cs = lp->evals[i].frames[n].cont;
-    lp->evals[i].nframes = n;
-    if (kind == 0) {
-      vecstore(h + 8 + (cs * 8), 0, mknil);
-      recur(hN, iN);
-    } else {
-      word contAddr = h + 8 + (cs * 8);
-      vecstore(h + 8 + (33027 * 8), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 8), 0));
-      call Rt.hostCall(hN, mknum(contAddr), mknum(1));
-      vecstore(contAddr, 0, mknil);
-      vecstore(h + 8 + (lp->evals[i].base * 8), 0, vecload(h + 8 + (33029 * 8), 0));
-      return mknil;
-    }
+defun Rt.recGetGo(rec : val, field : val, i : val) -> val {
+  // THE RECORD'S LENGTH IS `veclen - 1` (perf word-arm-records R3): the last
+  // body word is the NAMES base, a raw pointer, not a field.  The names array
+  // is a static array of name-byte POINTERS, so each element is read as a RAW
+  // WORD and boxed with `mknum` — the pointer-wrap idiom `vecbody` inverts on
+  // both arms, so `symEq`'s `payload(a, 0)` reads the pointer back with NO
+  // change to symEq.
+  if (mkbool(payload(i, 0) >= veclen(rec) - 1)) {
+    word h = rawcall rt_halt();
+    return mknil;
   }
+  // THE BASE IS MASKED (perf word-arm-records R4's fact 1, retrofitted here by
+  // the R3/R4 review's BLOCKER 2): a literal's names array is a STATIC address
+  // (`...000`) while one the RUNTIME built is stored TAGGED (`base + 1`), so an
+  // unmasked read of the second is misaligned by one and `mknum` refuses the
+  // shifted word.  MEASURED before the mask: `(ins {x=1,y=2}).x` printed
+  // correctly on the val arm and died `mknum overflow` on the word arm, while
+  // the POSITIONAL read of the same record passed — the defect is exactly this
+  // route's names read.  `nw - (nw & 7)` is the identity on the static address
+  // and the untag on the heap one, and it is the SAME idiom the five update
+  // twins spell.
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
+  val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
+  if (call Rt.symEq(nameSym, field, mknum(0))) {
+    return vecload(vecbody(rec), payload(i, 0));
+  }
+  return call Rt.recGetGo(rec, field, mknum(payload(i, 0) + 1));
 }
 
-// Rt.hostDeliver — feed a completed message to update, then respawn from the
-// Cmd it returned.  `update msg model` is the ONE two-argument apply (the
-// argument area is SCR_A0, SCR_A1 — contiguous, in the rooted array).
-defun Rt.hostDeliver(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  vecstore(h + 8 + (33027 * 8), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 8), 0));
-  vecstore(h + 8 + (33027 * 8) + VALBYTES, 0, vecload(h + 8, 0));
-  call Rt.hostCall(hN, mknum(h + 8 + 8), mknum(2));
-  val pair = vecload(h + 8 + (33029 * 8), 0);
-  if (tagis(pair, 4) == 0) {
-    return call Rt.hostDeactivate(hN, iN);
-  } else {
-    vecstore(h + 8, 0, vecload(vecbody(pair), 0));
-    vecstore(h + 8 + (33026 * 8), 0, vecload(vecbody(pair), 1));
-    call Rt.hostDeactivate(hN, iN);
-    return call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
-  }
+defun Rt.recUpd(rec : val, field : val, newv : val) -> val {
+  val find = call Rt.recUpdFind(rec, field, mknum(0));
+  // ONE BLOCK, so the update is ONE allocation: `allocRecord(veclen - 1)`
+  // reserves `n` data words PLUS the names word (the `+ 1` is the seat's), the
+  // data is copied through the unchanged `vecstore` text, and the names word is
+  // copied VERBATIM — tagged or not, it is the same word the base carried, so a
+  // record's names provenance survives an update.  `ndN` is a `:val` holder (a
+  // rooted frame slot), which is the same discipline `Rt.recAppend` uses; the
+  // only allocation happens before it exists and nothing allocates after it.
+  val ndN = mkval(14, vecbody(call Rt.allocRecord(mknum(veclen(rec) - 1))));
+  call Rt.recUpdCopy(rec, ndN, mknum(0));
+  vecstore(vecbody(ndN), payload(find, 0), newv);
+  vstore(vecbody(ndN), veclen(ndN) - 1, vload(vecbody(rec), veclen(rec) - 1));
+  return ndN;
 }
 
-// Rt.hostStepGo — ONE evaluation's runnable loop.  The generation check is the
-// Zig's `eval.gen == start_gen`: deliver() can free this slot and spawn a NEW
-// evaluation into it, and the loop must stop rather than step the new one with
-// the old one's state.  `etag != 0` means the evaluation is SUSPENDED on an
-// effect (no effect exists in 7A; 7C/7D make this branch load-bearing).
-defun Rt.hostStepGo(hN : val, iN : val, genN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  word gen = payload(genN, 0);
-  *Host lp = [*Host](h);
-  if (lp->evals[i].active == 0) {
-    return mknil;
+// THE NAMES-SIDE ACCESSOR, SPELLED AT ITS SITES (perf word-arm-records R4): the
+// base is the record's LAST body word, MASKED (`nw - (nw & 7)`) because a
+// static blob is `...000` and a runtime-built block is `...001`; the element is
+// a RAW char* word boxed with `mknum`, so `symEq`'s byte walk reads it with NO
+// change to `symEq`.
+defun Rt.recUpdFind(rec : val, field : val, i : val) -> val {
+  if (mkbool(payload(i, 0) >= veclen(rec) - 1)) {
+    return mknum(-1);
   }
-  if (lp->evals[i].gen != gen) {
-    return mknil;
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
+  val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
+  if (call Rt.symEq(nameSym, field, mknum(0))) {
+    return mknum(payload(i, 0));
   }
-  if (lp->evals[i].etag != 0) {
-    return mknil;
-  }
-  call Rt.hostDispatch(hN, iN);
-  recur(hN, iN, genN);
-}
-defun Rt.hostStep(hN : val, iN : val) -> val {
-  word h = payload(hN, 0);
-  word i = payload(iN, 0);
-  *Host lp = [*Host](h);
-  return call Rt.hostStepGo(hN, iN, mknum(lp->evals[i].gen));
+  return call Rt.recUpdFind(rec, field, mknum(payload(i, 0) + 1));
 }
 
-// Rt.hostStepAll — step every runnable evaluation once, in slot order.  The
-// cursor is `lp->cur` (memory, not a param) and the bound is re-read each
-// iteration, exactly as the Zig's `while (i < self.nevals)`: a spawn during
-// the scan APPENDS, and a spawn into an already-passed slot is DELIBERATELY
-// left for the next pass (the fixpoint drain in hostRun is what delivers it).
-defun Rt.hostStepAllGo(hN : val) -> val {
-  word h = payload(hN, 0);
-  *Host lp = [*Host](h);
-  if (lp->cur >= lp->nevals) {
+// ONLY THE BOUND MOVES: both the read and the write are `vecbody`-based, which
+// is the same expression on this arm.  `veclen - 1` is load-bearing — with a
+// bare `veclen` this loop copies the base's NAMES WORD into the new block's
+// names slot and then runs one word PAST the block.
+defun Rt.recUpdCopy(rec : val, newdata : val, i : val) -> val {
+  if (mkbool(payload(i, 0) >= veclen(rec) - 1)) {
     return mknil;
-  } else {
-    word i = lp->cur;
-    lp->cur = i + 1;
-    if (lp->evals[i].active == 0) {
-      recur(hN);
-    } else {
-      if (lp->evals[i].etag != 0) {
-        recur(hN);
-      } else {
-        call Rt.hostStep(hN, mknum(i));
-        recur(hN);
-      }
-    }
   }
-}
-defun Rt.hostStepAll(hN : val) -> val {
-  word h = payload(hN, 0);
-  *Host lp = [*Host](h);
-  lp->cur = 0;
-  return call Rt.hostStepAllGo(hN);
+  vecstore(vecbody(newdata), payload(i, 0), vecload(vecbody(rec), payload(i, 0)));
+  return call Rt.recUpdCopy(rec, newdata, mknum(payload(i, 0) + 1));
 }
 
-// ========================== THE DRIVER ===================================
-// Rt.hostRunLoop — the Zig's `while (nactive > 0 and !quit) { stepAll; ...
-// reapChildren; completeReady; ... poll; ... flushExpiredSleeps }`.
-//
-// THE STATEMENT ORDER IS THE ZIG'S (runProgram's loop, effectloop.zig:1218-1260)
-// with 7D's two pieces in place:
-//
-//   stepAll -> flushExpiredSleeps -> [done?] -> reapChildren -> completeReady
-//   -> [done?] -> hasRunnable -> (loop at once)
-//   -> rebuildPollfds -> pollTimeout
-//   -> [npoll == 0 && no deadline: reapBlocking -> completeReady -> loop]
-//   -> poll(fds, npoll, timeout) -> reapChildren -> drainReady -> completeReady
-//   -> flushExpiredSleeps -> loop
-//
-// (7C's loop differed by exactly those two names and the npoll == 0 arm: with no
-// children the first is a no-op and the second unreachable.)
-//
-// WHY A poll AND NOT A SPIN: a suspended eval (etag 1, 2 or 3) is ACTIVE, so
-// hostStepAllGo skips it forever; without a wait the loop would burn the CPU for
-// the effect's whole duration (nowunit sleeps 30+20+20 ms; a readFile or an
-// exec waits for a writer).  `poll(NULL, 0, to)` with NO fds is still exactly
-// the Zig's bounded sleep, which is the arm a sleep-only program takes.
-//
-// THE npoll == 0 ARM IS THE REAP RACE (effectloop.zig:1050): an exec's pipes
-// EOF a moment BEFORE the exiting child becomes waitpid-able, so the WNOHANG
-// reap just above can miss it and leave the exec active with both fds already
-// drained — no fd to poll, no sleep deadline, and (before this unit) a LOUD
-// die.  With no fd left the child cannot be blocked writing to us, so the
-// BLOCKING waitpid returns promptly; then completeReady finishes it.  A second
-// pass finds no child at all and the same state IS a stuck program: loud die.
-//
-// EVERY GUARD'S BRANCH DIVERGES (return/recur): J7 refuses a mid-block `if` with
-// two falling-through branches, and that rule is what shapes this defun.
-defun Rt.hostRunLoop(hN : val) -> val {
-  word h = payload(hN, 0);
-  *Host lp = [*Host](h);
-  if (mkbool(lp->nactive == 0) || mkbool(lp->quit != 0)) {
-    return mknil;
+// The insert POSITION: the same walk as `Rt.recUpdFind`, but it answers the
+// first index whose name sorts AFTER the new field (or `n`, the append end).
+defun Rt.recAppendFind(rec : val, field : val, i : val) -> val {
+  if (mkbool(payload(i, 0) >= veclen(rec) - 1)) {
+    return mknum(payload(i, 0));
   }
-  call Rt.hostStepAll(hN);
-  call Rt.hostFlushExpiredSleeps(hN);
-  if (mkbool(lp->nactive == 0) || mkbool(lp->quit != 0)) {
-    return mknil;
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
+  val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
+  if (call Rt.symLess(field, nameSym, mknum(0))) {
+    return mknum(payload(i, 0));
   }
-  call Rt.hostReapChildren(hN);
-  call Rt.hostCompleteReady(hN);
-  if (mkbool(lp->nactive == 0) || mkbool(lp->quit != 0)) {
-    return mknil;
-  }
-  if (payload(call Rt.hostRunnableScan(hN, mknum(0)), 0) != 0) {
-    recur(hN);                             // pure work left: no wait, loop now
-  }
-  call Rt.hostRebuildPollfds(hN);
-  word to = payload(call Rt.hostPollTimeout(hN));
-  if (mkbool(lp->npoll == 0) && mkbool(to < 0)) {
-    if (payload(call Rt.hostReapBlocking(hN), 0) != 0) {
-      call Rt.hostCompleteReady(hN);
-      recur(hN);
-    }
-    call Rt.dieErr(rawstr("host: a pending effect has no pollable fd"));
-    return mknil;
-  }
-  rawcall poll(lp->poll, lp->npoll, to);   // nfds 0 + a timeout IS a sleep
-  call Rt.hostReapChildren(hN);
-  call Rt.hostDrainReady(hN);
-  call Rt.hostCompleteReady(hN);
-  call Rt.hostFlushExpiredSleeps(hN);
-  recur(hN);
+  return call Rt.recAppendFind(rec, field, mknum(payload(i, 0) + 1));
 }
 
-// Rt.hostRun — drive the
-// Program and leave the final MODEL in the caller's 40-byte cell.  The
-// signature is deliberately the Zig seat's (value in, destination cell in,
-// nothing out) so 7F's deletion of that seat is a drop-in.
+// The data half of the insertion: the loop covers `j = 0 .. n` INCLUSIVE (the
+// result has n+1 data words), so its bound is `> veclen - 1`.  Both sides are
+// `vecbody` reads/stores, i.e. the same text as the val arm.
+defun Rt.recAppendDataGo(rec : val, newdata : val, packed : val) -> val {
+  val j = mknum(payload(packed, 0) & 65535);
+  val pos = mknum(payload(packed, 0) >>> 16);
+  if (mkbool(payload(j, 0) > veclen(rec) - 1)) {
+    return mknil;
+  }
+  val store = mkbool(payload(j, 0) < payload(pos, 0)) ? vecstore(vecbody(newdata), payload(j, 0), vecload(vecbody(rec), payload(j, 0))) : (mkbool(payload(j, 0) == payload(pos, 0)) ? mknil : vecstore(vecbody(newdata), payload(j, 0), vecload(vecbody(rec), payload(j, 0) - 1)));
+  return call Rt.recAppendDataGo(rec, newdata, mknum(payload(packed, 0) + 1));
+}
+
+// The names half, AND THE ONE PLACE THE TWO ARMS' PARAMETERS MEAN DIFFERENT
+// THINGS — so the word twin takes `newnames` as a WORD (a raw base), not as a
+// Value: the destination here is a block of raw char* words, and a `val`
+// parameter would have to name a Value the block is not (there is no code that
+// means "raw word array").  The twin is arm-spliced as a WHOLE DEFUN, so the
+// two signatures never coexist in one emit; the alternative — reinterpreting
+// the val arm's `val` parameter — is the "a parameter whose meaning two sites
+// disagree about" defect this arc exists to prevent.
 //
-// THE CLEANUP RUNS BEFORE THE MODEL IS COPIED OUT (7D): cleanupAll frees the
-// pending effects, and the exec arm's plan free is a value-ABI call, i.e. a GC
-// ALLOCATION.  `outAddr` is Rt.main's RAW `modelslot` (malloc(40), not in any
-// scanned array), so a collect AFTER the copy would move the model in the
-// blob's slot 0 and leave a stale pointer in the cell that Rt.printValue
-// reads.  Before the copy, the model is still reachable through the registered
-// slot array and a collect updates it in place — so the order is
-// cleanup -> copy -> free the fd table -> pop the root.
+// The stores are `wstore` of a RAW WORD (not `vecstore`, which would treat the
+// element as the ADDRESS of a Value), and both sides go through the masked
+// names accessor.
+defun Rt.recAppendNamesGo(rec : val, newnames : val, packed : val) -> val {
+  val j = mknum(payload(packed, 0) & 65535);
+  val pos = mknum(payload(packed, 0) >>> 16);
+  if (mkbool(payload(j, 0) > veclen(rec) - 1)) {
+    return mknil;
+  }
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
+  word names = nw - (nw & 7);
+  // `newnames` IS A VALUE ON BOTH ARMS — a vector of raw name words here, the
+  // names vector there — so its base is `vecbody(..)` and no `mknum` boxing is
+  // needed.  (The first cut gave this twin a `word` parameter and could not
+  // cross the lean ABI; the second boxed the base with `mknum`; allocating the
+  // block as a VECTOR VALUE, above, is what made the honest spelling available.)
+  word dst = vecbody(newnames);
+  // THE INSERT SLOT IS SKIPPED, and the shift is done on the SOURCE INDEX rather
+  // than by branching on the STORE: this surface requires every block to end in
+  // a terminator, so a value-less `if` around the `wstore` is not expressible —
+  // the ternary selects an index (a Value) and the store stays a statement.
+  if (mkbool(payload(j, 0) == payload(pos, 0))) {
+    return call Rt.recAppendNamesGo(rec, newnames, mknum(payload(packed, 0) + 1));
+  }
+  val src = mkbool(payload(j, 0) > payload(pos, 0)) ? mknum(payload(j, 0) - 1) : j;
+  vstore(dst, payload(j, 0), vload(names, payload(src, 0)));
+  return call Rt.recAppendNamesGo(rec, newnames, mknum(payload(packed, 0) + 1));
+}
+
+// THE WORD TWIN OF THE RUNTIME INSERT (perf word-arm-records R4): ONE code-14
+// block, `[data_0 .. data_n | namesBase]`, plus ONE raw word block of char*
+// name pointers.  The val arm's TWO separate arrays are the same two things
+// here, with the names array's placement decided by the record layout.
 //
-// THE fd TABLE IS FREED AFTER the effects (no effect can reference it) and the
-// root pop is LAST, which is the Zig's `defer` LIFO order (rootPop declared
-// first, so cleanupAll runs first).
-defun Rt.hostRun(progAddrN : val, outAddrN : val) -> val {
-  word progAddr = payload(progAddrN, 0);
-  word outAddr = payload(outAddrN, 0);
-  val hN = call Rt.hostInit(progAddrN);
-  word h = payload(hN, 0);
-  // THE SLOT-ARRAY ROOT IS ESTABLISHED HERE, BEFORE THE FIRST STORE INTO IT,
-  // and in THIS frame because this frame spans the whole run — a root pushed
-  // in `Rt.hostInit` was truncated by that defun's own `frame-leave` on the
-  // word arm (see `Rt.hostInit` for the measurement).  Everything the host
-  // lane keeps in these 33031 slots — the model, the update function, every
-  // continuation `Rt.hostPushFrame` stages — is reachable ONLY through this
-  // registration.
-  call Rt.rootPushValueArray(h + 8, h);
-  *Host lp = [*Host](h);
-  val prog = vecload(progAddr, 0);
-  vecstore(h + 8, 0, vecload(vecbody(prog), 1));
-  vecstore(h + 8 + 8, 0, vecload(vecbody(prog), 3));
-  vecstore(h + 8 + (33026 * 8), 0, vecload(vecbody(prog), 2));
-  call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
-  call Rt.hostRunLoop(hN);
-  call Rt.hostCleanupAll(hN);
-  vecstore(outAddr, 0, vecload(h + 8, 0));
-  rawcall free(lp->poll);
-  call Rt.rootPop();
+// THE NAMES BLOCK'S KIND CODE IS 1, AND THE NAME LIES.  THE FULL CONTRACT IS
+// STATED ONCE, IN THE KIND-CONTRACT BLOCK BELOW — why 1 is the only code
+// available, the two meanings it carries, the two properties that make the
+// reuse sound (the scan bit is all the collector reads; no `tagis` can see the
+// block), the MEASURED trap that a scanned code here segfaults, and the standing
+// instruction that a second consumer triggers a code of its own.  What belongs
+// at the SITE is the SCOPE of the lie: it is confined to THREE STATEMENTS in
+// this defun — the `allocKind(1, ..)` that builds the block, the `wstore` that
+// fills it, and the `wstore` that tags its base into the record's last body
+// word.  `Rt.allocRaw` cannot stand in for the first: its cell reserves unit 0
+// for its own byte self-address, so it cannot BE a word array.
+//
+// ORDER, and it is load-bearing: the names block's base is written into the
+// record's LAST body word, TAGGED (`+ 1`), BEFORE it is filled — so there is no
+// raw word held across an allocation AND the block is reachable through the
+// record's scanned body from the instant it exists (`gcScavValue` relocates a
+// `...001` body word and does NOTHING for a `...000` one).
+defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
+  // >>> QBE_W32-ONLY
+  // A RECORD'S NAMES ARRAY IS AN ARRAY OF 8-BYTE NAME POINTERS — a MACHINE
+  // word array, not a body of value units — so the rebuild below (a code-1
+  // block of `veclen` units, filled with `vload`/`vstore`) has NO 4-byte form:
+  // at 4 bytes it would allocate half the bytes and truncate every pointer.
+  // FAIL-CLOSED, and only on the path that rebuilds the array: reading a field
+  // (`Rt.recGet`/`recUpdFind`) and updating an EXISTING field (`Rt.recUpd`,
+  // which copies the names word VERBATIM) are width-clean and stay open.  The
+  // rebuild is U1c-3's (the record names array's width).
+  call Rt.die(rawstr("qbe-rt: w32: record INSERTION (a field the record does not have yet) is not width-ported (VAL-REMOVAL U1c-3): it rebuilds the names array, which is an array of 8-byte name POINTERS; record reads and updates of an EXISTING field are width-clean"));
   return mknil;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
+  val pos = call Rt.recAppendFind(rec, field, mknum(0));
+  val packed = mknum(payload(pos, 0) * 65536);
+  // THE NAMES BLOCK IS ALLOCATED FIRST, AND THAT ORDER IS THE WHOLE FIX (perf
+  // word-arm-records R4's churn row).  The obvious order — record, then names —
+  // stores a YOUNG pointer into a record that the names allocation's own
+  // SAFEPOINT may have just PROMOTED, with no write barrier: the remembered set
+  // never learns, the next scavenge reclaims the names block, and the record
+  // keeps a dangling names base.  MEASURED: QBE_HEAP_MB=1 SEGFAULT / "scavenge
+  // read a POISONED body" after ~2000 insertions; the design's §2 sentence "the
+  // write barrier needs nothing" is FALSE for a runtime-built names array.
+  // Allocating the names block FIRST makes every pointer stored into the record
+  // young-to-young, which needs no barrier at all.
+  //
+  // THE BLOCK'S HEADER CODE IS 1 (raw body, UNSCANNED) AND THE HOLDER'S CODE IS
+  // 10, and that split is deliberate: the HEADER code decides the SCAN BIT, and
+  // the HOLDER's code is only what makes the block a legal `:val` root for the
+  // length of this defun.  THE TRAP IS MEASURED HERE AND STATED IN FULL IN THE
+  // KIND-CONTRACT BLOCK BELOW: with the header at code 10 the scavenge WALKS
+  // this body and QBE_HEAP_MB=1 SEGFAULTS, because `gcScavValue` reads a name
+  // pointer's low three bits and a name is not guaranteed to be a Value-shaped
+  // word.  The HOLDER is code 10 because a `:val` frame slot is the only root
+  // this surface has and no code means "raw word array"; the holder never
+  // escapes this defun (its only reader is `vecbody`), so the transient lie is
+  // confined to three statements.
+  // The parameter of `recAppendNamesGo` therefore means the same thing on both
+  // arms — a Value whose `vecbody` is the names array.
+  val nnN = mkval(10, vecbody(call Rt.allocKind(mknum(1), mknum(veclen(rec)))));
+  call Rt.recAppendNamesGo(rec, nnN, packed);
+  vstore(vecbody(nnN), payload(pos, 0), payload(field, 0));
+  // `allocRecord(veclen(rec))` reserves `veclen + 1` = n+1 data words PLUS the
+  // names word: the result has one MORE field than the base, and the `+ 1`
+  // stays in the seat.
+  val ndN = mkval(14, vecbody(call Rt.allocRecord(mknum(veclen(rec)))));
+  call Rt.recAppendDataGo(rec, ndN, packed);
+  vecstore(vecbody(ndN), payload(pos, 0), newv);
+  // STATEMENT THREE of the three the contract is confined to: the base goes in
+  // TAGGED (`+ 1`) because `gcScavValue` does NOTHING for tag 0, and the block
+  // it names is code 1 so the collector never WALKS it — the two halves of what
+  // the KIND-CONTRACT block below claims for this shape.  Every reader unmasks
+  // with `nw - (nw & 7)`.
+  vstore(vecbody(ndN), veclen(ndN) - 1, vecbody(nnN) + 1);
+  return ndN;
+  // <<< QBE_W64-ONLY
 }
+
+defun Rt.recInsert(rec : val, field : val, newv : val) -> val {
+  val find = call Rt.recUpdFind(rec, field, mknum(0));
+  if (mkbool(payload(find, 0) >= 0)) {
+    return call Rt.recUpd(rec, field, newv);
+  }
+  return call Rt.recAppend(rec, field, newv);
+}
+
+// THE CHAIN TWIN (perf word-arm-records R4): the same association-list walk as
+// the val arm, over the SAME one-block layout the readers use.  The names base
+// is the record's LAST body word, masked; each car is a MATERIALIZED symbol cell
+// (code 2, `[namePtr, len]`) because a chain car is a genuine Value position
+// (the design's §2 rule) and a raw char* word there would read as a fixnum.  The
+// pair is a cons cell (`Rt.cons(sym, data)`), which is what the val arm's `@p`
+// is — so no `@p` twin is needed.
+defun Rt.recToChain(rec : val) -> val {
+  if (mkbool(tagis(rec, 14))) {
+    return call Rt.recToChainGo(rec, mknum(0), mknil);
+  }
+  return rec;
+}
+
+defun Rt.recToChainGo(rec : val, i : val, acc : val) -> val {
+  word idx = payload(i, 0);
+  if (mkbool(idx >= veclen(rec) - 1)) {
+    return acc;
+  }
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
+  word namesBase = nw - (nw & 7);
+  word nameWord = wload(namesBase, idx);
+  // ONE WORD, WHICH IS EVERY OTHER CODE-2 PRODUCER'S SHAPE (the R3/R4 review's
+  // SHOULD-FIX 1).  A word-arm symbol's body is ONE raw word — the name `char*`
+  // — in `Rt.intInsertAt` (`allocKind(2, 1)`) and in the emitter's literals
+  // (`Rt.allocSym(1)`), and this twin was the only two-word producer, which
+  // re-planted the mixed-shape-one-code defect the layout exists to kill.  No
+  // length reader exists, so the second word bought nothing.
+  word symBlock = vecbody(call Rt.allocSym(mknum(1)));
+  vstore(symBlock, 0, nameWord);
+  val symVal = mkval(2, symBlock);
+  val dataVal = vecload(vecbody(rec), idx);
+  return call Rt.recToChainGo(rec, mknum(idx + 1), call Rt.cons(call Rt.cons(symVal, dataVal), acc));
+}
+
+// THE WORD-ARM TWIN (perf word-arm-area3rt): ONE code-10 block of `cnt` body
+// words, its length in the header's count word (written by the seat), and the
+// Value word is the tagged BODY — the same three facts as Rt.con's twin.
+defun Rt.absvector(cnt : val) -> val {
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 10 — the word arm's
+  // `Array.initialize`/`vectorMake` array, a code-10 block of `cnt` words.
+  val censSeat10 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(10), mknum((2 + payload(cnt, 0)) * 8)) : mknil;
+  word body = vecbody(call Rt.allocKind(mknum(10), mknum(payload(cnt, 0))));
+  return mkval(10, body);
+}
+
+defun Rt.address->(vec : val, i : val, x : val) -> val {
+  vecstore(vecbody(vec), payload(i, 0), x);
+  return vec;
+}
+
+defun Rt.<-address(vec : val, i : val) -> val {
+  return vecload(vecbody(vec), payload(i, 0));
+}
+
+defun Rt.assoc(k : val, l : val) -> val {
+  return call Rt.assocGo(k, l);
+}
+
+defun Rt.snd(x : val) -> val {
+  return vecload(vecbody(x), 1);
+}
+
