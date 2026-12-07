@@ -787,12 +787,20 @@ defun Rt.gcMarkRoots(i : val) -> val {
   // `if` whose then-branch always returns, then top-level work — is
   // Rt.hostRfGrow's.
   //
-  // WHAT IT READS IS TODAY'S FrameHdr (the slot table above): live@word 0,
-  // next@word 2 (BYTE 16 — NOT the 2-word native header U-N2 installs), slots
-  // at hdr + 40, one 8-byte word each, `live` = the count of COVERED slots
-  // (U-P3's bump, so a slot at or above it is not scanned).  U-N2 MUST RE-AIM
-  // THIS WALK (next@byte 8, slots@+16) in the commit that moves the header
-  // into the machine frame; these are the only correct numbers until then.
+  // WHAT IT READS IS THE **MODULE** SHAPE, and that is the shape BOTH writers
+  // of glob word 1 produce: the native word arm's Lower prologue inlines it
+  // (nativeFrameHdrBytes/liveFieldBack), and the js lane's host `$rtPush`
+  // writes it (`{live@0, next@8}` + value slots at +24, Js/Emit's `frameText`).
+  // `Rt.frame-enter`'s FrameHdr (next@BYTE 16, slots at +40) NEVER lands on
+  // this chain in any artifact this tree emits — GC U4c MEASURED it: 0
+  // occurrences of `Rt.frame-enter` in a fixture artifact AND in the door
+  // artifact (nothing in the runtime text calls it on the word arm), and the
+  // chain head was 0 at every collect of a whole door run.  So DO NOT "re-aim
+  // this walk to FrameHdr": the earlier note here said to, and that edit would
+  // make the walk read a JS host frame's `wm` word as `next`.  If a future unit
+  // makes `frame-enter` reachable on this lane, the fix is a HEAD OF ITS OWN
+  // for its frames (the way the module's frames already have one), never a
+  // second shape on this chain.
   if (mkbool(iW < nRoots)) {
   word kind = wload(base, iW * 3);
   word slot = wload(base, iW * 3 + 1);
@@ -988,11 +996,26 @@ defun Rt.gcScanValueArray(base : val, cnt : val) -> val {
 // <<< QBE_W64-ONLY
 // >>> QBE_W32-ONLY
 defun Rt.gcScanValueArray(base : word, cnt : word) -> word {
-  if (mkbool(cnt == 0)) {
-    return 0;
+  // GC U4c: THE SCAN IS A LOOP, NOT A PER-ELEMENT TAIL CALL.  `return call
+  // Rt.gcScanValueArray(base + 4, cnt - 1)` is a TAIL call, but node has no
+  // wasm PTC (`Mid.Wasm.Emit`'s budget note says so), so every ELEMENT held a
+  // wasm frame and a root array longer than the 2000-frame budget could not be
+  // walked at all.  MEASURED at the door: `Rt.hostRun` registers ONE root
+  // array of 33031 slots (runtime-effect.mid's `rootPushValueArray(h + 8, h)`)
+  // and the first collect that reached it died at the budget with 1986 nested
+  // `gcScanValueArray` frames (the 2000-frame die a previous unit attributed to
+  // the frame chain; MEASURED, the chain head was 0 at every collect of that
+  // run, so it could not have been).  Same start, same 4-byte VALUE step
+  // (`base + 4` — VALBYTES at this width), same count; only the stack cost
+  // changes, O(cnt) -> O(1).
+  word p = base;
+  word n = cnt;
+  while (n != 0) {
+    call Rt.gcMarkValue(p);
+    p = p + 4;
+    n = n - 1;
   }
-  call Rt.gcMarkValue(base);
-  return call Rt.gcScanValueArray(base + 4, cnt - 1);
+  return 0;
 }
 // <<< QBE_W32-ONLY
 defun Rt.gcDrain(dummy : val) -> val {
@@ -1007,27 +1030,35 @@ defun Rt.gcDrain(dummy : val) -> val {
   // then-branch emits its head LABEL TWICE in this tree, so qbe refuses the
   // whole function (`multiple definitions of block @loop_N`) — a pre-existing
   // emitter bug, reported by GC ARC unit 1b and NOT fixed here.
-  if (mkbool(top <= 64)) {
-    return mknil;
+  //
+  // GC U4c: THE DRAIN IS A LOOP.  It was `if (top <= 64) return` + work +
+  // `return call Rt.gcDrain(mknum!(0))` — a TAIL call per marked BLOCK, which
+  // a length-only user does not notice and a heap does: node has no wasm PTC,
+  // and MEASURED at the door ONE collect nested 1984 `gcDrain` frames before
+  // the emitter's 2000-frame budget fired.  The stack is memory
+  // (`region->markTop`) and the scan can PUSH onto it, so the count is re-read
+  // at the FOOT of every iteration — the same re-read the recursive call made.
+  while (top > 64) {
+    word newTop = top - 1;
+    word p = wload(region, newTop);
+    word flags = vload(p, -2);
+    word kind = (flags >> 1) & 1;
+    word count = vload(p, -1);
+    region->markTop = newTop;
+    // The conditional effect from gcAlloc's trigger, same spelling (GC ARC unit
+    // 1b): the SCAN COUNT is the conditional value (0 for a raw body, whose
+    // words are not values), and `gcScanValueArray` is a no-op at count 0 — so
+    // the call needs no branch and the drain below runs on both paths.
+    word scanCount = payload((kind == 1) ? mknum!(count) : mknum!(0), 0);
+    // >>> QBE_W64-ONLY
+    call Rt.gcScanValueArray(mknum!(p), mknum!(scanCount));
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    call Rt.gcScanValueArray(p, scanCount);
+    // <<< QBE_W32-ONLY
+    top = region->markTop;
   }
-  word newTop = top - 1;
-  word p = wload(region, newTop);
-  word flags = vload(p, -2);
-  word kind = (flags >> 1) & 1;
-  word count = vload(p, -1);
-  region->markTop = newTop;
-  // The conditional effect from gcAlloc's trigger, same spelling (GC ARC unit
-  // 1b): the SCAN COUNT is the conditional value (0 for a raw body, whose
-  // words are not values), and `gcScanValueArray` is a no-op at count 0 — so
-  // the call needs no branch and the drain below runs on both paths.
-  word scanCount = payload((kind == 1) ? mknum!(count) : mknum!(0), 0);
-  // >>> QBE_W64-ONLY
-  call Rt.gcScanValueArray(mknum!(p), mknum!(scanCount));
-  // <<< QBE_W64-ONLY
-  // >>> QBE_W32-ONLY
-  call Rt.gcScanValueArray(p, scanCount);
-  // <<< QBE_W32-ONLY
-  return call Rt.gcDrain(mknum!(0));
+  return mknil;
 }
 defun Rt.gcSweep(cursor : val) -> val {
   word cursorW = payload(cursor, 0);
@@ -1035,9 +1066,11 @@ defun Rt.gcSweep(cursor : val) -> val {
   *Region region = wload(glob, 0);
   word table = region->classTab;
   word heapCursor = region->cursor;
-  if (mkbool(cursorW >= heapCursor)) {
-    return mknil;
-  } else {
+  // GC U4c: THE SWEEP IS A LOOP (it was a TAIL call per BLOCK).  Same reason
+  // and same measurement as `gcDrain`'s note: no PTC on the wasm lane, so a
+  // heap of more than ~2000 blocks could not be swept inside the 2000-frame
+  // budget.  The two arms share only the advance, which is now the loop's foot.
+  while (cursorW < heapCursor) {
     word flags = vload(cursorW, -2);
     word marked = flags & 1;
     // THE CLASS IS MASKED (GC NURSERY unit): a LIVE block may carry the RS
@@ -1047,28 +1080,30 @@ defun Rt.gcSweep(cursor : val) -> val {
     // past its class and the sweep's advance walks into garbage.
     word cls = (flags >> 2) & 4194303;
     word phys = payload((cls <= 512) ? mknum!(cls * 8) : mknum!(4096 + (cls - 512) * 4096), 0);
-    if (mkbool(marked == 1)) {
+    if (marked == 1) {
       vstore(cursorW, -2, flags - 1);
-      return call Rt.gcSweep(mknum!(cursorW + phys * VALBYTES));
-    } else {
-      // A FREED block leaves the remembered set (GC NURSERY unit): clear the
-      // RS bit so a stale set entry is dropped by the scavenge's state test
-      // even before the block is re-issued, and the class the free list files
-      // it under is the masked (true) class.  SUBTRACT, never `&`: the and
-      // lowers w-class, and storel of a w temp's register stores an
-      // unspecified high half.
-      vstore(cursorW, -2, flags - (flags / RSBIT) * RSBIT);
-      vstore(cursorW, 0, wload(table, cls));
-      wstore(table, cls, cursorW);
-      // FREE it in the block map and COUNT it (GC ARC unit 2): the marker reads
-      // the state, so a stale pointer to this block is refused by name instead
-      // of being marked (which would push the free-list LINK as if it were a
-      // value and write a flags word into whatever block the garbage tag led to).
-      bytestore(region->bmPtr + (cursorW - region->heapStart) / 8 / VALBYTES, 0, 2);
-      region->freedN = region->freedN + 1;
-      return call Rt.gcSweep(mknum!(cursorW + phys * VALBYTES));
+      cursorW = cursorW + phys * VALBYTES;
+      continue;
     }
+    // ---- THE FREE ARM (a live block took the `continue` above) ----
+    // A FREED block leaves the remembered set (GC NURSERY unit): clear the
+    // RS bit so a stale set entry is dropped by the scavenge's state test even
+    // before the block is re-issued, and the class the free list files it
+    // under is the masked (true) class.  SUBTRACT, never `&`: the and lowers
+    // w-class, and storel of a w temp's register stores an unspecified high
+    // half.
+    vstore(cursorW, -2, flags - (flags / RSBIT) * RSBIT);
+    vstore(cursorW, 0, wload(table, cls));
+    wstore(table, cls, cursorW);
+    // FREE it in the block map and COUNT it (GC ARC unit 2): the marker reads
+    // the state, so a stale pointer to this block is refused by name instead of
+    // being marked (which would push the free-list LINK as if it were a value
+    // and write a flags word into whatever block the garbage tag led to).
+    bytestore(region->bmPtr + (cursorW - region->heapStart) / 8 / VALBYTES, 0, 2);
+    region->freedN = region->freedN + 1;
+    cursorW = cursorW + phys * VALBYTES;
   }
+  return mknil;
 }
 defun Rt.gcClearClasses(i : val) -> val {
   word glob = rawcall rt_glob_addr();
@@ -1076,12 +1111,14 @@ defun Rt.gcClearClasses(i : val) -> val {
   word table = region->classTab;
   word n = region->numClass;
   word iW = payload(i, 0);
-  if (mkbool(iW >= n)) {
-    return mknil;
-  } else {
+  // GC U4c: A LOOP, not one tail call per CLASS (numClasses ~ capBytes/32768 —
+  // ~1473 at a 64 MiB heap, i.e. inside a 2000-frame budget only while nothing
+  // else is on the stack; the wasm lane has no PTC).
+  while (iW < n) {
     wstore(table, iW, 0);
-    return call Rt.gcClearClasses(mknum!(iW + 1));
+    iW = iW + 1;
   }
+  return mknil;
 }
 // >>> QBE_W64-ONLY
 defun Rt.gcMarkPtr(p : val) -> val {
