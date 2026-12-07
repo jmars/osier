@@ -75,7 +75,7 @@ is right-associative (C's own rule for `?:`).
 | 10 | `* /` `f* f/` | word / float, tightest |
 
 Citations — `TestMain` rows, by name (a row is the `check "…"` string in
-`osier-compiler/src/TestMain.elm`; see §7): `parse: * binds tighter than +`,
+`osier-compiler/src/TestMain.elm`; see §8): `parse: * binds tighter than +`,
 `parse: - is LEFT-associative (a - b - c is (a - b) - c)`, `parse: shifts are LEFT-associative and distinct (<< then >>; >>> is the zero-fill one)`, `parse: compares chain LEFT-associatively (a < b < c is (a < b) < c)`, `parse: float binops, mul-level precedence (x f+ y f* z is x f+ (y f* z))`, `parse: ?: binds LOOSER than || ((a || b) ? c : d) and TIGHTER than a call argument's comma (f(x ? y : z, w) is TWO args)`, and `parse: ?: is RIGHT-associative and nests in BOTH slots (each ?: consumes its own :, so both two-colon shapes are unambiguous)` (`?:` binds looser than `||` and tighter than a call argument's
 comma; right-associative).
 
@@ -262,6 +262,18 @@ spelling exists yet to rewrite the runtime with.
 - `defun Mod.key(a : word, b : val) -> val { .. }` — one spelling only. There is no C
   function-header form: a C identifier cannot contain `.`, and a module-qualified key is
   the namespace rule (row `check: REJECT — a defun keyed without a namespace (uncallable, unlowerable)`).
+- **`export type <Mod>.<Name>`** — the line that lets a STRUCT or ENUM type cross a module
+  boundary (§2.2 is the whole mechanism; `handoff-midc-xmod-types`). The EXPORTER writes it
+  beside its defun exports and keeps the declaration BARE; the IMPORTER spells `Mod.Name`
+  in every type position and there is **no import line**: `*Shapes.Pt p =
+  [*Shapes.Pt](call Shapes.mk(3, 4)); p->x`. `Mod.Name` is ONE token (`.` is a token
+  character, `Parse.elm:4746`), the export name must be dotted (`Parse.elm:2640-2660`
+  refuses a bare one by name) and a DOTTED DECLARATION is the `NS` reject. A `.mid` cannot
+  `import` anything (MEASURED: the line is a `SYNTAX PROBLEM`); the GROUP is the Osier
+  driver's `import X` lines, each resolved to `<dir>/X.mid`, plus the `.mid` paths a command
+  line names (`run.js:403-446`), and a `.mid`'s module header must agree with its import
+  name (MEASURED: `err import UseRt: … declares module Other (a .mid's module header must
+  match the import name)`). In an export SIGNATURE a struct is `*Mod.S` (§2.2).
 - **`-> float`**: a defun whose parameters are word-class-or-`float` may declare `-> float` —
   C's `double f(double x, long y)`. The word-class parameters are `l` registers, a
   `float` parameter is a `d` register, and the result is a `d` register, so the defun is
@@ -317,7 +329,10 @@ spelling exists yet to rewrite the runtime with.
   split), fixture `tools/qbe/fixtures/user-mid-negzero.mid` — whose printed `-Infinity`
   from `1.0 f/ -0.0` is the behavioural proof on both arms (`user-mid-negzero` and its
   `-val` twin, same golden bytes) — and fixture entry `Flt.negZeroLit` in
-  `tools/qbe/fixtures/float.elm` for the ELM front end's literal path.
+  `tools/qbe/fixtures/float.elm` for the ELM front end's literal path. *(The `FLTLIT` and
+  `FZERO` row names cited in this bullet no longer resolve on this tree — see §8's dead-row
+  list; the property's live observers are the `qbe-check` rows `user-mid-fltlit` and
+  `user-mid-negzero`, each a golden plus the churn arm.)*
 - **A conditional tail on `-> word`**: a defun whose parameters are all word-class may
   end in a conditional — C's early return `if (c) { return a; } return b;`, the
   two-armed final `if`, and `return c ? a : b;`. The word tail has no phi, so each
@@ -338,13 +353,15 @@ spelling exists yet to rewrite the runtime with.
   `wordArm`-gated), and row `VALTEST (c)` (the one-sided `recur` twin). `mkbool(..)` is
   also a KNOWN BOOL under §1.2's condition rule, so this fixture keeps compiling on
   both arms (row `BOOLCOND (k)`); a `val` binder holding `mknum(..)` in the same place
-  is the J1 reject `BOOLCOND (a)` pins.
+  is the J1 reject `BOOLCOND (a)` pins. *(Cut in VAL-REMOVAL 0.2: `WORDTAIL (a)`/`(b)` and
+  `BOOLCOND (k)` no longer resolve; the survivors are `WORDTAIL (c)` (the shape, read off the
+  word arm), `(d)` (the precision) and `(e)` (the nested join) — §8.)*
 - **A parameter is a MUTABLE local, C-style**: assigning a raw-word (`word`/`int`/`bool`/`*T`)
   parameter anywhere in its defun is legal and lowers through the same auto-cell a declared
   local gets — a cell allocated and initialised from the parameter register in the defun's
   prologue, so the register is only the initialiser and `x = x + 1` in a loop never stores
   through it (before this unit it did: reads and writes went through `%a0` as a pointer and
-  the program segfaulted, rc=139 on both arms). Citations: `TestMain` row ``PARAMCELL (a) THE SHAPE, on BOTH arms: a `-> word` param assigned in a loop is an AUTO-CELL allocated in the defun's prologue — `alloc8 8`, exactly ONE `storel %a0` (the param register is only the INITIALISER), reads back through `loadl`, and NOT ONE `add %a0`, so no read and no write goes through the param register as a pointer``, the precision row ``PARAMCELL (d)`` (an UNASSIGNED param stays a plain register — `ret %a0`, no cell), and the gate rows `user-mid-paramcell` / `user-mid-paramcell-val` (fixture `tools/qbe/fixtures/user-mid-paramcell.mid`, both arms, same golden). A `recur(..)` whose argument is an assigned param is a loud emit-time refusal (the word loop's constant-param rule), not a miscompile.
+  the program segfaulted, rc=139 on both arms). Citations: `TestMain` row ``PARAMCELL (a) THE SHAPE, on BOTH arms: a `-> word` param assigned in a loop is an AUTO-CELL allocated in the defun's prologue — `alloc8 8`, exactly ONE `storel %a0` (the param register is only the INITIALISER), reads back through `loadl`, and NOT ONE `add %a0`, so no read and no write goes through the param register as a pointer``, the precision row ``PARAMCELL (d)`` (an UNASSIGNED param stays a plain register — `ret %a0`, no cell), and the gate rows `user-mid-paramcell` / `user-mid-paramcell-val` (fixture `tools/qbe/fixtures/user-mid-paramcell.mid`, both arms, same golden). A `recur(..)` whose argument is an assigned param is a loud emit-time refusal (the word loop's constant-param rule), not a miscompile. *(The `PARAMCELL (a)`…`(d)` row names above were cut in VAL-REMOVAL 0.2 — §8. The property's live observers are the `qbe-check` row `user-mid-paramcell` (its `-val` twin went with the arm) and the `TestMain` row `F7 RAW WORD-PARAM (an ASSIGNED parameter`, which pins the auto-cell INITIALISER at the IR.)*
 - **A `word` parameter in a VALUE-ABI signature** (F7): `defun M.f(w : word) -> val { return
   mknum(w); }` is legal AND works. `word` is the one scalar class the checker admits in a
   signature that is not all-word (J11 refuses `bool`/`float`/a struct VALUE/an array there by
@@ -360,7 +377,7 @@ spelling exists yet to rewrite the runtime with.
   `TestMain` rows `F7 RAW WORD-PARAM (both arms)` (`mknum(w)`), `F7 RAW WORD-PARAM (an
   ASSIGNED parameter`, `F7 THE SELF-TAIL BASE (a non-ptrRead body)` (the slot base),
   `F7 THE OTHER SCALAR CLASS` (`*word`, emission-only), `F7 THE CONTROL — an ALL-WORD
-  signature is UNTOUCHED`, `F7 THE BACKSTOP SURVIVES` (a genuine VALUE binder is still the
+  signature is UNTOUCHED`, `F7 THE BACKSTOP SURVIVES` (cut in VAL-REMOVAL 0.2, §8; a genuine VALUE binder is still the
   loud error), and fixture `tools/qbe/fixtures/user-mid-wordparam.mid`, whose printed
   `41 42 77 100 82 43 8` is the behavioural proof on both arms (`qbe-check` rows
   `user-mid-wordparam` and its `-val` twin, same golden bytes). **The caller's half (F11) BOXES ON
@@ -393,7 +410,9 @@ spelling exists yet to rewrite the runtime with.
   pinned against `/usr/include` and against the kernel as an independent authority),
   `TestMain` row ``B2 LOWER (re-seated by B4b): a struct binder ALLOCATES off the ONE layout table — `Outer o;` binds `RawAllocN 7` (SEVEN words of QBE stack memory = `alloc8 56`, no `malloc` call at all) for a 7-word struct, then `memset(addr, 0, 56)`, which is a memset over the frame block`` (a struct binder is `alloc8` + `memset`, not
   `malloc`),
-  `TestMain` row ``B2 .ssa (re-seated by B4b): the WORKED EXAMPLE's shapes are in the emitted text — `alloc8 56` (FRAME memory, never `malloc`), memset, the nested field store at offset 8, and the val field addressed at +16 through the barrier seat``.
+  `TestMain` row ``B2 .ssa (re-seated by B4b): the WORKED EXAMPLE's shapes are in the emitted text — `alloc8 56` (FRAME memory, never `malloc`), memset, the nested field store at offset 8, and the val field addressed at +16 through the barrier seat``. *(That row name was cut in
+VAL-REMOVAL 0.2 — §8. The live neighbours are `B2 LOWER (re-seated by B4b)` above (the
+`alloc8 56`, the memset) and the separate `B2 .ssa:` row that pins `.` IS `->`.)*
 - **Width spellings exist only in struct fields**: `i8 u8 i16 u16 i32 u32 i64 u64` are
   field widths, never a local binder, a parameter, a `sizeof` operand or an `extern`
   (`Parse.elm:2360-2367`). An `extern` line uses the **FFI width table** —
@@ -593,15 +612,19 @@ WORD-ABI ENTRY…``, ``F9 (b) THE WORD ARM DISPATCHES A CLASS-2 ENTRY THROUGH
 VALUE ARM REFUSES A CLASS-2 ENTRY BY NAME…``, ``F9 (e) AT A 4-BYTE VALUE WORD THE
 CLASS-2 PATH DIES BY NAME…``, and the fix round's ``F9 (f) A STRUCT-VALUE PARAMETER
 BESIDE A WORD RESULT IS CLASS 3…`` and ``F9 (g) A `val` PARAMETER BESIDE A WORD RESULT
-STAYS CLASS 0…``; `qbe-check.sh` rows `err-f1-flt`, `err-f1-dparam`, `err-f1-add`
-(golden + exit 2), `f1-wordentry-notrefused` (the narrowness row), the F9 by-name rows
+STAYS CLASS 0…``. *(Row status — §8: `F1 (b)`, `F9 (b)` and `F9 (e)` resolve; `F1 (a)`/`(c)`
+and `F9 (a)`/`(c)`/`(d)`/`(f)`/`(g)` were cut in VAL-REMOVAL 0.2 with the val-arm rows, so the
+surviving pins for the class test, the word-arm dispatch and the 4-byte die are those three
+plus the `qbe-check` rows next.)* `qbe-check.sh` rows `err-f1-flt`, `err-f1-dparam`,
+`err-f1-add` (golden + exit 2), `f1-wordentry-notrefused` (the narrowness row — registered,
+but one of the 7 the rows file could not carry, so it runs only under `qbe-check-legacy.sh`),
+the F9 by-name rows
 `user-mid-wordentry` (the value-ABI control), `f9-word-ar0`, `f9-word-ar2`,
 `f9-word-ar1-neg`, `f9-word-negarg`, `f9-word-big`, `f9-word-elseif-chain`,
-`f9-word-elseif-onesided`, `err-f9-val-wordentry`, and the fix round's
-`user-mid-wordstruct` (control), `f9-word-structparam` (class 3, rc=2),
-`f9-word-valparam` (class 0, prints 7 with `valw` as the entry) and
-`err-f9-val-wordstruct` (class 3 on the
-value arm). The **4-byte** class-2 die (`rc=1`, measured by hand) has no by-name row
+`f9-word-elseif-onesided`, and the fix round's `user-mid-wordstruct` (control),
+`f9-word-structparam` (class 3, rc=2) and `f9-word-valparam` (class 0, prints 7 with `valw`
+as the entry). The two `err-f9-val-*` rows this list used to name were the VAL arm's class-3
+refuses and went with the arm (VAL-REMOVAL 0.2 — §8). The **4-byte** class-2 die (`rc=1`, measured by hand) has no by-name row
 on purpose: the 4-byte reservation before it is address-space luck on this host
 (29/30 runs reached the die, the rest died in `gcInit` on an identical `.ssa`), so the
 refuse is pinned by the emit text — `TestMain` row ``F9 (e)…`` — rather than by a flaky
@@ -629,6 +652,7 @@ and which are the kind that corrupts the heap.
 | 11 | `val` is not let-bindable as a `float` | `double x = ...` | A float word is not a nameable value in the lowering: `float x = ..;` is a J1 reject ("recompute the float expression at each use, or bind it boxed with `mkflt`"). A float **parameter** IS fine on the WORD ABI — it is a `d` register beside the `l` ones (DPARAM, §1.3) — but a `val` anywhere in the signature keeps the value ABI, whose slots have no `d` class, so that shape is still a J11 reject. |
 | 12 | spaces, never tabs | tabs are fine | The whitespace set is space, `\n`, `\r`; a tab is a loud parse reject. |
 | 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, a `&&`/`||` whose both operands are known, a `val` binder whose every declaration is known (including BOTH arms of every statement-`if` in a value block, each by its terminator spine), or a `bool` origin (a `bool` binder/parameter and the bool shapes the lowering boxes: `true`/`false`, `[val](b)`, `[bool](w)`), and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(aj)` pin it — `(n)`/`(o)`/`(p)`/`(q)` are the nested-statement-arm rejects and `(y)`…`(ad)` the FALLING-arm (terminator-spine) twins of them, `(r)`/`(ae)`/`(af)`/`(ag)` the parameter cases (`val` shadowed, `bool` demoted in the body / in an arm / in a loop body), `(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)`/`(ah)`/`(ai)`/`(aj)` the bool origins. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's). There is no cast from a `val` to anything branchable: `[bool]` takes a WORD or a bool, and `[val](b)` only BOXES a bool. The SCOPE half of the same arm-dependence — a name re-declared inside an arm leaking to the sibling arm and to the continuation — is §1.2's **Scope is the BLOCK's** rule, fixed in the LOWERER and pinned by `TestMain` rows `ARMBIND (a)`…`(f)` on both arms (the checker was already block-scoped, so no check changed). |
+| 14 | a type crosses a MODULE through `export type <Mod>.<Name>`, spelled `Mod.Name` at the importer and with NO import line | `#include "x.h"`, one header per module | The group is the compilation unit (`plan.md` §2.5), so a header file would be a second copy of a declaration — the thing that skews. The export line carries a NAME, and the resolver INJECTS the exporter's own declaration into each importer, so the checker, the lowerer and the rooting tables all re-derive one layout from one input. Nominal identity is (header name, bare name): two `struct S` in two modules are two types (§2.2). |
 
 ### 2.1 The J12 pointer rule, exactly as the checker states it
 
@@ -663,6 +687,116 @@ word w2 = w + 8;         // word math
 
 or, for a real array, `p[i]`.
 
+### 2.2 Cross-module types — `export type Mod.Name`, as built
+
+A `.mid` is not a compilation unit on its own. The modules a program compiles together are
+ONE group, and a struct or enum declared in one of them crosses into the others only through
+an `export type` line. This is the answer to C's header file that keeps the one-table
+property, and it is what the fixtures `tools/qbe/fixtures/xmod-*` pin.
+
+**The grammar, in two files.** The exporter keeps the declaration bare and *claims* it
+(`tools/qbe/fixtures/xmod-shapes.mid`):
+
+```
+module Shapes
+export type Shapes.Pt
+export Shapes.mk : word -> word -> word
+struct Pt { x : word; y : word; }
+```
+
+and the importer spells it dotted and imports nothing (`tools/qbe/fixtures/xmod-use.mid`):
+
+```
+module Use
+export Use.go : val -> val
+defun Use.go(dummy : val) -> val {
+  *Shapes.Pt p = [*Shapes.Pt](call Shapes.mk(3, 4));
+  return mknum((p->x * 10) + p->y);
+}
+```
+
+`exportLine`/`exportLineAt` (`Parse.elm:2600-2638`) read a NON-COMMITTED `type` peek after
+`export`; `exportTypeName` (`:2640-2660`) reads the name with the KEY token reader and
+refuses a bare one by name (`an exported type is declared by its module: write
+<Mod>.<Name>`, MEASURED). The names ride `Module.typeExports` (`Ast.elm:486-494`; the
+parser fills it at `Parse.elm:1924` and leaves `typeModules` for the resolver, `:1925`);
+`Mod.Name` is one token because `.` is a token character (`Parse.elm:4746`). There is no
+`import` in the language: a `.mid` writing one is a `SYNTAX PROBLEM` (MEASURED), and the
+GROUP is the Osier driver's `import X` lines resolved to `<dir>/X.mid` plus the `.mid`
+paths a command line names (`run.js:403-446`), with the header-must-match-the-import rule
+enforced there (MEASURED). A dotted DECLARATION name is the `NS` reject — a struct is
+declared bare and qualified by its module header.
+
+**Nominal identity is (the exporter's header name, the bare declaration name).** Two
+modules each declaring `struct Link` are TWO types that share a spelling. The imported one
+is `LinkBase.Link`; a bare `*Link` elsewhere is a different type; and a call across them is
+refused NOMINALLY by the checker's own argument predicate — `argOk`'s `expected == actual`
+(`Check.elm:7466-7472`) — as `call 'LinkBase.first' argument 1 needs *LinkBase.Link, got
+*Link` (gate row `xmod-mismatch`). The row that pins the SILENT direction is `xmod-shadow`
+→ 12: a bare-name injection would print 4 and nothing would complain.
+
+**The declaration is INJECTED, so the layout is DERIVED — never carried.**
+`resolveTypeImports` (`QbeModule.elm:562-597`) runs inside `loadUserMids` (`:499`) BEFORE
+any module is checked or lowered: it validates the group, then `augmentModule`
+(`QbeModule.elm:972-986`) sets each module's `decls := own ++ every OTHER module's exported
+declaration`, renamed `<Owner>.<Bare>` with every field type re-qualified into the
+EXPORTER's namespace (`renameDecl`, `:1018`). The importer therefore never holds a copy of
+the exporter's LAYOUT: it holds the exporter's DECLARATION, and every consumer — the
+checker's struct table, `fieldOffset`/`sizeofStruct`, `abiTable`, and the four QBE rooting
+tables — re-derives the same numbers from the same input with the same pure functions in
+one process. The proofs are behavioural: `xmod-use` prints 34 through the exporter's
+offsets (0 and 8), and `xmod-valslocal` prints 1 only because the rooting tables read the
+EFFECTIVE decls (it is run at the default heap and again at `QBE_HEAP_MB=16`).
+
+**The five judgments, in order, each fail-closed and rendered in the file that owns the
+fix.** `typeImportError` (`QbeModule.elm:1135-1146`) renders them in the lane's own shape,
+naming the exporter's `.mid`:
+
+| # | judgment | message |
+|---|---|---|
+| 1 | a DECLARATION name may not be dotted (`:603-635`) | `declaration name 'Foo.S' is dotted` (row `xmod-dotted`) |
+| 2 | an `export type M.N` must name THIS module and a declaration of THIS file (`:655-695`) | `exported type 'Bm.S' names module 'Bm', but this module is 'Am'` / `exported type 'Am.S' names no struct or enum declared in module Am` (MEASURED by hand — no gate row) |
+| 3 | one name, one exporter (`:728-743`) | `type 'Dup.S' is exported by two modules` (row `xmod-dup`) |
+| 4 | the EXPORT CLOSURE: every type an exported struct names — by pointer OR by value, at any depth — must be exported by ITS OWNER (`:749-815`) | `type 'Unex.Outer' names 'Unex.Secret', which module Unex does not export` (row `xmod-unexp`); `… names 'X.Y', and no module 'X' is in this compile` |
+| 5 | an exported SIGNATURE may only spell a type the module EXPORTS (`:864-915`) | ``key 'Privsig.get' is exported with `*Privsig.Secret`, but module Privsig does not export that type`` (row `xmod-privsig`) |
+
+A type name that resolves to nothing has THREE causes and the J11 message splits them
+(`Check.elm:3297-3330`): no such module (`… and no module 'X' is in this compile`), a
+module that keeps it private (`… which module X does not export`, row `xmod-private`), or
+a bare name not declared here (`… names no declared struct`). The split exists because
+`groupTypeModules` (`QbeModule.elm:994-1012`) records every module of the group, including
+one that exports nothing (an empty list) — so "private" is distinguishable from "absent".
+
+**Recursion across modules.** The pass is HEADER-FIRST (every module of the group is parsed
+before any is checked), so no module has to come first and a module-graph CYCLE resolves:
+`xmod-mutual`'s `struct A { b : *Mb.B; }` beside `struct B { a : *Ma.A; }` walks the ring and
+prints 7. A cycle BY VALUE is refused by the same `seen` walk a single file's is
+(`structSizeOf`, `Check.elm:2201-2218`) over the effective decls — `struct 'A' contains
+itself BY VALUE (A -> CycB.B -> A)` (row `xmod-mutual-byvalue`). One rule, one level up: a
+recursive struct recurses through a pointer.
+
+**In an export SIGNATURE a struct is `*Mod.S`** (`Ast.elm:381-390` and `OPtr String` at
+`:406`): a struct RESULT and a struct PARAMETER are not in the ABI, and the pointer is what
+the word ABI already carries. The exporter's own defun spells its struct BARE (`*Pt`), and
+the export's qualified name is DE-QUALIFIED before the two are compared
+(`dequalifyPtr`, `Check.elm:1092-1106`), so `export Geo.getx : *Geo.Pt -> word` agrees with
+`defun Geo.getx(p : *Pt)`. To the Osier side an `OPtr` is the opaque `Word` (`otyToElm`);
+at a call it is `TPtr (PStruct "Geo.Pt")` (`project`'s `OPtr` arm, `Check.elm:6834-6836`) and the
+comparison is the same nominal one — which is what makes `xmod-pass` (`*Geo.Pt` in the
+signature) print 3 and a mistyped namespace a `TYPE MISMATCH`.
+
+**What `export type` does NOT do** (each is a planned or absent feature, not a bug):
+
+- **A runtime type is not reachable.** `*Rt.Region` in a user `.mid` is refused — MEASURED:
+  `pointer type '*Rt.Region' names 'Rt.Region', and no module 'Rt' is in this compile` —
+  because the resolver's group is the USER modules (`QbeModule.elm:499`, `:994-1012`). The
+  cross-module plan's S2 is the unit that exports runtime types (§7).
+- **No enum constants** (`E.c` has no expression form), **no `extern` import** (a module
+  re-declares the C symbols it rawcalls), **no by-value struct in an export signature**, and
+  **no type synonym** (mid-c has none at all).
+- **Nothing is cached or separately compiled.** The group is compiled as one program; the
+  declaration import moves no byte of any emit.
+
 ---
 
 ## 3. The three contracts (and the fourth that is designed, not enforced)
@@ -688,7 +822,8 @@ across an allocation and you should move the reference into a rooted (`val`-ABI)
 re-read it after the call. Reading the local BEFORE the allocation, or not allocating at
 all, still compiles — the check is the live set at the safepoint, not "this defun
 allocates". Fixture `tools/qbe/fixtures/user-mid-rootref.mid` (refusal row `pallocroot`),
-`TestMain` rows `PALLOC (a)`–`PALLOC (e)`.
+`TestMain` rows `PALLOC (a)`–`PALLOC (e)` *(all five cut in VAL-REMOVAL 0.2 — §8; the live
+neighbours are `PALLOC (d)` and `PALLOC (iii)`)*.
 
 **`allocraw(n)` IS AN ALLOCATION.** The one spelling that reaches the compiler's raw
 allocation node lowers to a `call` to the runtime's allocation seat
@@ -696,8 +831,9 @@ allocation node lowers to a `call` to the runtime's allocation seat
 defun holding a reference across it is refused by the rule above, naming the seat call's
 site. There is no separate "raw allocation" exemption to remember: if the local is read
 after `allocraw`, root it or read it first. Fixture
-`tools/qbe/fixtures/user-mid-seatroot.mid` (refusal row `pallocseat`), `TestMain` rows
-`PALLOC (f)`/`PALLOC (f2)`.
+`tools/qbe/fixtures/user-mid-seatroot.mid` (its gate row `pallocseat` pinned the VAL arm and
+went with it; `TestMain`'s `PALLOC (f)`/`PALLOC (f2)` are gone too — §8. What remains is the
+rule itself, unchanged: a frame-free defun reading across `allocraw` is the refuse above.
 
 **A VALUE STAGED FOR A POINTER-READING CALLEE.** A callee that is called only directly,
 has a `val` parameter and no self-tail does not copy its parameter into its own frame at
@@ -708,8 +844,9 @@ collector has moved the referent. The compiler refuses that shape by name, and t
 the live-**IN** set at the call (the callee consumes the argument, so it is not live
 *across* it — the across-check above cannot see this one). The remedy is a rooted caller:
 move the call into a `val`-ABI defun, or pass a `word`. Fixture
-`tools/qbe/fixtures/user-mid-ptrread.mid` (refusal row `pallocptrread`), `TestMain` rows
-`PALLOC (g)`/`PALLOC (g2)` — and note the arm: pointer-reading is the value arm's, so the
+`tools/qbe/fixtures/user-mid-ptrread.mid` (its row `pallocptrread` and `TestMain`'s
+`PALLOC (g)`/`PALLOC (g2)` were VAL-arm rows and were cut — §8), and note the arm:
+pointer-reading is the value arm's, so the
 word arm (where a `val` parameter IS its word) is unchanged.
 
 **A STRUCT PARAMETER'S ENTRY COPY IS ROOTED (mid-c G2 — the F2b refuse narrowed).** A
@@ -759,8 +896,10 @@ the `val`-carrying struct with no allocating call compiles and STILL emits the p
 the pop (a callee that gains an allocating call later stays correct — the emit does not
 consult the alloc-site conjunct). Fixture `tools/qbe/fixtures/user-mid-structref.mid`
 (gate row `f2bstructrefword`, now a RUN with golden `1` on both heaps), `TestMain` rows
-`PALLOC (F2b-a)`–`PALLOC (F2b-i)` (emit shape, both arms, the controls, the three tables,
-the nested and array offsets, the union refusals, the seed gate).
+`PALLOC (F2b-e)`/`PALLOC (F2b-i)` (the three tables; the `(F2b-a)`…`(F2b-h)` both-arms rows
+were cut in VAL-REMOVAL 0.2 — §8 — so the emit shape and the controls are pinned by the
+fixture rather than by a row), the nested and array offsets, the union refusals, the seed
+gate).
 
 **WHY THE COPY CANNOT MOVE INTO THE FRAME'S SLOTS (mid-c F13, MEASURED — the design G2
 did not take).** The other successor is to reserve `width` frame slots for the struct
@@ -840,8 +979,9 @@ initialiser is a safepoint between an earlier `val` store and any push-after-ini
     `Leaf { union { n : word; v : val; }; }`) and one inside an array of structs
     (`Holder { xs : Leaf[2] }`) are refused like the flat shape; MEASURED pre-fix, both
     COMPILED with zero registry traffic and answered 0 at the default heap and at 16 MB
-    versus 1 at 2048 MB. A nested PLAIN `val` keeps ROOTING (byte 8, `TestMain` SL-d),
-    it is not refused. Rows SL-i/SL-j pin the two new populations.
+    versus 1 at 2048 MB. A nested PLAIN `val` keeps ROOTING (byte 8; the `SL-*` rows named here
+were cut in VAL-REMOVAL 0.2 — §8 — and the live seat is the `slstructlocal` gate row),
+    it is not refused. (The `SL-i`/`SL-j` row names went with VAL-REMOVAL 0.2 — §8.)
   * **J18'S ARRAY SEAT (fix round 2, w593's F2).** A BARE array-of-struct binder
     (`Leaf[2] xs;`) is a J18 seat of its own: the array block owns the element
     storage, so `structRootPushes` — which walks ONE struct type's field words at
@@ -853,7 +993,7 @@ initialiser is a safepoint between an earlier `val` store and any push-after-ini
     keyed on the SAME `Env.unrootable` conjunction the struct-bind seat asks and
     recursing through nested array dimensions (`Leaf[2][3] xs;`); a `val[1] a;`
     binder and a word-only union's array stay LEGAL (their classes are static).
-    Row SL-k pins it (banner + `'Leaf[2] xs'` + "union block").
+    The row that pinned it was `SL-k` (cut — §8); the refusal text is unchanged.
   * **MOVEMENT-CHURN COVERAGE IS IN LIEU, NOT AN ORACLE (F3, ledger #1101).** The
     movement probe `tools/qbe/probe-midgc-young.sh` (arms 1-2, the 10001/10011 pair) is
     DEAD at both value reps: it still spells `QBE_VALREP=val`, which `run.js` refuses
@@ -896,7 +1036,7 @@ was lowered cannot have spelled its own `tailcall` exit, so the emitter inserts 
 every `tailcall` of that body (`Rt.applyTailGo`'s two). Nothing here changes what a
 `.mid` author writes: the refusals above, their messages and their fixtures are
 unchanged, and the corpus `.ssa` baseline was re-frozen in the same unit. `TestMain` rows
-`MID-C F3 (a)`–`MID-C F3 (c)`.
+`MID-C F3 (a)`–`MID-C F3 (b)`, with `(a)` live and `(b)`/`(c)` cut in VAL-REMOVAL 0.2 (§8).
 
 **2. IMMUTABILITY.** Osier values are immutable; mid-c has `wstore`, `vecstore` and struct
 stores. Mutation must be reachable **only through `word`/raw, never through `val`** —
@@ -931,8 +1071,16 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | `x f< y` on two `word`s (the mirror mistake) | `TYPE MISMATCH` / `operator 'f<' argument 1 needs float, got word` + hint ``these operands are `word` — mid-c spells word compares `<` (no overloading: the class is visible at the site)`` / `-- Bad5.f: J1` | `x < y` — the `f` prefix IS the class, so an `f` operator on words is the same confusion in reverse. |
 | `float x = mkflt(1);` | `binder 'x' declares float, but a float word cannot be bound to a name` + hint `recompute the float expression at each use, or bind it boxed with mkflt` | recompute the float expression at the use site, or `val x = mkflt(..);` |
 | a `-> val` defun returning `1`, or a `-> word` defun returning `mknil` | `J6` return-class mismatch | box it (`mknum(1)`) or unbox it (`payload(v, 0)`), or fix the declared result class |
-| a `return`/`recur` whose value would be DISCARDED inside a loop body (`while (c) { if (x) { return 7; } }`, the body's own terminator, `for`/`do` bodies too, and an effect-position `withroots`/block-if statement) | banner `RETURN INSIDE A LOOP`, rule ``'return' inside a loop body — the loop DISCARDS the body's value and CONTINUES, so this 'return' would be silently ignored (mid-c has no early return from a loop yet)`` + hint ``set a flag and `break;`, then return the result AFTER the loop: on `-> val` a final `if (flag) { return a; } else { return b; }` (or `return flag == 1 ? a : b;`); on `-> word` assign the result to a `word` variable where the early `return` was and `return` that variable (a tail `if`/`?:` join lowers on the word ABI too, through the defun's reserved result slot, but the variable is one store fewer).  The same for `recur` `` / `-- M.f: J17` | set a flag, `break;` out of the loop, then return the result after it: on `-> val` a final `if (flag) { .. } else { .. }` (or the `?:`); on `-> word` either store the result in a `word` variable inside the loop and `return` that variable (one store fewer), or end the defun with a final `if`/`?:` — both lower (`TestMain` rows ``WORDTAIL (a)``/``(b)``). `TestMain` rows ``LOOPRET (j)`` (the value block review F1 measured as a false refusal now CHECKS and EMITS), ``LOOPRET (p)`` (an effect-position `withroots` statement still rejects), ``LOOPRET (r)`` (a loop nested inside a value block still rejects), ``LOOPRET (s)``/``(t)``/``(u)`` (the hint's two routes, MEASURED). A `return` inside a VALUE block is NOT this row: `val v = if (c) { return mknum(1); } else { return mknum(2); };` inside a loop is legal |
+| a `return`/`recur` whose value would be DISCARDED inside a loop body (`while (c) { if (x) { return 7; } }`, the body's own terminator, `for`/`do` bodies too, and an effect-position `withroots`/block-if statement) | banner `RETURN INSIDE A LOOP`, rule ``'return' inside a loop body — the loop DISCARDS the body's value and CONTINUES, so this 'return' would be silently ignored (mid-c has no early return from a loop yet)`` + hint ``set a flag and `break;`, then return the result AFTER the loop: on `-> val` a final `if (flag) { return a; } else { return b; }` (or `return flag == 1 ? a : b;`); on `-> word` assign the result to a `word` variable where the early `return` was and `return` that variable (a tail `if`/`?:` join lowers on the word ABI too, through the defun's reserved result slot, but the variable is one store fewer).  The same for `recur` `` / `-- M.f: J17` | set a flag, `break;` out of the loop, then return the result after it: on `-> val` a final `if (flag) { .. } else { .. }` (or the `?:`); on `-> word` either store the result in a `word` variable inside the loop and `return` that variable (one store fewer), or end the defun with a final `if`/`?:` — both lower (`TestMain` rows ``WORDTAIL (c)``/``(d)``/``(e)``; `(a)`/`(b)` were cut in VAL-REMOVAL 0.2, §8). `TestMain` rows ``LOOPRET (j)`` (the value block review F1 measured as a false refusal now CHECKS and EMITS), ``LOOPRET (p)`` (an effect-position `withroots` statement still rejects), ``LOOPRET (r)`` (a loop nested inside a value block still rejects), ``LOOPRET (s)``/``(t)``/``(u)`` (the hint's two routes, MEASURED). A `return` inside a VALUE block is NOT this row: `val v = if (c) { return mknum(1); } else { return mknum(2); };` inside a loop is legal |
 | an Osier call to a key your `.mid` did not export | `err type error at 4:5: unknown name: T8.priv` | add the `export T8.priv : val -> val` line — an unexported defun is module-private |
+| `struct Foo.S { .. }` — a DOTTED DECLARATION name | banner `NAMING PROBLEM`, rule ``declaration name 'Foo.S' is dotted`` + hint ``a declaration is named BARE and qualified by its module header — write `struct S` and let `export type <Module>.S` name it to the group`` / `-- NS` (gate row `xmod-dotted`) | declare it `struct S` and export it with `export type Foo.S` (§2.2) |
+| `export type Bar.S` in module `Foo`, or `export type Foo.S` with no `struct S` in the file | banner `BAD SIGNATURE`, rule ``exported type 'Bar.S' names module 'Bar', but this module is 'Foo'`` / ``exported type 'Foo.S' names no struct or enum declared in module Foo`` / `-- EXPORT` (MEASURED by hand — no gate row) | export only your OWN declarations: `export type Foo.S`, over a `struct S` this file declares |
+| `export type S` (unqualified) | banner `SYNTAX PROBLEM`, ``an exported type is declared by its module: write `<Mod>.<Name>`, found `S` `` / `-- PARSE` | spell the module prefix |
+| two `.mid` modules of one group both `export type M.S` | banner `NAMING PROBLEM`, rule ``type 'Dup.S' is exported by two modules`` + hint `one name, one exporter …` / `-- NS` (gate row `xmod-dup`) | one name, one exporter — two files cannot claim one module header either; check the two headers |
+| a struct field (or an export signature) naming a type its owner does NOT export | banner `BAD SIGNATURE`, ``type 'Unex.Outer' names 'Unex.Secret', which module Unex does not export`` / ``key 'Privsig.get' is exported with `*Privsig.Secret`, but module Privsig does not export that type`` + hint to add the `export type` at the OWNER (gate rows `xmod-unexp`, `xmod-privsig`) | add `export type Unex.Secret` in the owner, or replace the field with a pointer to a type it exports |
+| `*Priv.Secret` in a body, or a type name whose module is not in the group | banner `UNKNOWN STRUCT`, ``pointer type '*Priv.Secret' names 'Priv.Secret', which module Priv does not export`` or ``… and no module 'Rt' is in this compile`` (gate row `xmod-private`; the runtime case is REFUSED today — §2.2, §7 S2) | add the export line at the owner, or fix the HEADER-name spelling; a runtime type is not reachable yet |
+| a struct field naming another module's struct BY VALUE in a cycle (`struct A { b : *CycB.B; }` beside `struct B { a : *CycA.A; }`, both by value) | banner `BAD LAYOUT`, rule ``struct 'A' contains itself BY VALUE (A -> CycB.B -> A)`` + hint ``a recursive struct must recurse through a pointer (`next : *S`)`` (gate row `xmod-mutual-byvalue`) | make the edge a POINTER — a by-POINTER cycle across modules is legal and needs no ordering |
+| a struct LOCAL of an IMPORTED struct whose reference field sits in a union block | banner `UNROOTABLE LOCAL`, rule ``'U.Box b' — a struct local whose reference field sits in a union block cannot be rooted`` (gate rows `xmod-union-param`, `xmod-union-local` — the imported NAME, the ordinary J18 rule) | the J18 fix: pass a `*S` and root the reference yourself, or keep the field out of a `union` block |
 | an export naming a key with no defun | `key 'T7.pub' names no defun in the module` + hint `every export must name an existing defun — fix the key, or add the defun it claims` / `-- EXPORT` | fix the key or add the defun |
 | an export whose arrow count disagrees with the defun | `key 'X.f' declares arity 2 but the defun has arity 1` | make the arrow list match the parameters |
 | `defun M.f(k : float, v : val) -> word` | banner `BAD SIGNATURE`, rule ``parameter 'k' is a `float` in a defun whose signature is not all word-class — the value ABI has no `d` register to carry it`` + hint ``make every parameter and the result word-class (a float parameter is a `d` register there), or pass it through a declared `f64` extern`` / `-- M.f: J11` | make the signature word-class (a `float` parameter is a `d` register on the WORD ABI — DPARAM, §1.3 — so `defun M.f(k : float, n : word) -> word` is legal), or declare the `f64` extern that takes it |
@@ -1111,6 +1259,23 @@ is a one-line answer rather than a mystery:
 - **`i32`/`i64` as a variable type.** They are field widths and `extern` FFI widths; a
   local is `word`/`int`, so `i32 x = 5;` is the parser's own type reject naming the
   admissible set (`Parse.elm:3244`).
+- **An `import` line in a `.mid`, and a bare (unqualified) `export type`.** There is no
+  import statement in mid-c — the group is what the Osier driver imports (§2.2) — and an
+  `import` in a `.mid` is a `SYNTAX PROBLEM`. `export type S` is refused by name: the
+  exported name must be `<Mod>.<Name>`.
+- **A dotted DECLARATION name** (`struct Foo.S`). A declaration is named bare and
+  qualified by its module header, so the dotted form is the `NS` reject (§2.2, gate row
+  `xmod-dotted`).
+- **A `union` reference field reached through an imported type.** J18 is not weakened by
+  the type having crossed a module: `xmod-union-param`/`xmod-union-local` pin the same
+  `UNROOTABLE LOCAL` refuse, keyed on the imported NAME.
+- **A runtime type (`*Rt.Region`) named by a user module.** The runtime is not a member of
+  the type-import group, so it refuses `no module 'Rt' is in this compile` (MEASURED). The
+  same is true of every type another module does not `export type` — the fix is the export
+  line at the OWNER, never a local copy of the layout.
+- **Two modules each declaring `struct S` and expecting one type.** They are two types that
+  share a spelling; the mismatch is a `TYPE MISMATCH` at the call (`xmod-mismatch`), not a
+  coercion.
 
 ### 6.1 A four-byte-word native build has ONE link rule
 
@@ -1134,7 +1299,46 @@ raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm`, rc 1.
 
 ---
 
-## 7. Where to look
+## 7. Runtime splitting (planned)
+
+The runtime is ONE `.mid` text — `osier-compiler/runtime.mid` (`module Rt` at `:21`, 405
+defuns, 15,019 lines, 44 top-level `// =====` section banners) — because `Rt.loadArm` parses
+one string into one `Module`. That is a deliberate seam, not a language limit: the
+`export type` mechanism of §2.2 is what would let a user module name a RUNTIME type, and the
+section banners are the natural cut points. `handoff-midc-modules-plan` (§D5/§D6/§D8) is the
+staged queue. **None of S2-S4 is landed**; this section exists so the intent is readable from
+the language's own document, and each stage is its own unit with its own gate.
+
+- **S0 — docs.** This document. No `src/` change, no byte moved.
+- **S1 — cross-module types.** LANDED (`handoff-midc-xmod-types`); §2.2 is the as-built.
+  Its gate is the 16 `xmod-*` rows (6 `midrun`/`midrun32` + 10 `midrefuse`).
+- **S2 — runtime types for user modules.** The same mechanism with `Rt` as a member of the
+  group: the runtime header gains an `export type Rt.<S>` line per struct a user program may
+  touch (a PRODUCT decision per struct — it exposes the runtime's layout), `Runtime` carries
+  `typeExports`/`decls`, and the resolver prepends the runtime's exported decls. Then
+  `*Rt.Region` resolves, and a PRIVATE runtime struct says `which module Rt does not export`
+  instead of today's `no module 'Rt' is in this compile` (MEASURED, §2.2). The runtime's own
+  check is untouched — it never imports.
+- **S3 — the runtime split itself.** N files, ONE module `Rt`, unioned in Elm — not
+  sub-modules: each part carries `module Rt` and its own width regions, the parser is run per
+  part, the GROUP-level judgments (`checkExportsMidc`'s shapes, `keyCheck`, `guardCheck`,
+  `declCheck`, `floatRetTable`) run over the UNION, and the per-defun body check and lower run
+  per PART so every diagnostic renders against the file an editor actually opens. The drivers
+  (`run.js`, `selfhost/NativeMain.elm`) hand the core an ORDERED parts list. The emitted
+  `.ssa` must be BYTE-IDENTICAL — the emit order is keyed, not file order — so the corpus
+  baseline is the gate. What it does NOT buy: a smaller unit of compilation, parallelism, or
+  caching. The whole-program fixed points (the allocating seeds, the guard law, `rtDeps`,
+  the taint check) still run over the union.
+- **S4 — the leftovers, each its own unit.** The citation re-aim (`runtime.mid:NNNN` →
+  `<part>:M`, ~63 sites in tree), `enum` constants (`E.c` has no expression form), `extern`
+  imports (a module re-declares its C symbols), and whatever §6 must reject afterwards.
+
+Two constraints hold across all of them. A cut may not straddle a `// >>> QBE_W32-ONLY` /
+`// <<<` region — `spliceArm` refuses an unterminated or unbalanced one loudly — and the
+width TEXT REGIONS are not this plan's to remove: converting them to `@w32`/`@w64` twin
+defuns is a separate unit with its own oracle and a corpus-visible emit.
+
+## 8. Where to look
 
 | you want | read |
 |---|---|
@@ -1150,7 +1354,9 @@ raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm`, rc 1.
 | a conditional tail on a `-> word` defun | `tools/qbe/fixtures/user-mid-join.mid` |
 | rooting across a real collection | `tools/qbe/fixtures/Whost.mid` |
 | the interface contracts | `plan.md` §2.5 |
-| the runtime itself, 12.8k lines of mid-c | `osier-compiler/runtime.mid` |
+| a type crossing a module: the exporter, the importer, the by-POINTER cycle | `tools/qbe/fixtures/xmod-shapes.mid`, `xmod-use.mid`, `xmod-ma.mid`/`xmod-mb.mid` |
+| a type crossing a module: the by-VALUE cycle that is refused | `tools/qbe/fixtures/xmod-cyc-a.mid`/`xmod-cyc-b.mid` |
+| the runtime itself, 15.0k lines of mid-c (405 defuns) | `osier-compiler/runtime.mid` |
 
 **Re-verifying a citation.** A `TestMain` citation here is a row NAME, not a line, so a
 landing cannot rot it: `rg -nF '<row name>' osier-compiler/src/TestMain.elm` must answer
@@ -1160,3 +1366,30 @@ rendered and in `TestMain.elm` escaped — search for the source form, `EVar \"x
 Every `file:line` citation is re-aimed the same
 way: `sed -n '<a>,<b>p' <file>` has to show the claim's own words, and a span that has
 moved is re-aimed (or replaced by the row/definition it names), never re-cited blind.
+
+**The rows that no longer resolve — audited 2026-12-07, `main` @ `6e81182`.** Running the
+rule above over EVERY row name this document cites leaves these answering zero hits. The
+cause is one unit, not drift: `f805b428` (VAL-REMOVAL 0.2, "the suite's base is the word arm
+— cut the 325 val-arm rows") deleted every row whose subject was a property asserted *on both
+arms* (or on the val arm only), and the claims those rows pinned are word-arm claims too — so
+the CLAIMS stand (each refusal message below is still in `Check.elm`/`QbeModule.elm`) while
+the row that OBSERVED it is gone. `git blame osier-compiler/src/TestMain.elm:28516-28520`
+names that commit on the now-empty `PARAMCELL` row list.
+
+Dead names, by family: `FLTLIT (a)`…`(h)`; `FZERO (a)`…`(d)`; `WORDTAIL (a)`, `(b)`;
+`PARAMCELL (a)`…`(d)`; `BOOLCOND (k)`; `SL-d`, `SL-i`, `SL-j`, `SL-k`; `LOOPRET (e1)`, `(e2)`;
+`F1 (a)`, `(c)`; `F9 (a)`, `(c)`, `(d)`, `(f)`, `(g)`; `MID-C F3 (b)`, `(c)`; `PALLOC (a)`,
+`(b)`, `(c)`, `(e)`, `(f)`, `(f2)`, `(g)`, `(g2)`, `(F2b-b)`…`(F2b-h)`; `B2 .ssa (re-seated by
+B4b)`; `F7 RAW WORD-PARAM (both arms)`, `F7 THE BACKSTOP SURVIVES`. The `qbe-check` side lost
+names the same way: `pallocseat` and `pallocptrread` (both pinned the VAL arm's hatches — the
+word arm's `allocraw`/ptrRead refuses are the ordinary PAlloc rule), `err-f9-val-wordentry`,
+`err-f9-val-wordstruct`; and `f1-wordentry-notrefused` survives only in
+`tools/qbe/qbe-check-legacy.sh`, because it is one of the 7 registrations
+`tools/test-runner/qbe-check.rows.json` could not carry (its `notPorted` list).
+
+Where a LIVE observer of the same property exists, the text cites it instead:
+`user-mid-paramcell`, `user-mid-fltlit`, `user-mid-negzero`, `user-mid-wordparam`,
+`user-mid-dparam`, `user-mid-join`, `user-mid-valcond` (all `qbe-check` rows with a golden AND
+the churn arm), and `pallocroot`, `f2bstructrefword`, `slstructlocal`, `user-mid-structref`.
+**Repointing the rest is an OPEN UNIT**: it needs each property RE-DERIVED against the word
+arm (one row per property), which is a code unit and not this document's to invent.
