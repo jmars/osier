@@ -888,12 +888,27 @@ letPressure binder =
             spillPressure b.value
 
         LetDestruct d ->
-            spillPressure d.value
+            max (spillPressure d.value) (matchesPressure d.matches)
 
 
 altPressure : Alt -> Int
 altPressure alt =
-    spillPressure alt.body
+    max (spillPressure alt.body) (matchesPressure alt.matches)
+
+
+{-| GC U5: the room a pattern's TESTS need.  `emitMatch` spills its two `$bnd`
+arguments (the path, then the tag symbol or the literal) into the frame's spill
+area, and the tests of one pattern run in sequence, so two slots is the whole
+reservation.  Without this the spill would land past `live` — the miss w741
+measured on `$app(tag, ["hello"])`, where the walk never sees the slot.
+-}
+matchesPressure : List Match -> Int
+matchesPressure matches =
+    if List.isEmpty matches then
+        0
+
+    else
+        2
 
 
 {-| `$rtArg(<slot>, X)` — the ARGUMENT SPILL: bind X's word into this
@@ -1801,6 +1816,28 @@ emitLam arities l =
             else
                 0
 
+        -- GC U5-TAIL, THE CAPTURE BLOCK'S REMAINDER: a JS closure's captured
+        -- words live in V8's environment, which the marker cannot see, so a
+        -- Parser built here and captured there is swept the moment the creating
+        -- frame returns — MEASURED as the js self-host door's wall
+        -- (`tools/js-selfhost.sh --only '^(nested)$'`, 1.2 s, `js: non-exhaustive
+        -- let pattern` inside `ParserFast.offsetSourceAndThen`: the value the
+        -- let destructures is a Parser whose TAG element had been reclaimed).
+        -- The registry is the same seat `$part` uses for a partial's captures:
+        -- permanent, deduped by VALUE, and it can only RETAIN, never free a live
+        -- word.
+        captured =
+            if RtLayout.isWord32Layout arities.layout then
+                let
+                    own =
+                        functionBinders l.params l.body
+                in
+                distinct (expVars l.body)
+                    |> List.filter (\id -> not (List.member id own))
+
+            else
+                []
+
         ctx =
             { arities | slotOf = slotOf, spillAt = k, spillTop = 0, spillSlots = spill }
     in
@@ -1817,9 +1854,137 @@ emitLam arities l =
                 ++ frameTryClose ctx
                 ++ " }; g.a = "
                 ++ ByteString.fromInt (List.length l.params)
-                ++ "; return g; })()"
+                ++ "; "
+                ++ captureRegister ctx captured
+                ++ "return g; })()"
         )
         (emitExp ctx l.body)
+
+
+{-| The captures of a `Lam`, registered at CREATION: one `$capReg([v<id>…])`
+over the free binders the body reads.  Creation is the only moment they are
+still named by the creating frame's slots, so it is the only moment nothing can
+be collected out from under the call.
+-}
+captureRegister : Ctx -> List Int -> String
+captureRegister ctx captured =
+    if List.isEmpty captured || not (RtLayout.isWord32Layout ctx.layout) then
+        ""
+
+    else
+        "$capReg([" ++ String.join ", " (List.map (\id -> "v" ++ String.fromInt id) captured) ++ "]); "
+
+
+{-| Every id this expression READS (`Var`), not the ones it binds.  A nested
+`Lam` stops the walk: it is a separate `function` and registers its own captures.
+-}
+expVars : Exp -> List Int
+expVars exp =
+    case exp of
+        Lit _ ->
+            []
+
+        Var id ->
+            [ id ]
+
+        GRef _ ->
+            []
+
+        StreamRef _ ->
+            []
+
+        Lam _ ->
+            []
+
+        NoTail inner ->
+            expVars inner
+
+        App app ->
+            expVars app.fn ++ List.concatMap expVars app.args
+
+        PrimApp app ->
+            List.concatMap expVars app.args
+
+        Let block ->
+            List.concatMap letBinderVars block.binders ++ expVars block.body
+
+        Case branch ->
+            expVars branch.scrutinee ++ List.concatMap altVars branch.alts
+
+        Con con ->
+            List.concatMap expVars con.args
+
+        Tup es ->
+            List.concatMap expVars es
+
+        RecordLit setters ->
+            List.concatMap (\( _, e ) -> expVars e) setters
+
+        RecordGet rec _ ->
+            expVars rec
+
+        RecordUpdate update ->
+            expVars update.base ++ List.concatMap (\( _, e ) -> expVars e) update.updates
+
+        ListLit es ->
+            List.concatMap expVars es
+
+        If block ->
+            expVars block.cond ++ expVars block.thenBranch ++ expVars block.elseBranch
+
+        ShortAnd block ->
+            expVars block.left ++ expVars block.right
+
+        ShortOr block ->
+            expVars block.left ++ expVars block.right
+
+        NotEqual block ->
+            expVars block.left ++ expVars block.right
+
+        Loop block ->
+            expVars block.cond ++ expVars block.body
+
+        Break ->
+            []
+
+        Continue ->
+            []
+
+        Unsafe _ ->
+            []
+
+
+letBinderVars : LetBinder -> List Int
+letBinderVars binder =
+    case binder of
+        LetBind b ->
+            expVars b.value
+
+        LetDestruct d ->
+            expVars d.value
+
+
+altVars : Alt -> List Int
+altVars alt =
+    expVars alt.body
+
+
+{-| Ids in first-seen order and without repeats: the registry text is emitted,
+so the order has to be stable, and Elm core has no `List.distinct`.
+-}
+distinct : List Int -> List Int
+distinct ids =
+    List.reverse (Tuple.second (List.foldl dedupe ( Dict.empty, [] ) ids))
+
+
+dedupe : Int -> ( Dict Int (), List Int ) -> ( Dict Int (), List Int )
+dedupe id ( seen, acc ) =
+    case Dict.get id seen of
+        Just _ ->
+            ( seen, acc )
+
+        Nothing ->
+            ( Dict.insert id () seen, id :: acc )
 
 
 emitLet : Ctx -> List LetBinder -> Exp -> Result String String
@@ -2000,13 +2165,37 @@ emitMatch arities scrutId match =
             -- `case y of Empty -> ..; Box n -> ..` always took `Empty`).
             -- `$cond` decodes the word per value model; on the val arm it is
             -- `=== true`, i.e. the same test as before.
+            --
+            -- GC U5: BOTH ARGUMENTS GO THROUGH THE ARGUMENT SPILL (`spillArg`),
+            -- the same seat `emitBndArgs` gives every other boundary call.  This
+            -- arm builds its `$bnd` text by hand, so it was the ONE boundary call
+            -- whose arguments were on the JS stack only — and the SECOND one
+            -- allocates (`$sym` stages its bytes and boxes a cell), which is a
+            -- collect.  MEASURED as the js self-host door's wall: the self-hosted
+            -- compiler died here, in `ParserFast.offsetSourceAndThen`'s
+            -- `let (Parser parse) = callback …`, reading a tag symbol the sweep
+            -- had already reclaimed, and a `--only '^(nested)$'` run died at
+            -- 1.2 s on `js: non-exhaustive let pattern` — a stale WORD surfacing
+            -- as the let-pattern test, never a wrong let-pattern emit.
             Result.map
-                (\p -> "$cond($bnd(\"Rt.=\", [" ++ p ++ ", $sym(" ++ jsString tag ++ ")]))")
+                (\p ->
+                    "$cond($bnd(\"Rt.=\", ["
+                        ++ spillArg arities 0 p
+                        ++ ", "
+                        ++ spillArg arities 1 ("$sym(" ++ jsString tag ++ ")")
+                        ++ "]))"
+                )
                 (emitPath arities scrutId steps)
 
         MLitEq steps lit ->
             Result.map2
-                (\litText p -> "$cond($bnd(\"Rt.=\", [" ++ litText ++ ", " ++ p ++ "]))")
+                (\litText p ->
+                    "$cond($bnd(\"Rt.=\", ["
+                        ++ spillArg arities 0 litText
+                        ++ ", "
+                        ++ spillArg arities 1 p
+                        ++ "]))"
+                )
                 (emitLit arities.layout lit)
                 (emitPath arities scrutId steps)
 
@@ -2792,6 +2981,25 @@ shimWord32 layout =
     , "// `__box_vector` — whose own allocation is the last chance to poison the"
     , "// staged words, which live in the C heap and are therefore OUTSIDE every"
     , "// walk (U1's S4)."
+    , "// GC U5-TAIL: THE VECTOR STAGING SCRATCH.  `__box_vector` COPIES the element"
+    , "// words into the block it allocates, so the array the caller fills is dead"
+    , "// the moment the call returns — but it used to be a fresh `__alloc` per"
+    , "// vector, i.e. 4*n bytes of the IMMORTAL C heap per Parser/cons/record this"
+    , "// program ever builds.  MEASURED as the js self-host door's next wall"
+    , "// (`--only '^(nested)$'`, 5.8 s): `__c_cursor` reached the frame region's"
+    , "// base (`16853024` of a 16,777,304-byte C heap) and the run died in"
+    , "// `osier_out_of_memory`.  ONE buffer, grown to the widest vector seen, is"
+    , "// enough: nothing re-enters the host between the fill and the copy."
+    , "var $vecScratch = 0;"
+    , "var $vecScratchWords = 0;"
+    , "function $vecStage(n) {"
+    , "  var want = n === 0 ? 1 : n;"
+    , "  if (want > $vecScratchWords) {"
+    , "    $vecScratch = $wasmEx.__alloc(BigInt(4 * want));"
+    , "    $vecScratchWords = want;"
+    , "  }"
+    , "  return $vecScratch;"
+    , "}"
     , "function $mkvector(ws) {"
     , "  var n = ws.length;"
     , "  var ps = [];"
@@ -2808,7 +3016,7 @@ shimWord32 layout =
     , "      ps.push(Number($boxVal(ws[i], 0)));"
     , "      $rtSet(i, ps[i]);"
     , "    }"
-    , "    var arr = $wasmEx.__alloc(BigInt(4 * (n === 0 ? 1 : n)));"
+    , "    var arr = $vecStage(n);"
     , "    var mv = $wasmMem();"
     , "    for (i = 0; i < n; i = i + 1) { mv.setInt32(Number(arr) + 4 * i, ps[i], true); }"
     , "    return Number($wasmEx.__box_vector(BigInt(n), arr));"
@@ -2821,8 +3029,23 @@ shimWord32 layout =
     , "  b.set(bytes);"
     , "  return $wasmStage(b);"
     , "}"
-    , "function $mkstr(b) { return Number($wasmEx.__box_string($stageZ(b), BigInt(b.length))); }"
-    , "function $sym(name) { var nb = new TextEncoder().encode(name); return Number($wasmEx.__box_symbol($stageZ(nb), BigInt(nb.length))); }"
+    , "// GC U5-TAIL: STAGED BYTES ARE INTERNED BY CONTENT.  A symbol or string"
+    , "// LITERAL is re-evaluated at every execution of its site (`$sym(\"Parser\")`"
+    , "// inside a combinator runs once per parse step), and every evaluation used to"
+    , "// stage a fresh copy in the IMMORTAL C heap: MEASURED, the js self-host door"
+    , "// exhausted the 16,777,304-byte C heap at 5.8 s.  The bytes are immutable"
+    , "// (@w32 a string's payload is written once, by its builder), so one copy per"
+    , "// distinct content is enough — the CELL is still built per call and is the"
+    , "// collector's to reclaim."
+    , "var $stageTab = {};"
+    , "function $stageI(bytes) {"
+    , "  var k = String.fromCharCode.apply(null, bytes);"
+    , "  var p = $stageTab[k];"
+    , "  if (p === undefined) { p = $stageZ(bytes); $stageTab[k] = p; }"
+    , "  return p;"
+    , "}"
+    , "function $mkstr(b) { return Number($wasmEx.__box_string($stageI(b), BigInt(b.length))); }"
+    , "function $sym(name) { var nb = new TextEncoder().encode(name); return Number($wasmEx.__box_symbol($stageI(nb), BigInt(nb.length))); }"
     , "function $con(tag, args) { return $mkvector([$sym(tag)].concat(args)); }"
     , "function $idx(v, i) { return Number($wasmEx.__vec_get(BigInt(v), BigInt(i))); }"
     , "// A FLOAT IS A code-12 CELL at this width (`mkflt`/`fload`), so a JS-side"
