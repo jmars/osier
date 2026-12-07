@@ -39,13 +39,14 @@
 # (`OSIER_NO_WASM=1`).  VAL-REMOVAL V3 dropped the 234 rows with the val arm,
 # which was that backend's only RUNNABLE value model; the w32 value model is the
 # one that replaced it, and this arm is its proof.  THE `jsrun` SET IS A
-# MEASURED SWEEP LIST OF 10 PAIRS, never "every native row", and it widens by
-# re-running the sweep, not by hand.  THE `jsfallback` SET IS ONE CANARY PAIR
+# MEASURED SWEEP LIST OF 20 PAIRS (ten at the word model's landing; the seven
+# effect rows and `wasm2string`/`liftself`/`liftselfloop` joined it after their
+# own units landed), never "every native row", and it widens by re-running the
+# sweep, not by hand.  THE `jsfallback` SET IS ONE CANARY PAIR
 # (`nested`): the fallback proves the EMITTER's no-WASM path, not each program's,
 # and the 9 mirrors it used to carry cost 140.6 s of the js lane's 149.8 s for
 # rows that proved nothing beyond the canary (w667 measured, 2026-12-06).  THE
-# FRONTIER, named at the registration site below: the two closure marshalling
-# seats still trap, and every row not listed there is unproven at this width.
+# FRONTIER is named at the registration site below, which is the list that moves.
 
 # Usage:
 #   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
@@ -3446,16 +3447,18 @@ runmid wasm2string main "$(read_expected wasm2string)"
 # being measured green (stdout == its pin, rc 0) at `QBE_WORDWIDTH=32`, never by
 # being plausible — that is the sweep `tools/wasm/` owes as the list widens.
 #
-# WHAT IS NOT REGISTERED, BY NAME, so the frontier is readable here.  THE
-# CLOSURE SEATS ARE NO LONGER ONE OF THEM: `__box_lambda`/`__unbox_lambda` and the
-# host-apply arm in both dispatchers landed (w32 P3), and the rows that crossing
-# unblocks are registered above (`w32clos`, `dictbasic`, `setops`) — each one
-# measured green at w32 at js AND through the wasm2js sidecar.  What is left:
-#   * THE SEVEN EFFECT ROWS (asyncorder asyncpure dirunit fastexec nowunit
-#     statplus statunit): measured, they now BOX their closures and die one seat
-#     later, inside the wasm boot (`memory access out of bounds`, no
-#     `__host_call` reached) — the effect host, not the value model.  Register
-#     them in the unit that fixes that;
+# WHAT IS NOT REGISTERED, BY NAME, so the frontier is readable here.  THREE
+# CLASSES HAVE LEFT THIS LIST.  THE CLOSURE SEATS: `__box_lambda`/`__unbox_lambda`
+# and the host-apply arm in both dispatchers landed (w32 P3), and the rows that
+# crossing unblocks are registered above (`w32clos`, `dictbasic`, `setops`) —
+# each one measured green at w32 at js AND through the wasm2js sidecar.  THE
+# EFFECT HOST: the seven effect rows (asyncorder asyncpure dirunit fastexec
+# nowunit statplus statunit) used to box their closures and die inside the wasm
+# boot (`memory access out of bounds`, no `__host_call` reached); the EFFECT-HOST
+# unit fixed that seat, and they are registered in the JSROWS list below, each
+# measured green at js (stdout == its own expected/ pin).  THE LIFTED SELF-TAIL:
+# `liftself`/`liftselfloop`, registered below after W3's spine flatten made the
+# lifted helper's call a loop.  What is left:
 #   * 2 more closure-crossing rows (hkt_functor_list hkt_functor_maybe) MEASURE
 #     GREEN at js and jsfallback, but their `natrun` twins are registered BELOW
 #     this block, so the resolution loop cannot see them: they join the set in the
@@ -3483,6 +3486,14 @@ runmid wasm2string main "$(read_expected wasm2string)"
 # (three captures INCLUDING a sibling alias, an in-place-blit net, and 50000
 # iterations that die by stack through `$app`) were measured green at
 # `QBE_WORDWIDTH=32` before they were registered.
+#
+# THE SEVEN EFFECT ROWS (the EFFECT-HOST unit) joined in this dispatch: each was
+# measured green at `OSIER_BACKEND=js QBE_WORDWIDTH=32` — compile rc 0, and
+# `node <artifact>` printing its own `expected/<name>.txt` byte for byte — with
+# the REPO ROOT as the working directory, because three of them address their
+# inputs repo-relative (`dirunit`: `tests/elm-fixtures/input/dirlist`; `statunit`/
+# `statplus`: `.../dirlist/alpha.txt`).  That is why the `jsrun` arm runs the
+# artifact from `$ROOT` (the native arm's cwd), not from `$CDIR`.
 JGOUT=(); JGSRC=(); JGENTRY=()
 jngroup=0
 JS_FIRST=-1
@@ -3537,6 +3548,13 @@ sh64sign main
 wasm2string main
 liftself main
 liftselfloop main
+asyncorder main
+asyncpure main
+dirunit main
+fastexec main
+nowunit main
+statplus main
+statunit main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROW (U4b, a canary since 2026-12-06) ===
@@ -5649,7 +5667,10 @@ dispatch() {
       fi
       mod=$(module_name "$fixfile")
       qname="$mod.$fn"
-      ( cd "$CDIR" && timeout 60 node "$jsfile" >"$ROW/$name.js.out" 2>"$ROW/$name.js.err" ); jsrc=$?
+      # CWD IS THE NATIVE ARM'S: the effect rows address their inputs
+      # repo-relative (`tests/elm-fixtures/input/...`), so they only answer their
+      # pins from `$ROOT`.  No row here reads a path relative to `$CDIR`.
+      ( cd "$ROOT" && timeout 60 node "$jsfile" >"$ROW/$name.js.out" 2>"$ROW/$name.js.err" ); jsrc=$?
       got="$(cat "$ROW/$name.js.out")"
       if [ "$jsrc" -eq 0 ] && [ "$got" = "$exp" ]; then
         echo "PASS $name (js $qname) -> $got"; pass=$((pass+1))
