@@ -142,6 +142,12 @@ module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitLit, em
 --   * a `Let` body, both `If` arms and every `Case` alt inherit the position;
 --   * `NoTail` is TRANSPARENT — `lowerTail` strips it, so a NoTail'd tail App
 --     IS a tail call in the native lane (Lower.elm:3056) and is a loop here;
+--   * a nested `App` spine is FLATTENED FIRST (`spine`, `Lower.spine`'s rule),
+--     so a `Frontend.Lift`-lifted helper's self-call — the curried
+--     `$app($app(go, [captures]), [own params])` the lift produces — is the
+--     saturated self-call it always was natively; saturation is then judged on
+--     the FLATTENED arg list, and the captures need no special case because
+--     they are the lifted defun's ordinary leading parameters;
 --   * a `Lam` body is a NEW function (`Qbe.Lower`'s paramFacts sets self to ""
 --     for a closure body), so a tail call to the enclosing defun from INSIDE a
 --     lambda is a cross-tail, not a loop;
@@ -882,12 +888,23 @@ emitTail arities self params path exp =
             emitTail arities self params path inner
 
         App app ->
-            case selfTail app.fn app.args self (List.length params) of
-                Just args ->
-                    emitSelfTail arities params args
+            let
+                ( head, args ) =
+                    spine app.fn app.args
 
-                Nothing ->
+                ordinary =
                     Result.map (\e -> "return " ++ e ++ ";") (emitExp arities exp)
+            in
+            case head of
+                GRef ref ->
+                    if (not ref.force) && ref.key == self && (List.length args == List.length params) then
+                        emitSelfTail arities self params args
+
+                    else
+                        ordinary
+
+                _ ->
+                    ordinary
 
         If block ->
             Result.map3
@@ -921,53 +938,69 @@ emitTail arities self params path exp =
             Result.map (\e -> "return " ++ e ++ ";") (emitExp arities exp)
 
 
-{-| Is this `App` a SATURATED self-call (the one shape that becomes a loop)?
-The test is `Mid.Qbe.Lower.callFacts`'s: a `GRef` head that is not a 0-arity
-force, whose arg count is exactly the defun's arity.  Anything else — a
-lambda-headed app, a forced thunk, under/over-application — is a value
-expression and keeps the ordinary call.
+{-| Flatten an `App` spine — `Mid.Qbe.Lower.spine`'s rule, verbatim: a nested
+`App` is the raw tree's curried application (the Arity pass that flattens it is
+not run), and `NoTail` is transparent.  Flattening is what makes a
+`Frontend.Lift`-lifted local's self-call — `$app($app(go, [captures]), [own])`
+in the tree — the SATURATED self-call it is: the captures are the defun's
+leading parameters (`Frontend.Lift` threads them as ordinary params), so the
+flattened arg count is the defun's arity.
 -}
-selfTail : Exp -> List Exp -> String -> Int -> Maybe (List Exp)
-selfTail fn args self arity =
+spine : Exp -> List Exp -> ( Exp, List Exp )
+spine fn args =
     case fn of
-        GRef ref ->
-            if (not ref.force) && ref.key == self && List.length args == arity then
-                Just args
+        App app ->
+            spine app.fn (app.args ++ args)
 
-            else
-                Nothing
+        NoTail inner ->
+            spine inner args
 
         _ ->
-            Nothing
+            ( fn, args )
 
 
 {-| The in-frame loop step: stage every argument into a temp FIRST (an argument
 may read a parameter the previous assignment already overwrote), then blit the
 temps into the parameter slots and `continue` — `lowerSelfTail`'s "stage args,
 blit to the param slots, jump @body".
--}
-emitSelfTail : Ctx -> List Binder -> List Exp -> Result String String
-emitSelfTail arities params args =
-    case sequence (List.indexedMap (\i a -> Result.map (Tuple.pair i) (emitExp arities a)) args) of
-        Err msg ->
-            Err msg
 
-        Ok pairs ->
-            Ok
-                ("{ "
-                    ++ ByteString.join ""
-                        (List.map
-                            (\( i, a ) -> "var $t" ++ ByteString.fromInt i ++ " = " ++ a ++ "; ")
-                            pairs
-                        )
-                    ++ ByteString.join ""
-                        (List.map2
-                            (\b ( i, _ ) -> paramName b ++ " = $t" ++ ByteString.fromInt i ++ "; ")
-                            params
-                            pairs
-                        )
-                    ++ "continue; }"
-                )
+The length test is the CALLER's saturation guard, so this restates it: the blit
+is a `List.map2`, which would silently truncate an over-applied spine into a
+wrong frame.
+-}
+emitSelfTail : Ctx -> String -> List Binder -> List Exp -> Result String String
+emitSelfTail arities self params args =
+    if List.length args /= List.length params then
+        Err
+            ("js: internal — self-tail with "
+                ++ ByteString.fromInt (List.length args)
+                ++ " args for "
+                ++ ByteString.fromInt (List.length params)
+                ++ " params in "
+                ++ self
+            )
+
+    else
+        case sequence (List.indexedMap (\i a -> Result.map (Tuple.pair i) (emitExp arities a)) args) of
+            Err msg ->
+                Err msg
+
+            Ok pairs ->
+                Ok
+                    ("{ "
+                        ++ ByteString.join ""
+                            (List.map
+                                (\( i, a ) -> "var $t" ++ ByteString.fromInt i ++ " = " ++ a ++ "; ")
+                                pairs
+                            )
+                        ++ ByteString.join ""
+                            (List.map2
+                                (\b ( i, _ ) -> paramName b ++ " = $t" ++ ByteString.fromInt i ++ "; ")
+                                params
+                                pairs
+                            )
+                        ++ "continue; }"
+                    )
 
 
 emitTailCase :
