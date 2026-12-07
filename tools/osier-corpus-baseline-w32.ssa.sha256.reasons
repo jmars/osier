@@ -1,1 +1,2 @@
 2026-12-06T22:57:41Z	199 artifacts, 0 moved, 199 added, 0 removed	first w32 corpus baseline at 866c743: the w32 byte oracle for runtime-side landings (modules plan S3, width sub-phase 3)
+2026-12-07T01:31:02Z	199 artifacts, 132 moved, 0 added, 0 removed	w32 re-freeze at HEAD (post runtime respell 690eaf7 + W3 56a7973 — W3 moves zero w32 bytes, measured): the w32 oracle tracks the runtime respell landing
