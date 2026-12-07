@@ -524,6 +524,27 @@ struct Region {
   _pad38 : word;
   _pad39 : word;
   youngUsed : word;
+  // GC U4/PART A, slots 41/42 — APPENDED, so no existing slot moves.
+  //
+  //   slot 41  frameChain  THE SECOND FRAME CHAIN'S HEAD WORD ADDRESS, or 0 for
+  //                        "this lane has only the globals block's word 1".
+  //                        The js/wasm lane's module frames hang off their own
+  //                        head (`Mid.Wasm.Emit`'s `frameHeadAt`, frameBase+0),
+  //                        because the emit-side frames and the JS host's
+  //                        `$rtPush` chain are pushed between each other and
+  //                        the w32 walk reads one shape; the native lane has no
+  //                        such chain and its gcInit writes nothing here (the
+  //                        mmap is zeroed), so the walk below is INERT there.
+  //                        Written by the js lane's own init seat
+  //                        (`Rt.gcInitJs`), never by `Rt.gcInit`.
+  //   slot 42  stress      nonzero = COLLECT AT EVERY ALLOCATION (the js lane's
+  //                        `OSIER_JS_GC_STRESS=1`, read once by `Rt.gcInitJs`).
+  //                        It replaces the emitter's U2 stress collector: there
+  //                        is now ONE collector, and the stress harness is its
+  //                        cadence rather than a second walker.  0 in every
+  //                        normal run and always 0 on the native lane.
+  frameChain : word;
+  stress : word;
 }
 // THE FRAME HEADER LAYOUT (midlang-u6) — the name -> word-slot table.  Before
 // this struct frameBlock/frame-enter/frame-leave spelled the header as
@@ -5701,7 +5722,7 @@ defun Rt.gcInit(dummy : val) -> val {
     // frontier at an 8 MB ceiling (churn's own list is 100% live, so churn at
     // 8 MB dies legitimately on both arms): rc 1 "out of memory" unfixed,
     // rc 0 out=131240 once the +16 was in both texts, 3/3 each.
-    word bmBytes = capBytes / 64 + 16;
+    word bmBytes = capBytes / 8 / VALBYTES + 16;
     // THE NURSERY PLAN (GC NURSERY unit) — SHARED text, present in every
     // MIDGC build, inert unless the young build's spliced-in code reads the
     // slots: youngBytes is 0 unless the ENVIRONMENT asks for the nursery
@@ -5756,7 +5777,7 @@ defun Rt.gcInit(dummy : val) -> val {
     // (VAS only, touched only by young builds) so the LAYOUT — and therefore
     // heapStart, the block map's base and every map index — is the same
     // function of capBytes whether or not the young code is linked.
-    word rsWords = capBytes / 64;
+    word rsWords = capBytes / 8 / VALBYTES;
     word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;
     // THE RESERVATION (VAL-REMOVAL V1/U1c-1 D4/D11).  At 8 bytes the kernel may
     // put the region anywhere it likes.  At 4 bytes it MAY NOT: an i29 fixnum
@@ -5856,7 +5877,7 @@ defun Rt.gcInit(dummy : val) -> val {
       // nothing can grow.  MEASURED: 16 MB heap / 128 MB ceiling -> 2 097 216
       // capacity vs 2 097 152 bodies; 64 MB / 512 MB -> 8 388 672 vs 8 388 608.
       // probe-midgc-guards.sh is the fail-before (a halved stack trips it).
-      word maxBlocks = (capEnd - heapStart) / 64;
+      word maxBlocks = (capEnd - heapStart) / 8 / VALBYTES;
       // ONE-SIDED (GC ARC unit 1b): the `else { return mknil; }` filler is gone.
       // The `thenDiv && not elseDiv` shape splices the continuation into the
       // FALSE path, so this means what it reads as under BOTH readings of a
@@ -5919,6 +5940,111 @@ defun Rt.gcInit(dummy : val) -> val {
     }
   }
 }
+// ==================== GC U4/PART A: THE JS LANE'S REGION SEAT ====================
+// `Rt.gcInitJs` is the js/wasm lane's `Rt.gcInit`.  `Mid.Wasm.Emit` replaces
+// `Rt.gcInit` with a one-instruction thunk that calls THIS defun (the emitter's
+// `synthesizedKeys` stop is what keeps the body above — and its `mmap` — out of
+// an artifact), and nothing on the native lane reaches it: `Rt.gcInit`'s own
+// text is what the native lane runs, `Mid.WasmModule.bootSeeds` is the only
+// seed, and it is the wasm host's boot that carries it.
+//
+// WHAT IT DOES, AND WHY THERE IS NO ARITHMETIC: the wasm emitter owns the
+// region's layout (it is the side that knows `gcBase`, the module's ceiling and
+// therefore the only free space), so it PUBLISHES the numbers as a data segment
+// in the globals block, at words 40..52, and this seat INSTALLS them into the
+// Region.  The agreement is therefore structural rather than duplicated: one
+// derivation (`Mid.Wasm.Emit.gcLayoutFor`), one reader (here), and no way for
+// the two lanes' numbers to drift apart — the native lane never reads these
+// words, and this lane never derives one.
+//
+//   word 40 base        the Region struct's own address (the GC region's base)
+//   word 41 heapStart   the first object body (the struct + tables are below)
+//   word 42 heapEnd     the CURRENT limit; js starts it at the ceiling
+//   word 43 capEnd      the ceiling's end
+//   word 44 classTab    the per-class free-list heads
+//   word 45 bmPtr       the block map (one byte per 32-byte granule)
+//   word 46 markEnd     the mark stack's end (markTop starts at 64)
+//   word 47 rsBase      the remembered set (reserved, never used: no nursery)
+//   word 48 rsEnd
+//   word 49 numClass
+//   word 50 heapBytes   the budget number the ceiling die prints
+//   word 51 frameChain  the MODULE FRAME CHAIN's head word address
+//   word 52 regionSize  base..capEnd (informational; the seat checks capEnd)
+//
+// THE KNOBS, read once here exactly as the native seat reads them:
+// QBE_MIDGC_STATS (glob word 8: one stats line per collect), QBE_MIDGC_VERIFY
+// (region slot 27: the post-sweep invariant walk), OSIER_JS_GC_STRESS (region
+// slot 42: collect at EVERY allocation — the U2/U3 stress harness is now THIS
+// collector's cadence, not a second walker).
+defun Rt.gcInitJs(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word region = wload(glob, 0);
+  if (mkbool(region != 0)) {
+    return mknum!(region);
+  } else {
+    word base = wload(glob, 40);
+    if (mkbool(base == 0)) {
+      call Rt.die(rawstr("qbe-rt: midgc: the js lane has no GC layout published (the emitter's data segment is missing)"));
+      return mknil;
+    } else {
+      word statsKnob = rawcall getenv(rawstr("QBE_MIDGC_STATS"));
+      word verifyKnob = rawcall getenv(rawstr("QBE_MIDGC_VERIFY"));
+      word stressKnob = rawcall getenv(rawstr("OSIER_JS_GC_STRESS"));
+      word capEnd = wload(glob, 43);
+      wstore(glob, 8, statsKnob);
+      *Region r = base;
+      r->magic = 1229211459 + 77 * 1073741824 * 4;
+      r->classTab = wload(glob, 44);
+      r->heapStart = wload(glob, 41);
+      r->cursor = wload(glob, 41);
+      r->heapEnd = capEnd;
+      r->markTop = 64;
+      r->markEnd = wload(glob, 46);
+      r->noreuse = 0;
+      r->heapBytes = wload(glob, 50);
+      r->allocated = 0;
+      r->numClass = wload(glob, 49);
+      r->capEnd = capEnd;
+      r->bmPtr = wload(glob, 45);
+      r->freedN = 0;
+      r->verify = payload((verifyKnob != 0) ? mknum!(1) : mknum!(0), 0);
+      r->frameChain = wload(glob, 51);
+      r->stress = payload((stressKnob != 0) ? mknum!(1) : mknum!(0), 0);
+      r->young = 0;
+      r->youngStart = capEnd;
+      r->youngEnd = capEnd;
+      r->youngCursor = capEnd;
+      r->rsBase = wload(glob, 47);
+      r->rsTop = 0;
+      r->rsEnd = wload(glob, 48);
+      wstore(glob, 0, base);
+      // THE INITIAL HEAP (the plan's `OSIER_JS_GC_MB`, default = the whole
+      // ceiling), read AFTER the region word is published and that ordering is
+      // load-bearing: `Rt.gcEnvNum` is not frame-free at this width (its loop
+      // needs an auto-cell, i.e. an ALLOCATION), and an allocation before the
+      // region word is set re-enters `Rt.gcInit` -> this seat -> the env read
+      // again, forever (MEASURED: the depth guard fired at 2000 frames on
+      // everything, knob or no knob, which is how this ordering was found).
+      // With the word published, a re-entry answers the half-built region and
+      // returns, and the knob then only RAISES the limit below the ceiling.
+      word mbP = rawcall getenv(rawstr("OSIER_JS_GC_MB"));
+      // The env reader has one twin per width (`Rt.gcInit`'s own two spellings):
+      // the 8-byte arm boxes the pointer, the 4-byte arm takes it raw.
+      // >>> QBE_W64-ONLY
+      val mbArgV = call Rt.gcEnvNum(mknum!(mbP), mknum!(0));
+      word mbArg = payload(mbArgV, 0);
+      // <<< QBE_W64-ONLY
+      // >>> QBE_W32-ONLY
+      word mbArg = call Rt.gcEnvNum(mbP, 0);
+      // <<< QBE_W32-ONLY
+      word limByMb = wload(glob, 41) + mbArg * 1048576;
+      word heapEndW = payload((mkbool(mbArg == 0) || mkbool(limByMb > capEnd)) ? mknum!(capEnd) : mknum!(limByMb), 0);
+      r->heapEnd = heapEndW;
+      return mknum!(base);
+    }
+  }
+}
+// <<< THE REGION SEAT
 // THE REGION WITHOUT THE CALL (perf U3).  `Rt.gcInit`'s early exit tests
 // exactly ONE predicate — `wload(rt_glob_addr(), 0) != 0`, the region word —
 // and that word is written exactly once (gcInit's own `wstore(glob, 0, base)`)
@@ -6433,7 +6559,7 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   // precedent, :9334) rather than `rawcall rt_glob_addr()` is what keeps the
   // guard call-free; do not "tidy" it back into the accessor.
   word censTab = wload(rawsym("rt_glob"), 7);
-  val cens = (censTab != 0) ? call Rt.censBump(mknum!(kindW), mknum!(phys * 8)) : mknil;
+  val cens = (censTab != 0) ? call Rt.censBump(mknum!(kindW), mknum!(phys * VALBYTES)) : mknil;
   // THE HEADER WORD, BUILT ONCE (perf U-P2 alloc-slim): Rt.kindHdr's arithmetic
   // — the scan-kind sum, the class shift and the code shift — inlined at the
   // allocation path's header writes, so a fresh header no longer costs a boxed
@@ -6478,7 +6604,15 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   // LIMIT, not a cell count, and at QBE_HEAP_MB=32768 it is 2^35, well past
   // the 32-bit width Mid's `>>>` works at.  This divide sat on the same
   // per-allocation path as the class ladder's two and cost the same `idivq`.
-  word trig = payload((allocated * 4 > (regionW->heapEnd - regionW->heapStart)) ? call Rt.collect(mknum!(0)) : mknil, 0);
+  // GC U4/PART A: THE STRESS CADENCE IS THE COLLECTOR'S OWN.  `stress` (region
+  // slot 42) is nonzero when the js lane's `OSIER_JS_GC_STRESS` armed the run —
+  // the U2/U3 harness asked "does every live Value survive a collect at EVERY
+  // allocation", and it is now this ONE collector that answers it.  The native
+  // lane never sets the word (its region is mmap-zeroed), so the extra compare
+  // is inert there; the collect itself resets `allocated`, so a stress run's
+  // cadence is exactly one collect per allocation and a normal run's is the
+  // budget trigger it always was.
+  word trig = payload((mkbool(regionW->stress != 0) || mkbool(allocated * 4 > (regionW->heapEnd - regionW->heapStart))) ? call Rt.collect(mknum!(0)) : mknil, 0);
   // >>> QBE_MIDGC_YOUNG-ONLY
   // THE NURSERY PATH (GC NURSERY unit): when the young space is active, every
   // request that FITS in it bumps there (never the old free lists — the
@@ -6489,21 +6623,21 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   // by the dispatch test, and the young space is empty again.  Requests
   // BIGGER than the young space (and every request in a young-OFF run) fall
   // through to the old path below, untouched.
-  if (mkbool(regionW->young != 0) && mkbool(phys * 8 <= regionW->youngEnd - regionW->youngStart)) {
+  if (mkbool(regionW->young != 0) && mkbool(phys * VALBYTES <= regionW->youngEnd - regionW->youngStart)) {
     word yc0 = regionW->youngCursor;
-    if (mkbool(yc0 + phys * 8 > regionW->youngEnd)) {
+    if (mkbool(yc0 + phys * VALBYTES > regionW->youngEnd)) {
       call Rt.gcScavenge(mknum!(0));
       word yc1 = regionW->youngCursor;
       vstore(yc1, -2, hdrW);
       vstore(yc1, -1, countW);
-      regionW->youngCursor = yc1 + phys * 8;
-      regionW->allocated = regionW->allocated + phys * 8;
+      regionW->youngCursor = yc1 + phys * VALBYTES;
+      regionW->allocated = regionW->allocated + phys * VALBYTES;
       return mknum!(yc1);
     } else {
       vstore(yc0, -2, hdrW);
       vstore(yc0, -1, countW);
-      regionW->youngCursor = yc0 + phys * 8;
-      regionW->allocated = regionW->allocated + phys * 8;
+      regionW->youngCursor = yc0 + phys * VALBYTES;
+      regionW->allocated = regionW->allocated + phys * VALBYTES;
       return mknum!(yc0);
     }
   }
@@ -6513,16 +6647,16 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   if (mkbool(firstW == 0)) {
     word cursor = regionW->cursor;
     word heapEnd = regionW->heapEnd;
-    if (mkbool(cursor + phys * 8 < heapEnd)) {
+    if (mkbool(cursor + phys * VALBYTES < heapEnd)) {
       vstore(cursor, -2, hdrW);
       vstore(cursor, -1, countW);
       // THE BLOCK MAP IS WRITTEN ON THE BUMP PATH ONLY (GC ARC unit 2): a block
       // start is a PERMANENT property of the address in a non-moving collector,
       // so a free-list pop (Rt.gcAllocGo) only flips the byte back to LIVE, and
       // the sweep flips it to FREED.  One shift and one byte store.
-      bytestore(regionW->bmPtr + ((cursor - regionW->heapStart) >> 6), 0, 1);
-      regionW->cursor = cursor + phys * 8;
-      regionW->allocated = regionW->allocated + phys * 8;
+      bytestore(regionW->bmPtr + (((cursor - regionW->heapStart) >> 3) / VALBYTES), 0, 1);
+      regionW->cursor = cursor + phys * VALBYTES;
+      regionW->allocated = regionW->allocated + phys * VALBYTES;
       return mknum!(cursor);
     } else {
       call Rt.collect(mknum!(0));
@@ -6540,7 +6674,7 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
         // marker's bound (heapEnd) grows with it.
         word heapStart = regionW->heapStart;
         word capEnd = regionW->capEnd;
-        word needLim = (cursor + phys * 8) - heapStart;
+        word needLim = (cursor + phys * VALBYTES) - heapStart;
         word lim = heapEnd - heapStart;
         word dbl = lim * 2;
         word limUp = payload((dbl < needLim) ? mknum!(needLim) : mknum!(dbl), 0);
@@ -6555,12 +6689,12 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
         // The old form relied on the dead-bind landmine exactly like the
         // trigger above did.
         word grew = payload((newEnd > heapEnd) ? call Rt.gcGrow(region, mknum!(newEnd)) : mknil, 0);
-        if (mkbool(cursor + phys * 8 < regionW->heapEnd)) {
+        if (mkbool(cursor + phys * VALBYTES < regionW->heapEnd)) {
           vstore(cursor, -2, hdrW);
           vstore(cursor, -1, countW);
-          bytestore(regionW->bmPtr + ((cursor - regionW->heapStart) >> 6), 0, 1);
-          regionW->cursor = cursor + phys * 8;
-          regionW->allocated = regionW->allocated + phys * 8;
+          bytestore(regionW->bmPtr + (((cursor - regionW->heapStart) >> 3) / VALBYTES), 0, 1);
+          regionW->cursor = cursor + phys * VALBYTES;
+          regionW->allocated = regionW->allocated + phys * VALBYTES;
           return mknum!(cursor);
         } else {
           // THE CEILING, LOUDLY.  `heapEnd` is the ceiling here (the growth
@@ -6575,12 +6709,12 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
           return mknil;
         }
       } else {
-        regionW->allocated = regionW->allocated + phys * 8;
+        regionW->allocated = regionW->allocated + phys * VALBYTES;
         return mknum!(retryW);
       }
     }
   } else {
-    regionW->allocated = regionW->allocated + phys * 8;
+    regionW->allocated = regionW->allocated + phys * VALBYTES;
     return mknum!(firstW);
   }
 }
@@ -6650,7 +6784,7 @@ defun Rt.gcAllocGo(region : val, cls : val) -> val {
       // `storew p-8`/`p-4` at 32 — hence `vstore`, whose emit is the identity at 8.
       vstore(head, -1, count);
       // the block start is permanent; only its STATE flips (GC ARC unit 2)
-      bytestore(regionW->bmPtr + (head - regionW->heapStart) / 64, 0, 1);
+      bytestore(regionW->bmPtr + (head - regionW->heapStart) / 8 / VALBYTES, 0, 1);
       return mknum!(head);
     }
   }
@@ -6759,6 +6893,7 @@ defun Rt.collect(dummy : val) -> val {
         word sU = region->sweepUs;
         call Rt.gcNumOut(mknum!(rawstr("midgc: c=")), mknum!(cN), mknum!(regW));
         call Rt.gcNumOut(mknum!(rawstr(" mark=")), mknum!(mN), mknum!(regW));
+        call Rt.gcNumOut(mknum!(rawstr(" freed=")), mknum!(region->freedN), mknum!(regW));
         call Rt.gcNumOut(mknum!(rawstr(" swept=")), mknum!(sN), mknum!(regW));
         call Rt.gcNumOut(mknum!(rawstr(" markUs=")), mknum!(mU), mknum!(regW));
         call Rt.gcNumOut(mknum!(rawstr(" sweepUs=")), mknum!(sU), mknum!(regW));
@@ -7146,7 +7281,7 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
       // <<< QBE_W64-ONLY
       word inOld = (vec >= region->heapStart) * (vec < region->cursor);
       word old = if (inOld != 0) {
-        word st = byteload(region->bmPtr + (vec - region->heapStart) / 64, 0);
+        word st = byteload(region->bmPtr + (vec - region->heapStart) / 8 / VALBYTES, 0);
         word flags = vload(vec, -2);
         word kind1 = (flags >> 1) & 1;
         word rsClear = (flags / RSBIT) == 0;
@@ -7205,8 +7340,8 @@ defun Rt.gcPromoteAlloc(cls : val, kind : val, count : val) -> val {
     wstore(table, clsW, vload(head, 0));
     vstore(head, -2, hdrW);
     vstore(head, -1, countW);
-    bytestore(rw->bmPtr + (head - rw->heapStart) / 64, 0, 1);
-    rw->allocated = rw->allocated + phys * 8;
+    bytestore(rw->bmPtr + (head - rw->heapStart) / 8 / VALBYTES, 0, 1);
+    rw->allocated = rw->allocated + phys * VALBYTES;
     return mknum(head);
   }
   word cursor = rw->cursor;
@@ -7218,27 +7353,27 @@ defun Rt.gcPromoteAlloc(cls : val, kind : val, count : val) -> val {
   // limit even with the cursor at offset 0 — the startup grow-to-the-ceiling
   // (reserve-only: heapEnd is a LIMIT inside the already-mapped region, so it
   // raised VAS, not RSS — the frontier stayed at the live set).
-  if (mkbool(cursor + phys * 8 < rw->heapEnd)) {
+  if (mkbool(cursor + phys * VALBYTES < rw->heapEnd)) {
     vstore(cursor, -2, hdrW);
     vstore(cursor, -1, countW);
-    bytestore(rw->bmPtr + (cursor - rw->heapStart) / 64, 0, 1);
-    rw->cursor = cursor + phys * 8;
-    rw->allocated = rw->allocated + phys * 8;
+    bytestore(rw->bmPtr + (cursor - rw->heapStart) / 8 / VALBYTES, 0, 1);
+    rw->cursor = cursor + phys * VALBYTES;
+    rw->allocated = rw->allocated + phys * VALBYTES;
     return mknum(cursor);
   }
-  word needLim = (cursor + phys * 8) - heapStart;
+  word needLim = (cursor + phys * VALBYTES) - heapStart;
   word lim = rw->heapEnd - heapStart;
   word dbl = lim * 2;
   word limUp = payload((dbl < needLim) ? mknum(needLim) : mknum(dbl), 0);
   word capLim = rw->capEnd - heapStart;
   word limCap = payload((limUp < capLim) ? mknum(limUp) : mknum(capLim), 0);
   word grew = payload(((heapStart + limCap) > rw->heapEnd) ? call Rt.gcGrow(mknum([word](rw)), mknum(heapStart + limCap)) : mknil, 0);
-  if (mkbool(cursor + phys * 8 < rw->heapEnd)) {
+  if (mkbool(cursor + phys * VALBYTES < rw->heapEnd)) {
     vstore(cursor, -2, hdrW);
     vstore(cursor, -1, countW);
-    bytestore(rw->bmPtr + (cursor - rw->heapStart) / 64, 0, 1);
-    rw->cursor = cursor + phys * 8;
-    rw->allocated = rw->allocated + phys * 8;
+    bytestore(rw->bmPtr + (cursor - rw->heapStart) / 8 / VALBYTES, 0, 1);
+    rw->cursor = cursor + phys * VALBYTES;
+    rw->allocated = rw->allocated + phys * VALBYTES;
     return mknum(cursor);
   }
   call Rt.gcNumOut(mknum(rawstr("qbe-rt: midgc: young promote out of memory: heap at its ceiling of ")), mknum(capLim / 1048576), mknum([word](rw)));
@@ -7346,7 +7481,7 @@ defun Rt.gcScavPtr(p : val) -> val {
   vstore(ptr, -2, flags + FWDBIT);
   vstore(ptr, -1, nw);
   vstore(ptr, 0, 15);
-  region->scavBytes = region->scavBytes + phys * 8;
+  region->scavBytes = region->scavBytes + phys * VALBYTES;
   region->scavBodies = region->scavBodies + 1;
   word top = region->markTop;
   if (mkbool(top >= region->markEnd)) {
@@ -7448,7 +7583,7 @@ defun Rt.gcScavPtr(ptr : word) -> word {
   vstore(ptr, -2, flags + FWDBIT);
   vstore(ptr, -1, nw);
   vstore(ptr, 0, 15);
-  region->scavBytes = region->scavBytes + phys * 8;
+  region->scavBytes = region->scavBytes + phys * VALBYTES;
   region->scavBodies = region->scavBodies + 1;
   word top = region->markTop;
   if (mkbool(top >= region->markEnd)) {
@@ -7707,7 +7842,7 @@ defun Rt.gcScavOne(blk : val) -> val {
   if (mkbool(b < region->heapStart) || mkbool(b >= region->cursor)) {
     return mknil;
   }
-  word state = byteload(region->bmPtr + (b - region->heapStart) / 64, 0);
+  word state = byteload(region->bmPtr + (b - region->heapStart) / 8 / VALBYTES, 0);
   word flags = vload(b, -2);
   // RS test by DIVISION (an `&` here lowers w-class and truncates bit 61
   // away): flags / 2^61 == 1 iff RS is set and FWD is clear.
@@ -7908,6 +8043,26 @@ defun Rt.gcMarkRoots(i : val) -> val {
     call Rt.gcScanValueArray(mknum!(f + 24), mknum!(wload(f, 0)));
     f = next;
   }
+  // GC U4/PART A: THE SECOND CHAIN — THE MODULE'S OWN FRAMES.  The js/wasm lane
+  // pushes a frame per lowered defun on a head of its own (frameBase+0,
+  // `Mid.Wasm.Emit`'s `frameHeadAt`) because the emit-side frames and the JS
+  // host's chain are pushed BETWEEN each other and one shared head would need
+  // one shape.  `region->frameChain` is that head's ADDRESS, published by the
+  // lane's own init seat; the native lane never writes it (mmap-zeroed), so the
+  // loop is inert there and this costs one load.  Same shape, same slot stride:
+  // `live@0`, `next@wload(f,1)`, slots at f+24, scanned at the value stride.
+  *Region region = wload(glob, 0);
+  word fc = region->frameChain;
+  // A CONDITIONAL VALUE, not a guarded statement: Mid has no both-falling
+  // mid-block `if`, and reading through a null head would fault on the native
+  // lane (where `frameChain` is 0 by construction).  The false arm reads
+  // NOTHING and the loop below is a no-op.
+  word g = payload((fc != 0) ? mknum!(wload(fc, 0)) : mknum!(0), 0);
+  while (g != 0) {
+    word gnext = wload(g, 1);
+    call Rt.gcScanValueArray(mknum!(g + 24), mknum!(wload(g, 0)));
+    g = gnext;
+  }
   return mknil;
 }
 // <<< QBE_W64-ONLY
@@ -7945,6 +8100,16 @@ defun Rt.gcMarkRoots(i : word) -> word {
     word next = wload(f, 1);
     call Rt.gcScanValueArray(f + 24, wload(f, 0));
     f = next;
+  }
+  // GC U4/PART A: THE SECOND CHAIN — see the w64 twin's note.  `frameChain` is
+  // the MODULE frames' head word address (frameBase+0); 0 on the native lane.
+  *Region region = wload(glob, 0);
+  word fc = region->frameChain;
+  word g = payload((fc != 0) ? mknum!(wload(fc, 0)) : mknum!(0), 0);
+  while (g != 0) {
+    word gnext = wload(g, 1);
+    call Rt.gcScanValueArray(g + 24, wload(g, 0));
+    g = gnext;
   }
   return 0;
 }
@@ -8078,7 +8243,7 @@ defun Rt.gcSweep(cursor : val) -> val {
     word phys = payload((cls <= 512) ? mknum!(cls * 8) : mknum!(4096 + (cls - 512) * 4096), 0);
     if (mkbool(marked == 1)) {
       vstore(cursorW, -2, flags - 1);
-      return call Rt.gcSweep(mknum!(cursorW + phys * 8));
+      return call Rt.gcSweep(mknum!(cursorW + phys * VALBYTES));
     } else {
       // A FREED block leaves the remembered set (GC NURSERY unit): clear the
       // RS bit so a stale set entry is dropped by the scavenge's state test
@@ -8093,9 +8258,9 @@ defun Rt.gcSweep(cursor : val) -> val {
       // the state, so a stale pointer to this block is refused by name instead
       // of being marked (which would push the free-list LINK as if it were a
       // value and write a flags word into whatever block the garbage tag led to).
-      bytestore(region->bmPtr + (cursorW - region->heapStart) / 64, 0, 2);
+      bytestore(region->bmPtr + (cursorW - region->heapStart) / 8 / VALBYTES, 0, 2);
       region->freedN = region->freedN + 1;
-      return call Rt.gcSweep(mknum!(cursorW + phys * 8));
+      return call Rt.gcSweep(mknum!(cursorW + phys * VALBYTES));
     }
   }
 }
@@ -8143,7 +8308,7 @@ defun Rt.gcMarkPtr(p : val) -> val {
     // named offsets are the whole diagnosis: the collect number says WHEN, the
     // heap offset says WHERE, and the state says WHAT (0 = interior, 2 = fired).
     word off = ptr - heapStart;
-    word idx = off / 64;
+    word idx = off / 8 / VALBYTES;
     word state = byteload(region->bmPtr + idx, 0);
     word stateW = payload((state == 0) ? mknum!(0) : mknum!(state), 0);
     // The map is COARSE (one byte per 64-byte minimum block), so a start is
@@ -8152,7 +8317,7 @@ defun Rt.gcMarkPtr(p : val) -> val {
     // ladder is 4096-word granular), so a real start always satisfies BOTH.
     // Without the second test an INTERIOR pointer that stays inside the first
     // 64-byte slot of a block would read its block's own entry and pass.
-    if (mkbool(stateW == 0) || mkbool(idx * 64 != off)) {
+    if (mkbool(stateW == 0) || mkbool(idx * 8 * VALBYTES != off)) {
       call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY: mark of a NON-BLOCK-START pointer at heap offset ")), mknum!(ptr - heapStart), mknum!(regW));
       return mknil;
     }
@@ -8206,10 +8371,10 @@ defun Rt.gcMarkPtr(ptr : word) -> word {
   }
   if (mkbool(ptr != 0) && (mkbool(ptr >= heapStart) && mkbool(ptr < heapEnd))) {
     word off = ptr - heapStart;
-    word idx = off / 64;
+    word idx = off / 8 / VALBYTES;
     word state = byteload(region->bmPtr + idx, 0);
     word stateW = payload((state == 0) ? mknum!(0) : mknum!(state), 0);
-    if (mkbool(stateW == 0) || mkbool(idx * 64 != off)) {
+    if (mkbool(stateW == 0) || mkbool(idx * 8 * VALBYTES != off)) {
       call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: VERIFY: mark of a NON-BLOCK-START pointer at heap offset ")), mknum(ptr - heapStart), mknum(regW));
       return 0;
     }
@@ -8335,7 +8500,7 @@ defun Rt.gcVerify(p : val, n : val) -> val {
   // the unmasked shift would fail the class checks below spuriously.
   word cls = (flags >> 2) & 4194303;
   word phys = payload((cls <= 512) ? mknum!(cls * 8) : mknum!(4096 + (cls - 512) * 4096), 0);
-  word state = byteload(bm + (pw - heapStart) / 64, 0);
+  word state = byteload(bm + (pw - heapStart) / 8 / VALBYTES, 0);
   // V1: the allocator's record of block starts must contain this address.
   if (mkbool(state == 0)) {
     call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY V1: the sweep stands on a NON-BLOCK-START at heap offset ")), mknum!(pw - heapStart), mknum!(regW));
@@ -8355,7 +8520,7 @@ defun Rt.gcVerify(p : val, n : val) -> val {
     call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY V1: block CLASS OUT OF RANGE at heap offset ")), mknum!(pw - heapStart), mknum!(regW));
     return mknil;
   }
-  return call Rt.gcVerify(mknum!(pw + phys * 8), mknum!(nW + 1));
+  return call Rt.gcVerify(mknum!(pw + phys * VALBYTES), mknum!(nW + 1));
 }
 // Rt.gcVerifyList: THE FREE-LIST WALK, one defun and one class at a time.
 // `node` 0 means "this list ended, step to the next class"; `acc` is the
@@ -8399,7 +8564,7 @@ defun Rt.gcVerifyList(node : val, cls : val, acc : val) -> val {
     return mknil;
   }
   // V5: every link is a block start, in the FREE state, on its OWN class.
-  word state = byteload(region->bmPtr + (nd - region->heapStart) / 64, 0);
+  word state = byteload(region->bmPtr + (nd - region->heapStart) / 8 / VALBYTES, 0);
   if (mkbool(state != 2)) {
     call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY V5: a free-list link is NOT a freed block start (state) at heap offset ")), mknum!(nd - region->heapStart), mknum!(regW));
     return mknil;

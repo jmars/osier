@@ -118,6 +118,19 @@ for (const [mod, name, t] of imports) {
 }
 
 let inst;
+// GC U4/PART A: THE ALLOCATOR READS THE MODULE'S OWN GLOBALS BLOCK.  Before this
+// unit the js lane's `Rt.gcInit` published the literal marker 1 and nothing read
+// a region, so this seat answering 0 was harmless; the collector now installs
+// its Region from the layout words the emitter publishes in that block
+// (`Mid.Wasm.Emit.gcLayoutFor`), so the seat must answer the REAL address — the
+// fixed cell block's globals half, which the module exports as `__host_cells`.
+// The import object is read AT INSTANTIATION, so the override goes in before it
+// (a replacement after the fact is invisible to the instance — MEASURED).
+for (const [mod, name] of imports) {
+  if (name === 'rt_glob_addr') {
+    env[mod][name] = function () { return inst.exports.__host_cells() + 8n; };
+  }
+}
 try {
   inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), env);
 } catch (e) {

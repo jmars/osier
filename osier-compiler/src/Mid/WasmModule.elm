@@ -657,6 +657,13 @@ bootSeeds =
     , "Rt.hostCall"
     , "Rt.gcAlloc"
     , "Rt.collect"
+    -- GC U4/PART A: THE JS LANE'S REGION SEAT.  `Rt.gcInit` is still one of
+    -- `WasmEmit.synthesizedKeys`, and what replaces it is a call thunk to this
+    -- defun (its body installs the Region the emitter's own layout reserved).
+    -- A synthesized defun contributes no call edges, so nothing else can put
+    -- this key in the module: it is seeded exactly like the two that used to
+    -- be synthesized whole.
+    , "Rt.gcInitJs"
     , "Rt.hostRun"
     -- THE BOOT CONTRACT'S TWO RUNTIME SEATS.  `Rt.main`'s prologue is
     -- `Rt.boot(mknil)` then `Rt.argvInstall(mode, nargs, argv)`; `__boot` now
