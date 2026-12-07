@@ -289,6 +289,25 @@ module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitModuleAt, pinnedMaxPage
 --     result used to be dropped (`0x1A`) and the first store into the block
 --     trapped with an unnamed `memory access out of bounds`.
 --
+-- GC U1 MAKES THE HEAP WALKABLE, and it is one partition plus one allocator
+-- (`checkHeapLayout`, `allocKBody`, `heapCheckText` in Mid.Js.Emit):
+--
+--   * the linear memory is PARTITIONED once, at emit time —
+--     [statics | host cells | C heap | frame region | GC heap] — so each region
+--     has a fixed base that no later unit has to move.  `__alloc`/`__malloc`
+--     still bump the C heap (raw, immortal, eternal by the runtime's own
+--     contract) and now die on THAT region's ceiling instead of running into
+--     the next one;
+--   * every VALUE-BEARING allocation goes through `__allocK`, which bumps the
+--     GC heap and writes the collector's header itself: the scan bit, the kind
+--     code, the count, and — new — the TRUE CLASS from `Rt.gcAlloc`'s own
+--     ladder.  A raw block (`allocraw`, `allocN`, the closure descriptor) gets
+--     the same header with kind 0, so the walk steps over it;
+--   * the result: `[gcBase, gcCursor)` is a sequence of class'd blocks, which
+--     is what `OSIER_JS_HEAPCHECK=1` walks and what U2's marker will scan.
+--     Nothing is reclaimed yet — that is U4 — and `Rt.collect` is still the
+--     documented no-op.
+--
 -- W8f ADDS THE EXEC SEAM, and it is one special case plus one seat:
 --
 --   * `rawcall fork()` does NOT become an import.  The `RawCallExtern` arm lowers
@@ -474,18 +493,52 @@ emitWith layout boundary rawAbiKeys defuns keys =
                 cellsBase =
                     alignUp staticEnd
 
-                arena =
+                -- GC U1: THE FIXED HEAP LAYOUT.  The linear memory is
+                -- partitioned ONCE, here, and every base is derived from the
+                -- statics' own end, so no two regions can overlap:
+                --
+                --   [0, 4096)             page 0's low KiB (nothing writes it)
+                --   [staticBase, end)     the data segment
+                --   [cellsBase, +cells)   the host's fixed cells (errno + globs)
+                --   [cHeapBase, cHeapEnd) THE C HEAP: raw, immortal, UNWALKED
+                --                         (`__alloc`/`__malloc`, the host's
+                --                         staging, argv, `malloc`'s seat)
+                --   [frameBase, +1 MiB)   THE FRAME REGION: reserved, unused
+                --                         until U2 (a fixed address U2 will fill)
+                --   [gcBase, ceiling)     THE GC HEAP: managed, class'd,
+                --                         WALKABLE (`__allocK` only)
+                --
+                -- WHY THE SPLIT.  A walk is `header -> class -> size -> next`,
+                -- so EVERY byte between the region's base and its cursor must
+                -- belong to a block whose header says its own size.  A raw
+                -- byte buffer (`allocraw`) or a host staging block has no such
+                -- header, so it cannot live in the walked region; the two
+                -- heaps are what makes "the GC heap is walkable" a property of
+                -- the region rather than a promise about every call site.
+                cHeapBase =
                     if needsCells then
-                        cellsBase + hostCellsBytes
+                        alignUp (cellsBase + hostCellsBytes)
 
                     else
                         alignUp staticEnd
+
+                cHeapEnd =
+                    alignUp (cHeapBase + cHeapBytes)
+
+                frameBase =
+                    alignUp (cHeapEnd + frameRegionBytes)
+
+                gcBase =
+                    alignUp frameBase
             in
-            case checkImports imports of
-                Err msg ->
+            case ( checkImports imports, checkHeapLayout gcBase ) of
+                ( Err msg, _ ) ->
                     Err msg
 
-                Ok () ->
+                ( _, Err msg ) ->
+                    Err msg
+
+                ( Ok (), Ok () ) ->
                     let
                         importCount =
                             List.length imports
@@ -531,7 +584,9 @@ emitWith layout boundary rawAbiKeys defuns keys =
                                 Dict.fromList (List.map (\d -> ( d.key, arityOfDefun d )) picked)
                             , statics =
                                 Dict.fromList (List.map (\( s, addr, _ ) -> ( s, addr )) statics)
-                            , arena = arena
+                            , cHeapBase = cHeapBase
+                            , cHeapEnd = cHeapEnd
+                            , gcBase = gcBase
                             , cells = cellsBase
                             , depth =
                                 if boundary then
@@ -635,7 +690,8 @@ emitWith layout boundary rawAbiKeys defuns keys =
                                                 funcs
                                                 picked
                                                 statics
-                                                arena
+                                                cHeapBase
+                                                gcBase
                                                 typeKeys
                                                 synthetic
                                                 tableEntries
@@ -761,11 +817,12 @@ assemble :
     -> List Defun
     -> List ( String, Int, List Int )
     -> Int
+    -> Int
     -> List Int
     -> List ( Int, Bytes )
     -> List ( String, Int )
     -> Result String Bytes
-assemble boundary imports helpers funcs picked statics arena typeKeys synthetic tableEntries =
+assemble boundary imports helpers funcs picked statics cHeapBase gcBase typeKeys synthetic tableEntries =
     let
         helperKeys =
             List.map (\h -> typeKey h.arity h.results) helpers
@@ -864,7 +921,14 @@ assemble boundary imports helpers funcs picked statics arena typeKeys synthetic 
             if boundary then
                 [ Bin.section 6
                     (Bin.vec
-                        [ [ 0x7E, 0x01 ] ++ i64c arena ++ [ 0x0B ]
+                        [ -- GC U1: THE C HEAP'S CURSOR (index 0) — the raw,
+                          -- immortal region.  `__alloc` and `__malloc` bump it
+                          -- (they are the same allocator: nothing has rewound
+                          -- either since the boundary's `__reset` became a
+                          -- no-op), and it is bounded by `cHeapEnd`: a C-heap
+                          -- block may never reach into the frame region or the
+                          -- GC heap, because neither is walkable C-heap memory.
+                          [ 0x7E, 0x01 ] ++ i64c cHeapBase ++ [ 0x0B ]
                         , -- the depth counter the guard increments (W4's pinned
                           -- stack bound); a mutable i64 global, index 1.
                           [ 0x7E, 0x01 ] ++ i64c 0 ++ [ 0x0B ]
@@ -875,8 +939,14 @@ assemble boundary imports helpers funcs picked statics arena typeKeys synthetic 
                           -- NO-OP since the arena went monotone, so no rewind
                           -- reads this global: `__malloc` still advances it as the
                           -- marker a host GC would reclaim ABOVE.  It starts at
-                          -- `arena`.
-                          [ 0x7E, 0x01 ] ++ i64c arena ++ [ 0x0B ]
+                          -- the C heap's base.
+                          [ 0x7E, 0x01 ] ++ i64c cHeapBase ++ [ 0x0B ]
+                        , -- GC U1: THE GC HEAP'S CURSOR (index 3) — the walked
+                          -- region's bump pointer.  `__allocK` is its only
+                          -- writer, and every block it hands out carries the
+                          -- collector's header (class + kind + scan bit), so
+                          -- [gcBase, this) is a sequence of class'd blocks.
+                          [ 0x7E, 0x01 ] ++ i64c gcBase ++ [ 0x0B ]
                         ]
                     )
                 ]
@@ -905,7 +975,13 @@ assemble boundary imports helpers funcs picked statics arena typeKeys synthetic 
                 ]
 
         pages =
-            max 1 ((arena + 65535) // 65536)
+            -- GC U1: the memory starts covering the GC heap's BASE, so the
+            -- region's address is mapped before anything bumps into it and a
+            -- later `memory.grow` only ever extends the GC heap (the C heap
+            -- below it is already mapped).  This is a page count, not a
+            -- reservation of RAM: wasm's initial memory is zero pages of a
+            -- linear address space.
+            max 1 ((gcBase + 65535) // 65536)
 
         -- W8d: THE PINNED CEILING.  The memory's MAXIMUM is a compile-time
         -- number, so a `memory.grow` past it answers -1 and `__alloc` turns
@@ -993,6 +1069,73 @@ measurement that it is not merely large.
 pinnedMaxPages : Int
 pinnedMaxPages =
     1024
+
+
+{-| GC U1: THE C HEAP'S SIZE, in bytes — the raw, immortal region the
+`malloc`/`free` seats, the host's staging blocks and `argv` come out of.
+MEASURED on the js lane's door and its ten rows: the only large block anything
+there asks this region for is `Rt.hostInit`'s 1.9 MB host blob (effect programs)
+plus the intern table's name buffers, so 16 MiB is ~8x the largest measured
+lifetime total.  Nothing is reclaimed here, so it is a RUN budget — a program
+that exhausts it dies on the named `osier_out_of_memory` line, which is the same
+contract `pinnedMaxPages` states for the whole module.
+-}
+cHeapBytes : Int
+cHeapBytes =
+    16 * 1024 * 1024
+
+
+{-| GC U1: THE FRAME REGION'S SIZE, in bytes — RESERVED AND UNUSED by this unit.
+It exists so that U2's per-defun frame blocks (`{live, next, wm}` + slots, the
+native header shape) have a fixed address range that no later unit has to move:
+a base computed here cannot collide with the C heap below it or the GC heap
+above it.  1 MiB is `stackLimit`'s own bound (2000 frames) at 512 bytes a frame,
+which is far more than the 3-word header + a defun's slots needs.
+-}
+frameRegionBytes : Int
+frameRegionBytes =
+    1024 * 1024
+
+
+{-| GC U1: THE LAYOUT'S OWN GUARD.  Every address this emitter hands out must
+stay inside the module's declared memory (`pinnedMaxPages` pages), and — because
+the word arm stores a body address as a FIXNUM (`mknum(body)` is a raw shift,
+`RtLayout.wordFixnumLimitOf` = 2^28) — every address must be below 2^28 as well.
+64 MiB satisfies both by construction, so the check is a statement of the
+invariant rather than a tuning knob: a layout whose GC heap does not fit is an
+emit-time error naming the numbers, never a truncated pointer at run time.
+-}
+checkHeapLayout : Int -> Result String ()
+checkHeapLayout gcBase =
+    let
+        ceiling =
+            pinnedMaxPages * 65536
+
+        fixnumCeiling =
+            -- The SMALLER of the two arms' limits (the 4-byte word's i29), so
+            -- the check is safe at either layout.
+            RtLayout.wordFixnumLimitOf RtLayout.word32Layout
+    in
+    if gcBase >= ceiling then
+        Err
+            ("wasm: the GC heap's base ("
+                ++ String.fromInt gcBase
+                ++ ") does not fit under the module's memory ceiling ("
+                ++ String.fromInt ceiling
+                ++ " bytes): cHeapBytes + frameRegionBytes leave no GC heap"
+            )
+
+    else if ceiling > fixnumCeiling then
+        Err
+            ("wasm: the memory ceiling ("
+                ++ String.fromInt ceiling
+                ++ ") is at or past the word arm's fixnum limit ("
+                ++ String.fromInt fixnumCeiling
+                ++ "): a body address above it would truncate when stored"
+            )
+
+    else
+        Ok ()
 
 
 
@@ -2053,6 +2196,15 @@ boundaryHelpers =
     , "__box_stream"
     , "__malloc"
     , "__reset"
+    , -- GC U1: the managed allocator and the four layout readers the
+      -- `OSIER_JS_HEAPCHECK` diagnostic walks the heap with.  They are
+      -- APPENDED, so no existing helper's index moves (a helper's index is
+      -- positional: `fx.alloc` is the first one).
+      "__allocK"
+    , "__gc_base"
+    , "__gc_cursor"
+    , "__c_base"
+    , "__c_cursor"
     ]
 
 
@@ -2107,14 +2259,22 @@ wordHelperFunc fx name =
         l =
             fx.layout
 
-        allocIdx =
-            Maybe.withDefault 0 fx.alloc
+        -- GC U1: the managed allocator's index — EVERY cell this surface
+        -- builds goes through it, including the closure descriptor block (which
+        -- holds no Value, so it is allocated with the RAW kind word 0: a
+        -- class'd block the walk steps over, which nothing scans).
+        allocKIdx =
+            Maybe.withDefault 0 (Dict.get "__allocK" fx.helpers)
 
         headerBytes =
             2 * l.wordBytes
 
-        hdr kind =
-            i32c ((if RtLayout.heapKindScanned kind then 2 else 0) + kind * (2 ^ l.heapKindShift))
+        -- The header word's KIND PART — `scan * 2 + code * 2^heapKindShift`,
+        -- the bits `__allocK` cannot derive from the size.  `hdr` is the same
+        -- number as an emitted constant (its remaining readers are the val
+        -- arm's cell writers).
+        hdrInt kind =
+            (if RtLayout.heapKindScanned kind then 2 else 0) + kind * (2 ^ l.heapKindShift)
 
         -- THE UNTAGGED BODY ADDRESS (`w & untagMask`) — defined before its
         -- readers because the self-host front end (this file is in
@@ -2124,20 +2284,16 @@ wordHelperFunc fx name =
         bodyOf =
             w32 (lget 0) ++ i32s (0 - (l.tagMask + 1)) ++ [ 0x71 ]
 
+        -- GC U1: A SLOT HOLDS A BODY, NOT A BLOCK.  `__allocK` answers the
+        -- address two words PAST the collector's header and writes the header
+        -- itself (class + kind + scan bit + count), so these three derive from
+        -- the body: the tag is `body | heapPtrTag`, unit i is `body + i*word`,
+        -- and there is no header or count word to store here at all.
         tagged slot =
-            lget slot ++ i64c headerBytes ++ [ 0x7C ] ++ i64c 1 ++ [ 0x84 ]
+            lget slot ++ i64c 1 ++ [ 0x84 ]
 
         unit slot i =
-            off (lget slot) (headerBytes + l.wordBytes * i)
-
-        -- THE HEADER'S SECOND WORD IS THE COUNT (`gcAlloc` writes it at
-        -- `cursor - 1`), which is where a word-arm VECTOR's length lives
-        -- (`wordVecLen` reads `body + heapHeaderOffset + wordBytes`).  It is
-        -- written by every box below: right for a scanned body, and unread for a
-        -- raw one (a string's length is body unit 1, `allocRaw`'s own count is a
-        -- byte-derived number no reader of this module asks for).
-        countWord slot =
-            off (lget slot) (headerBytes - l.wordBytes)
+            off (lget slot) (l.wordBytes * i)
 
         -- The header word's KIND CODE, `(hdr >> heapKindShift) & heapKindMask`,
         -- read at `body + heapHeaderOffset`.
@@ -2157,11 +2313,10 @@ wordHelperFunc fx name =
                 , results = 1
                 , body =
                     localGroups [ 1 ]
-                        ++ i64c (headerBytes + units * l.wordBytes)
-                        ++ callIdx allocIdx
+                        ++ i64c (hdrInt kind)
+                        ++ i64c (units * l.wordBytes)
+                        ++ callIdx allocKIdx
                         ++ lset 2
-                        ++ store32 (lget 2) (hdr kind)
-                        ++ store32 (countWord 2) (i32c units)
                         ++ List.concat (List.indexedMap (\i w -> store32 (unit 2 i) w) words)
                         ++ tagged 2
                         ++ [ 0x0B ]
@@ -2193,10 +2348,10 @@ wordHelperFunc fx name =
                 , results = 1
                 , body =
                     localGroups [ 1 ]
-                        ++ i64c (headerBytes + 2 * l.wordBytes)
-                        ++ callIdx allocIdx
+                        ++ i64c (hdrInt RtLayout.tagFloat)
+                        ++ i64c (2 * l.wordBytes)
+                        ++ callIdx allocKIdx
                         ++ lset 1
-                        ++ store32 (lget 1) (hdr RtLayout.tagFloat)
                         ++ store64 (unit 1 0) (lget 0)
                         ++ tagged 1
                         ++ [ 0x0B ]
@@ -2225,15 +2380,13 @@ wordHelperFunc fx name =
                 , results = 1
                 , body =
                     localGroups [ 1 ]
-                        ++ i64c headerBytes
+                        ++ i64c (hdrInt RtLayout.tagVector)
                         ++ lget 0
                         ++ i64c l.wordBytes
-                        ++ [ 0x7E, 0x7C ]
-                        ++ callIdx allocIdx
+                        ++ [ 0x7E ]
+                        ++ callIdx allocKIdx
                         ++ lset 2
-                        ++ store32 (lget 2) (hdr RtLayout.tagVector)
-                        ++ store32 (countWord 2) (w32 (lget 0))
-                        ++ w32 (off (lget 2) headerBytes)
+                        ++ w32 (lget 2)
                         ++ w32 (lget 1)
                         ++ w32 (lget 0)
                         ++ i32c l.wordBytes
@@ -2273,17 +2426,17 @@ wordHelperFunc fx name =
                 , results = 1
                 , body =
                     localGroups [ 2 ]
+                        ++ i64c 0
                         ++ i64c 24
-                        ++ callIdx allocIdx
+                        ++ callIdx allocKIdx
                         ++ lset 2
                         ++ store64 (lget 2) (i64c hostCodeMarker)
                         ++ store64 (off (lget 2) RtLayout.descArityOffset) (lget 1)
                         ++ store64 (off (lget 2) RtLayout.descCacheOffset) (i64c 0)
-                        ++ i64c (headerBytes + 4 * l.wordBytes)
-                        ++ callIdx allocIdx
+                        ++ i64c (hdrInt RtLayout.tagLambda)
+                        ++ i64c (4 * l.wordBytes)
+                        ++ callIdx allocKIdx
                         ++ lset 3
-                        ++ store32 (lget 3) (hdr RtLayout.tagLambda)
-                        ++ store32 (countWord 3) (i32c 4)
                         ++ store32 (unit 3 0) (w32 (lget 2))
                         ++ store32 (unit 3 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
                         ++ store32 (unit 3 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
@@ -2422,21 +2575,31 @@ helperFuncVal fx cell allocCall name =
                                     { name = name
                                     , arity = 1
                                     , results = 1
-                                    , body = localGroups [ 2 ] ++ allocBody oom ++ [ 0x0B ]
+                                    , body = localGroups [ 2 ] ++ allocBody oom fx.cHeapEnd ++ [ 0x0B ]
                                     }
                                 )
                     )
 
         "__allocVector" ->
-            allocCall
-                |> Result.map
-                    (\a ->
+            -- GC U1: the element body is a MANAGED block (a vector body is a
+            -- run of Value words the marker must scan, so it is the vector code
+            -- and the walk sees one block of `count * 4` bytes, zero-filled).
+            case Dict.get "__allocK" fx.helpers of
+                Nothing ->
+                    Err "wasm: __allocVector needs the managed allocator (__allocK)"
+
+                Just kIdx ->
+                    Ok
                         { name = name
                         , arity = 1
                         , results = 1
-                        , body = localGroups [ 3 ] ++ allocVectorBody cell a ++ [ 0x0B ]
+                        , body =
+                            localGroups [ 3 ]
+                                ++ allocVectorBody cell
+                                    (i64c (wordHdrInt fx RtLayout.tagVector))
+                                    (callIdx kIdx)
+                                ++ [ 0x0B ]
                         }
-                    )
 
         "__boot" ->
             -- THE BOOT ANALOG (plan §2 D4, option A).  The wasm side drives the
@@ -2880,10 +3043,42 @@ helperFuncVal fx cell allocCall name =
                                     { name = name
                                     , arity = 1
                                     , results = 1
-                                    , body = localGroups [ 2 ] ++ allocBodyWith oom (gget 0 ++ gset 2) ++ [ 0x0B ]
+                                    , body = localGroups [ 2 ] ++ allocBodyWith oom (gget 0 ++ gset 2) fx.cHeapEnd ++ [ 0x0B ]
                                     }
                                 )
                     )
+
+        -- GC U1: THE MANAGED ALLOCATOR.  A separate helper from `__alloc`
+        -- because the two write DIFFERENT regions: `__alloc` is the C heap
+        -- (raw, immortal, unwalked) and this one is the GC heap (class'd,
+        -- walked).  A caller that builds a Value uses THIS one; a caller that
+        -- wants bytes uses `__alloc`.
+        "__allocK" ->
+            oomIndex fx
+                |> Result.map
+                    (\oom ->
+                        { name = name
+                        , arity = 2
+                        , results = 1
+                        , body = localGroups [ 5 ] ++ allocKBody fx oom ++ [ 0x0B ]
+                        }
+                    )
+
+        -- GC U1: THE LAYOUT READERS.  Four constants and one global read, and
+        -- they exist so the HOST can walk the heap without the emitter having
+        -- to thread the layout through the bridge: the diagnostic asks the
+        -- module where its regions are instead of being told.
+        "__gc_base" ->
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c fx.gcBase ++ [ 0x0B ] }
+
+        "__gc_cursor" ->
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ gget 3 ++ [ 0x0B ] }
+
+        "__c_base" ->
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c fx.cHeapBase ++ [ 0x0B ] }
+
+        "__c_cursor" ->
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ gget 0 ++ [ 0x0B ] }
 
         _ ->
             Err ("wasm: the boundary helper " ++ name ++ " has no body (boundaryHelpers and helperFunc disagree)")
@@ -2908,9 +3103,9 @@ pages if the block would not fit, advance the pointer, return the OLD one.
 
 Locals: 1 = p, 2 = end.
 -}
-allocBody : Int -> Bytes
-allocBody oom =
-    allocBodyWith oom []
+allocBody : Int -> Int -> Bytes
+allocBody oom ceiling =
+    allocBodyWith oom [] ceiling
 
 
 {-| `__alloc`'s body with an optional FLOOR ADVANCE appended after the cursor
@@ -2944,8 +3139,8 @@ one line and exits 1) and then `unreachable`, which is the belt for a host that
 answers instead of exiting: continuing would hand out a block that is not
 there.
 -}
-allocBodyWith : Int -> Bytes -> Bytes
-allocBodyWith oom floorAdvance =
+allocBodyWith : Int -> Bytes -> Int -> Bytes
+allocBodyWith oom floorAdvance ceiling =
     List.concat
         [ [ 0x23 ] ++ Bin.u32 0 ++ lset 1
         , lget 0
@@ -2956,6 +3151,15 @@ allocBodyWith oom floorAdvance =
         , Bin.u32 1
         , [ 0x7C, 0x21 ]
         , Bin.u32 2
+        , -- GC U1: THE C HEAP'S OWN CEILING.  The region ends at `ceiling`
+          -- (the frame region's base): growing memory past it would succeed
+          -- and hand out an address inside a region this allocator does not
+          -- own, so the test is here and not left to `memory.grow`.
+          lget 2
+        , i64c ceiling
+        , [ 0x55, 0x04, 0x40 ]
+        , callIdx oom
+        , [ 0x1A, 0x00, 0x0B ]
         , lget 2
         , memBytes
         , [ 0x56, 0x04, 0x40 ]
@@ -2979,6 +3183,136 @@ allocBodyWith oom floorAdvance =
         ]
 
 
+{-| GC U1: `__allocK(hdrKind, n)` — THE MANAGED ALLOCATOR, and the ONLY writer
+of the GC heap's cursor (global 3).  It answers the BODY's address and writes
+the block's two-word header itself:
+
+    word 0  scan bit 1 | class bits 2..23 | kind code bits 24..27   (mark 0)
+    word 1  the count — the number of body WORDS (`total - 2`)
+
+so `body = block + 2 * wordBytes`, `unit i` is at `body + i * wordBytes`, and a
+reader that walks `[gcBase, cursor)` by `header -> class -> size -> next` visits
+every byte exactly once.  That is the whole point of the unit: the header IS
+the heap map, and this is the one place that writes it.
+
+THE CLASS LADDER IS `Rt.gcAlloc`'s OWN (runtime.mid:6380-6407), not a copy of
+its numbers: `total = 2 + count` value words, `cls = (total + 7) >>> 3` below
+4096 words and `512 + ((total - 1) >>> 12)` above; a class's byte size is 8
+value words (`cls * 8 * wordBytes`) below the page ladder and 4096-word granules
+above it.  At the 8-byte word that is EXACTLY the native `phys * 8`; at the
+4-byte word it is the proportional twin (32-byte granules), which is what makes
+`a block is never smaller than the class its header names` true at both widths.
+`hdrKind` is the caller's compile-time (or, for `Rt.gcAlloc`, computed)
+`scan * 2 + kind * 2^heapKindShift` — the two bits this helper cannot derive
+from the size.
+
+Locals: 2 = total (words), 3 = cls, 4 = size (bytes), 5 = p (block), 6 = end.
+-}
+allocKBody : Fx -> Int -> Bytes
+allocKBody fx oom =
+    let
+        wb =
+            fx.layout.wordBytes
+
+        -- The body-bytes -> value-words shift.  Both widths are powers of two
+        -- and this is the ONE place the emitter turns the word size into a
+        -- shift, so a third width would fail here rather than emit `>>> 2`.
+        shift =
+            if wb == 8 then
+                3
+
+            else if wb == 4 then
+                2
+
+            else
+                0
+
+        headerBytes =
+            2 * wb
+    in
+    List.concat
+        [ -- total = 2 + ceil(n / wordBytes)
+          lget 1
+        , i64c (wb - 1)
+        , [ 0x7C ]
+        , i64c shift
+        , [ 0x88 ]
+        , i64c 2
+        , [ 0x7C ]
+        , lset 2
+        , -- cls = total <= 4096 ? (total + 7) >>> 3 : 512 + ((total - 1) >>> 12)
+          lget 2
+        , i64c 4096
+        , [ 0x57, 0x04, 0x7E ]
+        , lget 2
+        , i64c 7
+        , [ 0x7C ]
+        , i64c 3
+        , [ 0x88 ]
+        , [ 0x05 ]
+        , lget 2
+        , i64c 1
+        , [ 0x7D ]
+        , i64c 12
+        , [ 0x88 ]
+        , i64c 512
+        , [ 0x7C ]
+        , [ 0x0B ]
+        , lset 3
+        , -- size = cls <= 512 ? cls * 8 * wordBytes
+          --                   : (4096 + (cls - 512) * 4096) * wordBytes
+          lget 3
+        , i64c 512
+        , [ 0x57, 0x04, 0x7E ]
+        , lget 3
+        , i64c (8 * wb)
+        , [ 0x7E ]
+        , [ 0x05 ]
+        , lget 3
+        , i64c 512
+        , [ 0x7D ]
+        , i64c (4096 * wb)
+        , [ 0x7E ]
+        , i64c (4096 * wb)
+        , [ 0x7C ]
+        , [ 0x0B ]
+        , lset 4
+        , -- p = cursor (a ladder size is a multiple of 8 bytes, so the cursor
+          -- stays aligned without the old `(cursor + 7) & -8`)
+          gget 3
+        , lset 5
+        , lget 5
+        , lget 4
+        , [ 0x7C ]
+        , lset 6
+        , -- grow, exactly as `__alloc` does (the module's declared maximum is
+          -- the GC heap's own ceiling: `memory.grow` answers -1 past it)
+          lget 6
+        , memBytes
+        , [ 0x56, 0x04, 0x40 ]
+        , lget 6
+        , memBytes
+        , [ 0x7D ]
+        , i64c 65535
+        , [ 0x7C ]
+        , i64c 65536
+        , [ 0x80, 0xA7, 0x40, 0x00 ]
+        , i32c 0
+        , [ 0x48, 0x04, 0x40 ]
+        , callIdx oom
+        , [ 0x1A, 0x00, 0x0B, 0x0B ]
+        , lget 6
+        , gset 3
+        , -- the header word: wrap(hdrKind) + cls * 4
+          store32 (lget 5)
+            (w32 (lget 0) ++ w32 (lget 3) ++ i32c 4 ++ [ 0x6C, 0x6A ])
+        , -- the count word: total - 2 body words
+          store32 (off (lget 5) wb) (w32 (lget 2) ++ i32c 2 ++ [ 0x6B ])
+        , -- the answer: the BODY, two words past the block
+          off (lget 5) headerBytes
+        ]
+
+
 {-| `__allocVector(count)`: the ELEMENT BODY of a vector — `count` 40-byte cells,
 ZERO-FILLED (the runtime's `Rt.allocVector` memsets the body: "a vector body is
 zero at birth on both arms", runtime.mid:5792).  The result is the body address,
@@ -2987,10 +3321,11 @@ which is what `RawAllocVector` means on the val arm (Mid.Qbe.Lower's
 
 Locals: 1 = p, 2 = i, 3 = end.
 -}
-allocVectorBody : Cell -> Bytes -> Bytes
-allocVectorBody c allocCall =
+allocVectorBody : Cell -> Bytes -> Bytes -> Bytes
+allocVectorBody c hdrKind allocCall =
     List.concat
-        [ lget 0
+        [ hdrKind
+        , lget 0
         , i64c c.size
         , [ 0x7E ]
         , allocCall
@@ -3006,7 +3341,12 @@ allocVectorBody c allocCall =
         , lget 2
         , lget 3
         , [ 0x5A, 0x0D, 0x01 ]
-        , store64 (lget 2) (i64c 0)
+        , (if c.word == 8 then
+            store64 (lget 2) (i64c 0)
+
+           else
+            store32 (lget 2) (i32c 0)
+          )
         , lget 2
         , i64c c.word
         , [ 0x7C ]
@@ -3180,7 +3520,13 @@ type alias Fx =
     , funcs : Dict String Int
     , arities : Dict String Int
     , statics : Dict String Int
-    , arena : Int
+    , -- GC U1: THE LAYOUT'S THREE BASES.  `cHeapBase`/`cHeapEnd` bound the raw
+      -- region `__alloc`/`__malloc` bump (global 0); `gcBase` is the managed
+      -- region `__allocK` bumps (global 3).  They replace the single `arena`,
+      -- which was both.
+      cHeapBase : Int
+    , cHeapEnd : Int
+    , gcBase : Int
     , cells : Int
     , depth : Maybe Int
     , rawAbi : Set String
@@ -3623,10 +3969,12 @@ gcAllocCore fx =
 allocator differs from the val arm's beyond the header shape.
 
 The block is `2 + count` WORDS (`gcAlloc`'s own `QBE_WORDVAL-ONLY` arithmetic),
-the 2-word header is written by the allocator exactly as the runtime's does
-(scan kind derived from the code, class 0 — no collector runs here), and the
-answer is `mknum(body)`: a FIXNUM carrying the body, which is the word arm's
-tag-0 "number" shape and the one `vecbody`/`payload(v, 0)` read back.  The val
+the 2-word header is written by the MANAGED allocator `__allocK` exactly as the
+runtime's own `gcAlloc` writes it — scan bit derived from the code, the TRUE
+CLASS the block took from the ladder (GC U1: this seat used to write class 0,
+which made the heap unwalkable), and the count — and the answer is
+`mknum(body)`: a FIXNUM carrying the body, which is the word arm's tag-0
+"number" shape and the one `vecbody`/`payload(v, 0)` read back.  The val
 arm answers a 4-field cell whose payload word 0 is the same body; at this width
 that cell is the corruption this port removes (a 4-byte block with an 8-byte
 payload store, and a value word that reads back as the fixnum 0).
@@ -3650,40 +3998,43 @@ gcAllocCoreWord fx =
                         (w32 (lget 3) ++ i32c first ++ [ 0x46 ])
                         rest
     in
-    case Dict.get "__malloc" fx.helpers of
-        Just mallocIdx ->
+    case Dict.get "__allocK" fx.helpers of
+        Just allocKIdx ->
             Ok
                 (List.concat
                     [ wordPayloadBytes fx 0 1
                     , lset 3
                     , wordPayloadBytes fx 0 2
                     , lset 4
-                    , i64c 2
-                    , lget 4
-                    , [ 0x7C ]
+                    , -- THE HEADER WORD'S KIND PART, computed from the kind the
+                      -- caller passed: `scan * 2 + kind * 2^heapKindShift` — the
+                      -- same sum `Rt.kindHdr` states, and the reason the block's
+                      -- header carries a TRUE scan bit rather than a constant.
+                      scanSum
+                    , i32c 2
+                    , [ 0x6C ]
+                    , w32 (lget 3)
+                    , i32c fx.layout.heapKindShift
+                    , [ 0x74, 0x6A, 0xAD ]
+                    , -- n = countW * wordBytes: the block's BODY.
+                      -- `__allocK` adds the two header words itself, so the
+                      -- block is the same `2 + count` words `Rt.gcAlloc`'s own
+                      -- `total` names, and its header carries the CLASS the
+                      -- allocation actually took (U1's whole point: this seat
+                      -- used to write class 0).
+                      lget 4
                     , i64c fx.layout.wordBytes
                     , [ 0x7E ]
-                    , callIdx mallocIdx
-                    , lset 5
-                    , store32 (lget 5)
-                        (scanSum
-                            ++ i32c 2
-                            ++ [ 0x6C ]
-                            ++ w32 (lget 3)
-                            ++ i32c fx.layout.heapKindShift
-                            ++ [ 0x74, 0x6A ]
-                        )
-                    , store32 (off (lget 5) fx.layout.wordBytes) (w32 (lget 4))
-                    , lget 5
-                    , i64c (2 * fx.layout.wordBytes)
-                    , [ 0x7C ]
-                    , i64c fx.layout.tagBits
+                    , callIdx allocKIdx
+                    , -- the answer: `mknum(body)` — a FIXNUM carrying the body,
+                      -- exactly as before (the header moved, the answer did not)
+                      i64c fx.layout.tagBits
                     , [ 0x86 ]
                     ]
                 )
 
         Nothing ->
-            Err "wasm: Rt.gcAlloc's replacement body needs the boundary heap (__malloc)"
+            Err "wasm: Rt.gcAlloc's replacement body needs the boundary heap (__allocK)"
 
 
 {-| The val arm's `Rt.gcAlloc` replacement: bump-allocate the val arm's block and
@@ -4111,16 +4462,16 @@ emitStaticCell st tag str len =
                 -- shape, and the shape every w32 reader expects).  The val arm's
                 -- 40-byte cell is built otherwise — untouched.
                 wordCell =
-                    i64c (2 * st.fx.layout.wordBytes + 2 * st.fx.layout.wordBytes)
-                        ++ callIdx allocIdx
-                        ++ lset cell
-                        ++ store32 (lget cell) (wordHdr st.fx tag)
-                        ++ store32 (off (lget cell) st.fx.layout.wordBytes) (i32c 2)
-                        ++ store32 (off (lget cell) (2 * st.fx.layout.wordBytes)) (i32c addr)
-                        ++ store32 (off (lget cell) (3 * st.fx.layout.wordBytes)) (i32c len)
-                        ++ lget cell
+                    i64c (wordHdrInt st.fx tag)
                         ++ i64c (2 * st.fx.layout.wordBytes)
-                        ++ [ 0x7C ]
+                        ++ callIdx
+                            (Maybe.withDefault 0 (Dict.get "__allocK" st.fx.helpers))
+                        ++ lset cell
+                        ++ store32 (lget cell) (i32c addr)
+                        ++ store32 (off (lget cell) st.fx.layout.wordBytes) (i32c len)
+                        -- GC U1: `cell` is the BODY (`__allocK` answers two
+                        -- words past the header), so the tag goes on it alone.
+                        ++ lget cell
                         ++ i64c (RtLayout.heapPtrTag st.fx.layout)
                         ++ [ 0x84, 0xA7, 0xAC ]
             in
@@ -5111,9 +5462,21 @@ the synthesized bump-nil body), so nothing reads a class.
 THE CODE IS THE MODULE-LEVEL CONSTANT, never `layout.tag*` — at `word32Layout`
 every heap tag field is 1, so a header written from one would say "code 1" for a
 cons, a vector and a string alike (the defect class w564's probe caught). -}
-wordHdr : Fx -> Int -> Bytes
-wordHdr fx kind =
-    i32c ((if RtLayout.heapKindScanned kind then 2 else 0) + kind * (2 ^ fx.layout.heapKindShift))
+wordHdrInt : Fx -> Int -> Int
+wordHdrInt fx kind =
+    (if RtLayout.heapKindScanned kind then 2 else 0) + kind * (2 ^ fx.layout.heapKindShift)
+
+
+{-| GC U1: THE RAW BLOCK'S KIND WORD — 0, i.e. "no code, no scan".  A block
+allocated for bytes or for words that are not Values (`allocraw`'s string
+buffers, `allocN`'s auto-cells, the closure descriptor) still needs a HEADER,
+because the walk steps block by block and a headerless block is a walk that
+lands off its cursor; it just must not claim to be a Value.  Code 0 is the one
+word the marker's kind dispatch can never mistake for a scanned object.
+-}
+rawHdrKind : Int
+rawHdrKind =
+    0
 
 
 {-| `(body | heapPtrTag)`, the word-arm heap Value word, from a body address held
@@ -5181,9 +5544,6 @@ wordMkValueBytes fx tag allocIdx words st =
                     limit =
                         RtLayout.wordFixnumLimitOf fx.layout
 
-                    headerBytes =
-                        2 * fx.layout.wordBytes
-
                     -- `-limit <= w <= limit - 1`, both compares at i64 (the word
                     -- class) and ANDed as their i32 results.
                     fits =
@@ -5196,20 +5556,19 @@ wordMkValueBytes fx tag allocIdx words st =
 
                     -- `(cell + headerBytes) | heapPtrTag`, normalised to the
                     -- sign-extended i32 the value class carries.
+                    -- GC U1: `cell` IS the body now (`__allocK` answers two
+                    -- words past the header), so the tag goes on it directly.
                     taggedCell =
                         lget cell
-                            ++ i64c headerBytes
-                            ++ [ 0x7C ]
                             ++ i64c (RtLayout.heapPtrTag fx.layout)
                             ++ [ 0x84, 0xA7, 0xAC ]
 
                     boxBytes =
-                        i64c (headerBytes + fx.layout.wordBytes)
+                        i64c (wordHdrInt fx RtLayout.tagBigInt)
+                            ++ i64c fx.layout.wordBytes
                             ++ callIdx allocIdx
                             ++ lset cell
-                            ++ store32 (lget cell) (wordHdr fx RtLayout.tagBigInt)
-                            ++ store32 (off (lget cell) fx.layout.wordBytes) (i32c 1)
-                            ++ store32 (off (lget cell) headerBytes) (wordOf slot)
+                            ++ store32 (lget cell) (wordOf slot)
                             ++ taggedCell
 
                     answer =
@@ -5283,14 +5642,13 @@ wordMkValueBytes fx tag allocIdx words st =
                                                     ++ lset slot
                                                     ++ l
                                                     ++ lset second
-                                                    ++ i64c (headerBytes + 2 * fx.layout.wordBytes)
+                                                    ++ i64c (wordHdrInt fx RtLayout.tagString)
+                                                    ++ i64c (2 * fx.layout.wordBytes)
                                                     ++ callIdx allocIdx
                                                     ++ lset cell
-                                                    ++ store32 (lget cell) (wordHdr fx RtLayout.tagString)
-                                                    ++ store32 (off (lget cell) fx.layout.wordBytes) (i32c 2)
-                                                    ++ store32 (off (lget cell) headerBytes) (wordOf slot)
+                                                    ++ store32 (lget cell) (wordOf slot)
                                                     ++ store32
-                                                        (off (lget cell) (headerBytes + fx.layout.wordBytes * RtLayout.lenFieldWord))
+                                                        (off (lget cell) (fx.layout.wordBytes * RtLayout.lenFieldWord))
                                                         (wordOf second)
                                                     ++ taggedCell
                                                 )
@@ -5304,12 +5662,11 @@ wordMkValueBytes fx tag allocIdx words st =
                                             Ok
                                                 (f
                                                     ++ lset slot
-                                                    ++ i64c (headerBytes + 2 * fx.layout.wordBytes)
+                                                    ++ i64c (wordHdrInt fx RtLayout.tagFloat)
+                                                    ++ i64c (2 * fx.layout.wordBytes)
                                                     ++ callIdx allocIdx
                                                     ++ lset cell
-                                                    ++ store32 (lget cell) (wordHdr fx RtLayout.tagFloat)
-                                                    ++ store32 (off (lget cell) fx.layout.wordBytes) (i32c 2)
-                                                    ++ store64 (off (lget cell) headerBytes) (lget slot)
+                                                    ++ store64 (lget cell) (lget slot)
                                                     ++ taggedCell
                                                 )
 
@@ -5607,24 +5964,24 @@ emitUnsafe st node =
             -- which a well-formed site (a count, a class code, an offset, a
             -- pointer) never takes.
             if st.fx.word32 then
-                case st.fx.alloc of
-                    Nothing ->
-                        refuse "RawMkNumAssert (the boxed-integer cell — this module was emitted without the boundary heap)"
-
-                    Just allocIdx ->
+                case ( st.fx.alloc, Dict.get "__allocK" st.fx.helpers ) of
+                    ( Just _, Just allocIdx ) ->
                         wordMkValueBytes st.fx RtLayout.tagNumber allocIdx [ a.word ] st
+
+                    _ ->
+                        refuse "RawMkNumAssert (the boxed-integer cell — this module was emitted without the boundary heap)"
 
             else
                 emitValueCell st "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue)" st.fx.layout.tagNumber [ a.word ]
 
         RawMkValue mk ->
             if st.fx.word32 then
-                case st.fx.alloc of
-                    Nothing ->
-                        refuse "RawMkValue (the heap cell a value is built in — the boundary heap is W2's)"
-
-                    Just allocIdx ->
+                case ( st.fx.alloc, Dict.get "__allocK" st.fx.helpers ) of
+                    ( Just _, Just allocIdx ) ->
                         wordMkValueBytes st.fx mk.tag allocIdx mk.words st
+
+                    _ ->
+                        refuse "RawMkValue (the heap cell a value is built in — the boundary heap is W2's)"
 
             else
                 emitValueCell st "RawMkValue" mk.tag mk.words
@@ -5810,13 +6167,16 @@ emitUnsafe st node =
         -- every caller reads exactly that (`payload(v, 0)`), so the cell is not
         -- built here: the node's value IS the body address.
         RawAllocRaw len ->
-            case st.fx.alloc of
+            case Dict.get "__allocK" st.fx.helpers of
                 Nothing ->
                     refuse "RawAllocRaw (the heap — this module was emitted without the boundary helpers)"
 
                 Just allocIdx ->
+                    -- GC U1: a raw block still gets a HEADER (the walk steps
+                    -- over it by its class) — the body address is what the
+                    -- caller writes bytes at, `rawHdrKind` says "not a Value".
                     emitExp st len
-                        |> Result.map (\( bytes, st1 ) -> ( bytes ++ callIdx allocIdx, st1 ))
+                        |> Result.map (\( bytes, st1 ) -> ( i64c rawHdrKind ++ bytes ++ callIdx allocIdx, st1 ))
 
         -- W8e: `allocN(n)` — n WORDS of storage whose ADDRESS is taken
         -- (`Mid.Ir`:721).  Two uses: the AUTO-CELL of a loop-carried word
@@ -5839,12 +6199,12 @@ emitUnsafe st node =
         -- INVOCATION, not per iteration, because the cell is declared before
         -- the loop and reused by every back edge.
         RawAllocN count ->
-            case st.fx.alloc of
+            case Dict.get "__allocK" st.fx.helpers of
                 Nothing ->
                     refuse "RawAllocN (the frame block — this module was emitted without the boundary helpers)"
 
                 Just allocIdx ->
-                    Ok ( i64c (c.word * count) ++ callIdx allocIdx, st )
+                    Ok ( i64c rawHdrKind ++ i64c (c.word * count) ++ callIdx allocIdx, st )
 
         -- W4: `allocvec(n)` — the element body of an n-element vector
         -- (`__allocVector`), zero-filled exactly as `Rt.allocVector` memsets it.

@@ -535,7 +535,9 @@ wasmOutOfMemoryDiagnostic : String
 wasmOutOfMemoryDiagnostic =
     "wasm: out of memory: the bump heap reached the "
         ++ ByteString.fromInt (WasmEmit.pinnedMaxPages * 64)
-        ++ " KiB ceiling this program is compiled with, and this arm never "
+        ++ " KiB ceiling this program is compiled with (or one of the fixed "
+        ++ "regions inside it: the C heap reaches the frame region's base), and "
+        ++ "this arm never "
         ++ "reclaims (there is no collector: Rt.collect is a documented no-op), so "
         ++ "the ceiling is a whole-run budget rather than a live-set bound — this "
         ++ "program allocates more than it; run it natively (the QBE arm) to see "
@@ -601,6 +603,9 @@ entryDriverBoot arities entryKey =
                           , "  }"
                           , "  throw $e;"
                           , "}"
+                          , "// GC U1: the walk after a SUCCESSFUL boot — OSIER_JS_HEAPCHECK"
+                          , "// only, and on stderr (the program's stdout is the goldens')."
+                          , "$heapCheck(\"exit\");"
                           ]
                         ]
                     )
@@ -2255,11 +2260,10 @@ shimWord32 layout =
     , "// the count word is 1 and the word is `body | heapPtrTag`."
     , "function $boxedInt(n) {"
     , "  if (n >= " ++ ByteString.fromInt (0 - (2 ^ (31 - layout.tagBits))) ++ " && n <= " ++ ByteString.fromInt ((2 ^ (31 - layout.tagBits)) - 1) ++ ") { return $mkfixnum(n); }"
-    , "  var p = Number($wasmEx.__alloc(BigInt("
-        ++ ByteString.fromInt (3 * layout.wordBytes)
-        ++ ")));"
-    , "  var v = $wasmMem();"
-    , "  v.setInt32(p, "
+    , "  // GC U1: THE MANAGED HEAP, not the raw one — a code-13 cell is a Value"
+    , "  // the walk must step over, so `__allocK` takes it: it answers the BODY"
+    , "  // and writes the header (class, kind, scan bit) itself."
+    , "  var p = Number($wasmEx.__allocK(BigInt("
         ++ ByteString.fromInt
             ((if RtLayout.heapKindScanned RtLayout.tagBigInt then
                 2
@@ -2269,10 +2273,11 @@ shimWord32 layout =
              )
                 + RtLayout.tagBigInt * (2 ^ layout.heapKindShift)
             )
-        ++ ", true);"
-    , "  v.setInt32(p + " ++ ByteString.fromInt layout.wordBytes ++ ", 1, true);"
-    , "  v.setInt32(p + " ++ ByteString.fromInt (2 * layout.wordBytes) ++ ", n, true);"
-    , "  return (p + " ++ ByteString.fromInt (2 * layout.wordBytes + RtLayout.heapPtrTag layout) ++ ") | 0;"
+        ++ "), BigInt("
+        ++ ByteString.fromInt layout.wordBytes
+        ++ ")));"
+    , "  $wasmMem().setInt32(p, n, true);"
+    , "  return (p + " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") | 0;"
     , "}"
     , "// THE BOUNDARY'S STAGING: the module owns the heap, so a host-built block's"
     , "// words are written into the arena through `__alloc` and the module's own"
@@ -2637,6 +2642,71 @@ boundaryBoxText layout =
         ]
 
 
+{-| GC U1: `OSIER_JS_HEAPCHECK=1` — THE WALK.  One linear pass over
+`[gcBase, gcCursor)`: each block's header names its own CLASS, the class names
+its BYTE SIZE, and the next block starts exactly there.  A walk that cannot
+land on the cursor is the loud statement that an allocation site did not go
+through `__allocK` (or wrote a header the allocator's ladder cannot name), and
+it names the address it lost.
+
+THE CLASS LADDER IS `Rt.gcAlloc`'s (`total = 2 + count` value words,
+`(total + 7) >>> 3` below 4096 words, `512 + ((total - 1) >>> 12)` above) and
+the byte size is the one `__allocK` allocates by: 8 value words a class below
+the page ladder, 4096-word granules above it.  This seat and that body must
+agree, which is why both spell the same two expressions and
+`Mid.Wasm.Emit.allocKBody` is where the wasm side states them.
+
+WHY STDERR: stdout is the PROGRAM's, pinned byte for byte by the gate's
+goldens; a diagnostic that moved it would fail every `jsrun` row it was meant to
+help.  Nothing prints unless the knob is set.
+
+WHAT IT IS NOT, SAID PLAINLY: a CENSUS, not a reachable set.  U1 has no root
+sets (the wasm-side frames are U2's, the JS-side frames U3's), so "reachable" is
+a word this unit cannot earn: the walk reports every block the heap holds and
+every byte between the region's base and its cursor.
+-}
+heapCheckText : RtLayout.ValLayout -> List String
+heapCheckText layout =
+    let
+        wb =
+            layout.wordBytes
+    in
+    [ "// ============ GC U1: THE HEAP WALK (OSIER_JS_HEAPCHECK) ============"
+    , "function $heapCheck($where) {"
+    , "  if (process.env.OSIER_JS_HEAPCHECK !== '1') { return; }"
+    , "  var $base = Number($wasmEx.__gc_base());"
+    , "  var $cur = Number($wasmEx.__gc_cursor());"
+    , "  var $cbase = Number($wasmEx.__c_base());"
+    , "  var $ccur = Number($wasmEx.__c_cursor());"
+    , "  var $off = $base;"
+    , "  var $blocks = 0;"
+    , "  function $bad($why) {"
+    , "    process.stderr.write(\"heap walk: \" + $why + \" at \" + $off + \" (block \" + $blocks"
+    , "      + \", region [\" + $base + \",\" + $cur + \"))\" + String.fromCharCode(10));"
+    , "    process.exit(1);"
+    , "  }"
+    , "  while ($off < $cur) {"
+    , "    var $v = $wasmMem();"
+    , "    var $hdr = $v.getInt32($off, true);"
+    , "    var $cls = ($hdr >>> 2) & 4194303;"
+    , "    if ($cls < 1) { $bad(\"class 0 (a header nothing wrote)\"); }"
+    , "    var $size = $cls <= 512 ? $cls * "
+        ++ ByteString.fromInt (8 * wb)
+        ++ " : (4096 + ($cls - 512) * 4096) * "
+        ++ ByteString.fromInt wb
+        ++ ";"
+    , "    if ($off + $size > $cur) { $bad(\"off by \" + ($off + $size - $cur)); }"
+    , "    $off = $off + $size;"
+    , "    $blocks = $blocks + 1;"
+    , "  }"
+    , "  process.stderr.write(\"heap: \" + $blocks + \" blocks \" + ($cur - $base) + \" bytes, walk OK\""
+    , "    + \"; c-heap \" + ($ccur - $cbase) + \" bytes in [\" + $cbase + \",\" + $ccur + \")\""
+    , "    + \"; gc region [\" + $base + \",\" + $cur + \") (\" + $where + \")\""
+    , "    + String.fromCharCode(10));"
+    , "}"
+    ]
+
+
 wasmHost : RtLayout.ValLayout -> WasmBridge -> FloatShape -> List String
 wasmHost layout bridge entryShape =
     [ "// ==================== THE WASM HALF (plan §2 D3, W2) ===================="
@@ -2798,6 +2868,9 @@ wasmHost layout bridge entryShape =
     , "  // after the call, so a host that answered instead of exiting would trap"
     , "  // rather than hand out a block that is not there."
     , "  osier_out_of_memory: function () {"
+    , "    // GC U1: the census BEFORE the ceiling line, so a door that dies on the"
+    , "    // arena still says how much of the heap the walk could account for."
+    , "    $heapCheck(\"oom\");"
     , "    process.stderr.write(" ++ jsString wasmOutOfMemoryDiagnostic ++ " + String.fromCharCode(10));"
     , "    process.exit(1); return 0n;"
     , "  },"
@@ -3715,6 +3788,6 @@ wasmHost layout bridge entryShape =
     , "  if (id === undefined) { id = $fnTab.length; $fnTab.push(f); $fnIds.set(f, id); }"
     , "  return BigInt(id);"
     , "}"
-    ] ++ boundaryBoxText layout ++ [
+    ] ++ boundaryBoxText layout ++ heapCheckText layout ++ [
       ""
     ]
