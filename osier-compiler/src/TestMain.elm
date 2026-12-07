@@ -4142,6 +4142,28 @@ checks rt rawMidText =
                 False
         ))
 
+    , check "WASM FRAME CELLS (w32): A `RawAllocN` CELL COMES FROM THE MODULE FRAME, NOT THE C HEAP — the emit computes the block's address THROUGH THE FRAME HEADER (`global.get 17; i32.wrap_i64; i64.load; i64.const 2; i64.shl; i64.const 24; add`), and its frame's PUSH and POP both carry 24 + 8(cells) = 32 for a one-cell defun (a cell is ONE MACHINE WORD, 8 B at both widths) where the same defun without the allocation pushes and pops 24 (the cheap-lifetime unit's C1). Differential on the EMIT: the same stub defun, once with `RawAllocN 1` and once with a plain literal, through the same `emitBoundaryModuleAt` entry the door artifact takes, at w32. WOULD FAIL: the arm reverted to `__alloc` (the header read disappears from the allocating emit and its frame stays 24 — the two emits become indistinguishable on all three patterns), or the cell count entering the push and not the pop (one of the two constants goes back to 24 instead of 32), or the cell's STRIDE taken as the 4-byte value-slot stride instead of its own 8-byte machine word (MEASURED: `Rt.cp-length`'s two cells then overlapped 48..55 and wasm2string's pin went 6:5 -> 6:1). MEASURED at the door before this unit: `Rt.gcScanValueArray` = 767,061 calls, two `__alloc(4)` cells each = 12,272,976 B of the 16,777,216 B C heap."
+    (\() ->
+        case ( wasmCellProbe wasmAllocStub rawMidText, wasmCellProbe wasmNoAllocStub rawMidText ) of
+            ( Ok a, Ok b ) ->
+                let
+                    ca =
+                        Maybe.withDefault [] (wasmSection 10 (List.drop 8 a))
+
+                    cb =
+                        Maybe.withDefault [] (wasmSection 10 (List.drop 8 b))
+                in
+                bytesContain [ 0x23, 0x11, 0xA7, 0x29, 0x03, 0x00 ] ca
+                    && not (bytesContain [ 0x23, 0x11, 0xA7, 0x29, 0x03, 0x00 ] cb)
+                    && bytesContain [ 0x23, 0x11, 0x42, 0x20, 0x7D ] ca
+                    && bytesContain [ 0x23, 0x11, 0x42, 0x20, 0x7C ] ca
+                    && bytesContain [ 0x23, 0x11, 0x42, 0x18, 0x7D ] cb
+                    && bytesContain [ 0x23, 0x11, 0x42, 0x18, 0x7C ] cb
+
+            _ ->
+                False
+        )
+
     -- THE LATENT SET IS EMPTY, AND THE PROLOGUE IS WHAT IS PINNED (perf
     -- word-arm-latent settle).  The class audit table in `Mid/Rt.elm` named
     -- `Rt.absvector`/`Rt.intern`/`Rt.intInsertAt` — plus `intInsert`/
@@ -18532,6 +18554,119 @@ wasmGlobDataEmit midText width layout =
                             )
                         )
                         (wasmAuditKeys (wasmSynthKeys ++ wasmBootStubs ++ [ "Test.globDataStub" ]))
+
+
+{-| THE PROBE'S OWN DEFUN (the cheap-lifetime unit's C1 test): one `RawAllocN 1`
+in a body and nothing else — the `Rt.gcScanValueArray` shape without the closure
+it drags behind it.  What the row then reads is the ARM: the block's address
+computed through the frame header, and the frame's push carrying the cell.
+-}
+wasmAllocStub : Defun
+wasmAllocStub =
+    { key = "Test.allocStub"
+    , value =
+        Lam
+            { params = []
+            , body = Unsafe (RawAllocN 1)
+            }
+    }
+
+
+{-| The CONTROL for `wasmAllocStub`: the SAME module with a body that allocates
+nothing, so the two emits differ by exactly one cell.
+-}
+wasmNoAllocStub : Defun
+wasmNoAllocStub =
+    { key = "Test.allocStub"
+    , value = Lam { params = [], body = Lit (LNumber 0) }
+    }
+
+
+{-| The defun keys `Rt.gcScanValueArray` reaches, discovered by the emitter's own
+refusal ("the call to X is not a defun of the emitted module") and pinned here:
+the emit refuses a call edge whose target is not in the emitted set, so this
+list IS the closure the probe emits.  A callee added to the scan later makes the
+row RED with the new name in the emit's sentence — a re-pin with attribution,
+which is the intent.
+-}
+wasmCellClosure : List String
+wasmCellClosure =
+    [ "Rt.gcScanValueArray" ]
+
+
+{-| THE CHEAP-LIFETIME UNIT (C1): the REAL `Rt.gcScanValueArray` body, emitted
+into a w32 boundary module — the shape whose `p`/`n` auto-cells the lowerer
+makes `RawAllocN 1` and which the arm now carves from the MODULE FRAME instead
+of `__alloc`.  The dict carries exactly the defuns the probe names (plus the
+boot stubs, whose arities are pinned above); `emitBoundaryModuleAt` is the same
+entry the door artifact takes, so the bytes are the arm's real emit.
+
+WOULD FAIL: the `RawAllocN` arm reverted to `__alloc` (the module then calls
+the helper: `0x10,0x00`), the frame's `cells` half dropped from the push or the
+pop (the constant leaves 0x38), or the arm taking the frame path with the WRONG
+base (the header read `global.get 17; i32.wrap_i64; i64.load` is gone).
+-}
+wasmCellProbe : Defun -> String -> Result String (List Int)
+wasmCellProbe stubDefun midText =
+    case Rt.loadArm 32 midText of
+        Err e ->
+            Err e
+
+        Ok armRt ->
+            case armRt.programPair True True True of
+                Err e ->
+                    Err e
+
+                Ok ( primHalf, gcHalf ) ->
+                    let
+                        stubs =
+                            List.map (\k -> wasmFakeDefun k (wasmBootStubArity k)) wasmBootStubs
+                                ++ List.map (\k -> wasmFakeDefun k (wasmGcInitJsStubArity k)) wasmGcInitJsStubs
+
+                        live =
+                            [ "Test.allocStub" ]
+                    in
+                    -- THE DICT IS THE WHOLE RUNTIME (every transitive callee must
+                    -- RESOLVE — `Rt.gcScanValueArray` -> `Rt.gcMarkValue` ->
+                    -- `Rt.gcMarkPtr` -> `Rt.gcVD`); the KEYS list is what decides
+                    -- which bodies are EMITTED, so the code section is this
+                    -- defun's emit plus the boot stubs, not the runtime's.
+                    WasmEmit.emitBoundaryModuleAt RtLayout.word32Layout
+                        Rt.rawAbi
+                        (Dict.fromList
+                            (List.map (\d -> ( d.key, d )) ((stubDefun :: wasmGlobDataStub :: stubs) ++ List.filter (\d -> List.member d.key ("Rt.gcInitJs" :: wasmSynthKeys)) (primHalf ++ gcHalf)))
+                        )
+                        (wasmAuditKeys (wasmSynthKeys ++ wasmBootStubs ++ live))
+
+
+{-| Does `needle` occur as a CONTIGUOUS run inside `hay`?  The byte-level pins
+in the wasm rows read the emitted module's CODE section with it.
+-}
+bytesContain : List Int -> List Int -> Bool
+bytesContain needle hay =
+    if bytesPrefix needle hay then
+        True
+
+    else
+        case hay of
+            [] ->
+                False
+
+            _ :: rest ->
+                bytesContain needle rest
+
+
+bytesPrefix : List Int -> List Int -> Bool
+bytesPrefix needle hay =
+    case ( needle, hay ) of
+        ( [], _ ) ->
+            True
+
+        ( n :: ns, h :: hs ) ->
+            n == h && bytesPrefix ns hs
+
+        ( _ :: _, [] ) ->
+            False
 
 
 {-| Is `name` an EXPORT of this module?  Walks section 7's payload (a vec of
