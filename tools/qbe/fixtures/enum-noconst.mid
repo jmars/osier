@@ -1,0 +1,20 @@
+// enum-noconst.mid — A MISSING ENUM CONSTANT IS ITS OWN REFUSAL (mid-c modules S4b).
+//
+// `RootKind.pt` names the enum and NO constant: the J14 form is reachable, so
+// the honest message is about the constant, not about the head. Before this
+// unit the site refused `unbound name 'RootKind'` (J5 — the head is not a
+// binder), which sends a reader looking for a declaration that is right there.
+//
+// The message the row pins: `enum 'RootKind' has no constant 'pt'`.
+module Nc
+
+export Nc.go : word -> word
+
+enum RootKind {
+  ptr = 0;
+  value = 1;
+}
+
+defun Nc.go(dummy : word) -> word {
+  return RootKind.pt;
+}

@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**658 registered checks.** Run from the repo root, the gate prints
-`PASS=658 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**662 registered checks.** Run from the repo root, the gate prints
+`PASS=662 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -697,25 +697,29 @@ fails loudly rather than letting this listing go stale.
 | 637 | `xmod-rt` | `midrun` | `main` | `741` | — | — | `xmod-rt.elm` |
 | 638 | `xmod-rt-w32` | `midrun32` | `main` | `741` | — | — | `xmod-rt.elm` |
 | 639 | `xmod-rtpriv` | `midrefuse` | — | `which module Rt does not export` | — | — | `xmod-rtpriv.elm` |
-| 640 | `widthsel` | `midrun` | `main` | `8` | — | — | `widthsel.elm` |
-| 641 | `widthsel-w32` | `midrun32` | `main` | `4` | — | — | `widthsel.elm` |
-| 642 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
-| 643 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
-| 644 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
-| 645 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
-| 646 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
-| 647 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
-| 648 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
-| 649 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
-| 650 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
-| 651 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
-| 652 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
-| 653 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
-| 654 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
-| 655 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
-| 656 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
-| 657 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
-| 658 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
+| 640 | `enumconst` | `midrun` | `main` | `1801` | — | — | `enumconst.elm` |
+| 641 | `xmod-enum` | `midrun` | `main` | `453` | — | — | `xmod-enum.elm` |
+| 642 | `enum-noconst` | `midrefuse` | — | `enum 'RootKind' has no constant 'pt'` | — | — | `enum-noconst.elm` |
+| 643 | `xmod-rtext` | `midrun` | `main` | `909` | — | — | `xmod-rtext.elm` |
+| 644 | `widthsel` | `midrun` | `main` | `8` | — | — | `widthsel.elm` |
+| 645 | `widthsel-w32` | `midrun32` | `main` | `4` | — | — | `widthsel.elm` |
+| 646 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
+| 647 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
+| 648 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
+| 649 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
+| 650 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
+| 651 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
+| 652 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
+| 653 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
+| 654 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
+| 655 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
+| 656 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
+| 657 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
+| 658 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
+| 659 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
+| 660 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
+| 661 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
+| 662 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 658 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 662 checks.

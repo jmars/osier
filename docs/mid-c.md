@@ -426,7 +426,12 @@ VAL-REMOVAL 0.2 — §8. The live neighbours are `B2 LOWER (re-seated by B4b)` a
   (row ``check cffi U3/U4 ACCEPT: a call to a `...` extern with WORD arguments is accepted (the refusal row that stood here in U2 named this unit)``). Citations: row ``check cffi U1 INERT: a module carrying an extern declaration CHECKS (the five decl folds have their arm, and the declaration contributes no table row — no J15 in this unit)`` (an extern
   declaration checks and
   contributes no runtime row), fixture `tools/qbe/fixtures/ffiw-i32.mid:30`,
-  `ffid-f64.mid:28`.
+  `ffid-f64.mid:28`. **A symbol the RUNTIME already declares needs no declaration of your
+  own** (S4c): `runtime.mid`'s 51 `extern` lines are part of the group, so a `.mid` may write
+  `rawcall sqrt(81.0)` and it checks against the runtime's `extern sqrt(x : f64) -> f64;` —
+  with its WIDTHS, which is what the gate row's `f64` argument proves (`xmod-rtext` prints
+  909). A module that declares a symbol itself keeps its own declaration (J3: the
+  declaration wins); the injection only fills in what the module does not say.
 - A type is: `word`, `int` (the same class, two spellings — row ``B1 parse: `int` IS `word` — a binder, a parameter and the result all parse to TWord (one class, two spellings)``),
   `bool`, `val`, `float`, `*T` (any of those, or a struct name), a struct name, or an
   array `T[N]` / `T[N][M]` (leftmost group is the outer dimension, C's rule —
@@ -449,6 +454,7 @@ VAL-REMOVAL 0.2 — §8. The live neighbours are `B2 LOWER (re-seated by B4b)` a
 | `'c'` | a word byte literal | `TestMain` row ``B1 parse: `'c'` is a WORD byte literal with the string escape table plus \' — and `'ab'`/an unknown escape are loud rejects`` |
 | `"..."` | ASCII string, escapes `\n \t \r \0 \" \\` | `Parse.elm:1300` |
 | `true` / `false` | bool literals | `TestMain` row `parse: true/false are BOOL literals (B1: EBool, no longer the mkbool(1)/mkbool(0) sugar tree) and mknil is the bare nil literal` |
+| `E.c`, `Owner.E.c` | an ENUM CONSTANT: the entry's word, read from the enum table — a local `enum E { c = k; .. }` or an exported one (`export type Owner.E`), in the SAME `EField` shape a field read has (the tables decide; a binder named `E` shadows it) | `TestMain` row `check A1: an enum declaration builds its table (no use site yet)` (the declaration half) and gate rows `enumconst` (1801 = `big * 2 + value`), `xmod-enum` (453, the imported three-segment spelling passed as an argument), `enum-noconst` (the refusal: `enum 'RootKind' has no constant 'pt'`) |
 | `mknil` | the nil value literal (no parentheses) | row `parse: true/false are BOOL literals (B1: EBool, no longer the mkbool(1)/mkbool(0) sugar tree) and mknil is the bare nil literal`, `Parse.elm:86-96` |
 | `-2`, `-2.5` | ONE negative literal node, not `0 - 2` | `TestMain` row `parse: -2 is ONE negative literal (the Rt.close wall -- not 0 - 2, whose tree is a RawBin RSub)`, row `parse: -2.5 is one negative float literal (same rule, the float form)` |
 | `if (c) { .. } else { .. }` | an ATOM in expression position (else required) | `Parse.elm:55-61` |
@@ -467,9 +473,11 @@ on which), a struct is its declared size in words.
 | `rawcall getpid()` | a C symbol, no dots | **cannot allocate**: not a safepoint | `TestMain` row `parse: rawcall with 6 word args (the measured mmap site)`, row `check: J3 accept — a tabled rawcall with word args (write/3)` |
 | `aggcall val f(x)` | a computed code pointer, sret-shaped | (0 uses today; shape pinned) | `TestMain` row `parse: aggcall ret/val, fn a primary expression (the computed code-pointer shape)` |
 
-`rawcall` symbols are the ones in the fixed `rawcallArity` table plus anything you
-`extern`-declare. The arity is checked (J3), every argument and the result are `:word`
-(`Check.elm:5262-5278`). `call` keys are checked against the defun table UNION the typed
+`rawcall` symbols are the ones in the fixed `rawcallArity` table, plus anything you
+`extern`-declare, plus (S4c) anything the RUNTIME declares `extern` — its declarations join
+every user module of the group, so it is the C surface you do not restate. The arity is
+checked (J3), and a DECLARED symbol is checked against the declaration's widths; an
+undeclared one takes the all-word `rawcallArity` shape (`Check.elm:5262-5278`). `call` keys are checked against the defun table UNION the typed
 extern table, arity and parameter classes (J2, `Check.elm:5156-5166`).
 
 **The keyword is optional: a bare call, by name shape.** `Mod.name(args)` means
@@ -801,9 +809,11 @@ program has reason to walk, and adding another is a product decision per struct.
 
 **What `export type` does NOT do** (each is a planned or absent feature, not a bug):
 
-- **No enum constants** (`E.c` has no expression form), **no `extern` import** (a module
-  re-declares the C symbols it rawcalls), **no by-value struct in an export signature**, and
-  **no type synonym** (mid-c has none at all).
+- **No by-value struct in an export signature**, and **no type synonym** (mid-c has none at
+  all). Two entries that stood here are now features: an enum constant is an expression
+  (§1.4 — `E.c`, and the imported `Owner.E.c`, both reading the injected declaration's
+  table), and a `.mid` no longer re-declares the C symbols the runtime already declares
+  (§1.3/§1.5 — the group's extern table).
 - **Nothing is cached or separately compiled.** The group is compiled as one program; the
   declaration import moves no byte of any emit.
 
@@ -1030,7 +1040,7 @@ word arm, the pooled `frame-enter` block on the value arm) instead of the frame-
 scratch block, and a defun with nothing live across a safepoint is untouched.
 **AND THE SAFEPOINT SET IS THE REAL ONE (mid-c F12).** The analysis counts a call as a
 safepoint unless its target is in `libcNoCollect`; F12 widened that set from `free` alone
-to the whole classified non-collecting class — runtime.mid's 44 `extern`s, the 8 libc
+to the whole classified non-collecting class — runtime.mid's 51 `extern`s, the 8 libc
 symbols the runtime rawcalls without a declaration (`malloc`/`free`/`write`/`mmap`-class
 leaves), and the generated `rt_glob_addr` accessor — because a C-library call never calls
 back into Mid and the ONLY collector runs inside Mid's allocation seats. Measured over
@@ -1106,6 +1116,8 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | a struct parameter whose fields may hold a reference **inside a `union` block**, in a defun that also allocates (`struct U { union { n : word; v : val; }; }` + one allocating `call`) | `defun 'M.f' takes struct 'U' whose reference field cannot be rooted ... cannot be registered as a value root` + hint | the entry copy is an `alloc8` block nothing roots or scans (a struct parameter forces the word ABI), so a reference in it is stale after the first collection: pass the reference as its own `val` parameter (staged and rooted by the caller) or make the struct's fields all scalar. ROOTING THE FRAME IS NOT A FIX: a struct's storage mixes `val` words with RAW `word` fields and the frame walk scans every slot as a Value (mid-c F13, measured — §3's F13 paragraph) A word-only struct with the same allocating call is legal, and so is a `val`-carrying struct with no allocating call |
 | a struct **LOCAL** whose fields put a reference inside a `union` block — at ANY DEPTH, i.e. also one inside a nested by-value struct or an array of structs (`struct U { tag : word; union { n : word; v : val; }; }` then `U o;`, `struct Outer { w : word; leaf : U; }` then `Outer o;`, or the ELEMENT of a bare array binder, `Leaf[2] xs;` — rule ``'Leaf[2] xs' — an array local whose reference field sits in a union block cannot be rooted``) | banner `UNROOTABLE LOCAL`, rule ``'U o' — a struct local whose reference field sits in a union block cannot be rooted`` + hint ``pass the struct as a `*S` and root the reference yourself, or keep the union's words word-class`` | a struct local's `val` words are ROOTED BY OFFSET at the declaration (mid-c scan-map), and a union block's members share one word, so its class is dynamic — registering it would make the collector read a raw word as tag+1. Keep the union word-class, or hold the reference in a `val` binder/`*val` seat of its own |
 | `rawcall` with the wrong number of arguments | a J3 arity reject naming the symbol and the expected count | match the `rawcallArity` row or your `extern` declaration |
+| `RootKind.pt` where the enum declares `ptr` | banner `UNKNOWN CONSTANT`, rule `enum 'RootKind' has no constant 'pt'` + hint `spell a constant this enum declares, or fix the enum's name` / `-- Nc.go: J14` (gate row `enum-noconst`) | spell a declared constant. A site whose enum NAME is unknown is a different message: `unbound name 'X'` (J5) |
+| `rawcall sqrt(81.0)` with no declaration in your module | **accepted** (S4c): the runtime declares `sqrt` and its declaration is in the group, so the `f64` argument checks (`rawcall symbol '…' is in no signature table` is what a symbol NOBODY declares gets) | nothing — or declare it yourself if you want a different prototype (your declaration wins) |
 | a bare call `getpid()` | accepted: the plain head IS the C symbol (`TestMain` row ``S2 bare call: `getpid()` IS `EBareCall "getpid" []` — a PLAIN head is the C symbol, exactly what `rawcall getpid()` names``) | nothing to fix — it means `rawcall getpid()` |
 | a local named like a C symbol, then a bare call to it | a **reject**: a bare head naming a local binder is loud (`TestMain` row ``S2 bare call SHADOW reject: a bare head naming a LOCAL BINDER is loud — the surface does not say which table it means, so it must not silently pick one``), because a bare head must never silently mean "the extern, not the local" | rename the local, or spell `rawcall` |
 
@@ -1179,7 +1191,10 @@ fixture `tools/qbe/fixtures/user-mid-rtcall.mid`; the `extern` prototype and its
 width table — row ``check cffi U1 INERT: a module carrying an extern declaration CHECKS (the five decl folds have their arm, and the declaration contributes no table row — no J15 in this unit)``, fixture `tools/qbe/fixtures/ffiw-i32.mid:30`;
 `payload`/`mknum` —
 row `check: J1 accept — operator/builtin classes (word ops, boxed cmp, && ||, itof/mkflt, vecstore)` (the J1 builtin-class row) and fixture `tools/qbe/fixtures/Wsum.mid:57-65`; a word
-loop with a reassigned binder — `osier-compiler/runtime.mid:10578-10583`; the export
+loop with a reassigned binder — `osier-compiler/runtime-apply.mid:570-575` (the
+`word i = nargs; while (i != 0) { ..; i = i - 1; }` cell copy; the pre-split citation said
+`runtime.mid:10578-10583`, which is an `aggcall` arity chain — the row numbers had already
+drifted before the split, so this one was re-aimed to its CONTENT, not by arithmetic); the export
 block — rows `M2 header: module name + export block parse, and a headerless module is an EMPTY header (the header is OPTIONAL)` and `M2 key agreement: exports naming existing defuns with agreeing arities ACCEPT`; the Osier `import` of a `.mid` — fixture
 `tools/qbe/fixtures/importmid.elm` and `tools/qbe/fixtures/user-mid.elm` (which resolves
 `UserMid` with no `import` line at all, because a `.mid` passed as an explicit source is
@@ -1317,7 +1332,9 @@ shares its key), 46 top-level `// =====` section banners, both re-counted on the
 since S3 it is delivered to the compiler as a LIST OF FILES rather than one text. The
 section banners are the natural cut points; the `export type` mechanism of §2.2 is what lets
 a user module name a RUNTIME type. `handoff-midc-modules-plan` (§D5/§D6/§D8) is the staged
-queue. **S4 is not landed**; each stage is its own unit with its own gate.
+queue. S0-S3 are LANDED, and so are S4's three leftovers (the S4 note below: the citation
+re-aim is partial BY SCOPE — this document and `TestMain` — while the enum-constant and
+extern-import forms are features now).
 
 - **S0 — docs.** This document. No `src/` change, no byte moved.
 - **S1 — cross-module types.** LANDED (`handoff-midc-xmod-types`); §2.2 is the as-built.
@@ -1399,10 +1416,20 @@ queue. **S4 is not landed**; each stage is its own unit with its own gate.
   `QBE_W64-ONLY`, 3 `QBE_MIDGC_YOUNG-ONLY` — lies WHOLE inside one part (the seams fall on
   section banners, and `tools/rt-split.py --check` refuses a seam inside a region), so each
   part's splice is legal on its own; parts 1 and 10 carry no region at all. The citation
-  re-aim (`runtime.mid:N` → `<part>:M`) is still S4a and is now mechanical from the table.
-- **S4 — the leftovers, each its own unit.** The citation re-aim (`runtime.mid:NNNN` →
-  `<part>:M`, ~63 sites in tree), `enum` constants (`E.c` has no expression form), `extern`
-  imports (a module re-declares its C symbols), and whatever §6 must reject afterwards.
+  re-aim (`runtime.mid:N` → `<part>:M`) is mechanical from the table: `tools/rt-split.py
+  --map` prints it, and `new row = old row - <first row of the part> + 1`.
+- **S4 — the leftovers.** (a) THE CITATION RE-AIM, PARTLY LANDED: this document's
+  non-part-1 citation and `TestMain`'s three are re-aimed (two of the four had drifted from
+  their content by the time the cut happened — the drift is named at each site). The ~60
+  remaining `runtime.mid:NNNN` sites — `tools/qbe/WORD-ARM-FRONTIER.md`, `lean/Midcval/*`,
+  `docs/js-backend.md`, comments in `src/` — are still old one-file rows; a part-1 citation
+  (old row ≤ 1,068) is already right, and every later one needs the map. (b) ENUM CONSTANTS
+  **LANDED**: `E.c` and the imported `Owner.E.c` are expressions (§1.4), the checker's J14
+  and the lowerer read ONE rule (`Check.enumConstant`, over the enum table), and the rows
+  are `enumconst` 1801, `xmod-enum` 453, `enum-noconst`. (c) `extern` IMPORTS **LANDED**:
+  the runtime's 51 `extern` declarations join every user module's `decls`, so a `.mid` calls
+  `sqrt`/`memcpy` without restating a prototype and still checks against the runtime's
+  widths (§1.3/§1.5, row `xmod-rtext` 909). (d) §6's rejects are updated for both.
 
 Two constraints hold across all of them. A cut may not straddle a `// >>> QBE_W32-ONLY` /
 `// <<<` region — `spliceArm` refuses an unterminated or unbalanced one loudly, per part — and
@@ -1416,7 +1443,8 @@ THE ONE-FILE-ORACLE note, so the next unit is not surprised: `TestMain` still re
 (`test-run.js` hands it the ten parts' concatenation, which is the old bytes, so its 1,478
 rows keep their meaning), and a `runtime.mid:N` citation is now a PART-1 row — right only
 for N ≤ 1,068. A citation into any later old row is `<part>:N - <first row of that part> + 1`
-by the table above (S4a re-aims the ~63 in tree). `tools/test-runner/runner.js` hashes every
+by the table above (S4a has re-aimed this document's and `TestMain`'s; the rest are named in
+the S4 note above). `tools/test-runner/runner.js` hashes every
 part as a compiler input, so a cached unit key still means one runtime.
 
 ## 8. Where to look

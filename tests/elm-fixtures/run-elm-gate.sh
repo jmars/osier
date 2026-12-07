@@ -4077,6 +4077,28 @@ midrefuse xmod-privsig  "but module Privsig does"                    "$XMOD/xmod
 midrun   xmod-rt      741 "$XMOD/xmod-rt.elm" "$XMOD/xmod-rt.mid"
 midrun32 xmod-rt-w32  741 "$XMOD/xmod-rt.elm" "$XMOD/xmod-rt.mid"
 midrefuse xmod-rtpriv "which module Rt does not export" "$XMOD/xmod-rtpriv.elm" "$XMOD/xmod-rtpriv.mid"
+# ---- THE LEFTOVERS THE MODULES ARC NAMED (mid-c modules S4b/S4c) ----
+#
+# S4b) THE ENUM-CONSTANT FORM `E.c`. The declaration and its table have existed
+# since A1 ("no use site yet"); the expression form is the leftover. Three rows:
+#   enumconst     1801  a LOCAL enum, `RootKind.big * 2 + RootKind.value`
+#                       (900*2 + 1) — the entry's number by name.
+#   xmod-enum      453  an IMPORTED enum (`export type Shapes.Kind`) read as
+#                       `Shapes.Kind.big`: 400 + 3 + rank(green)=50. The two-dot
+#                       chain is the importer's spelling, and the constant passed
+#                       as an ARGUMENT proves it lowers as a word.
+#   enum-noconst        the refusal: a constant the enum does not declare says
+#                       `enum 'RootKind' has no constant 'pt'` — not the J5
+#                       `unbound name 'RootKind'` a pre-S4b compile printed.
+midrun   enumconst    1801 "$XMOD/enumconst.elm" "$XMOD/enumconst.mid"
+midrun   xmod-enum     453 "$XMOD/xmod-enum.elm" "$XMOD/xmod-enum-shapes.mid" "$XMOD/xmod-enum-use.mid"
+midrefuse enum-noconst "enum 'RootKind' has no constant 'pt'" "$XMOD/enum-noconst.elm" "$XMOD/enum-noconst.mid"
+# S4c) THE RUNTIME'S EXTERNS ARE THE GROUP'S. `xmod-rtext` calls `rawcall
+# sqrt(81.0)` WITHOUT declaring it: the declaration comes from runtime.mid's own
+# `extern sqrt(x : f64) -> f64;` (injected into the user module's `decls`), so
+# the site checks against the runtime's widths — an `f64` argument would refuse
+# under any all-word table. The value 909 = 9 + 900.
+midrun   xmod-rtext    909 "$XMOD/xmod-rtext.elm" "$XMOD/xmod-rtext.mid"
 
 # ============ THE WIDTH-VARIANT MECHANISM'S OWN PAIR (width phase 1) ========
 #

@@ -1,0 +1,19 @@
+// xmod-enum-use.mid — IMPORT AN ENUM AND READ ITS CONSTANTS (mid-c modules S4b).
+//
+// `Shapes.Kind.big` is TWO dots: a module-qualified enum NAME (`Shapes.Kind`,
+// the injected declaration's name) plus the entry. The parser's dotted-token
+// routing hands the checker `EField (EField (EVar "Shapes") "Kind") "big"`, and
+// `Check.enumConstant`'s second case is exactly that shape (`owner ++ "." ++
+// bare`), so the imported table is read the same way a local one is.
+//
+// WHAT THE VALUE PROVES: 453 = `big * 2 + red + rank(green)` = 400 + 3 + 50.
+// Three separate claims: the two DIRECT constants are the exporter's numbers,
+// the constant passed as an ARGUMENT lowers as a word (not as a load), and the
+// module-qualified spelling resolves at all.
+module Use
+
+export Use.go : val -> val
+
+defun Use.go(dummy : val) -> val {
+  return mknum((Shapes.Kind.big * 2) + Shapes.Kind.red + call Shapes.rank(Shapes.Kind.green));
+}

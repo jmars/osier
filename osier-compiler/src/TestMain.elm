@@ -3794,7 +3794,7 @@ checks rt rawMidText =
     --
     -- WHY THIS ROW IS A TABLE AND NOT A PROOF.  A defun that leaves `allocating`
     -- gets no frame, so every `:val` it holds across a collection point becomes
-    -- an UNSCANNED slot — the forwarded-young poison (runtime.mid:6960-6985) or
+    -- an UNSCANNED slot — the forwarded-young poison (runtime-nursery.mid:409-414) or
     -- a stale body read.  The classifier cannot see that hazard: `rtDeps` is a
     -- DECLARED edge list, not the call graph (`Rt.collect` calls `Rt.gcScavenge`
     -- with no declared edge at all), so the walk that admits a defun is not the
@@ -4499,7 +4499,7 @@ checks rt rawMidText =
     -- target to exclude — the `row`/`site`/`to`/`isnan` names a plain grep finds
     -- are all inside `//` comments, which is why the extraction strips them
     -- first.  (The strip is per LINE and cuts at the first `//`; the only two
-    -- lines where `//` sits inside a string literal — runtime.mid:8755/8759,
+    -- lines where `//` sits inside a string literal — runtime-nursery.mid:1429/1433,
     -- both `Rt.die(rawstr(...))` messages — carry no rawcall, so nothing is
     -- lost.)
     --
@@ -30749,7 +30749,7 @@ u1WordCallerMid =
 {-| U1 T9: THE ARM-POSITION FIXTURE — `Rt.applyTailGo`'s exact nesting, the
 shape U3a's saturated arm takes: the body's terminator is an `if` whose ELSE
 arm's terminator is a second `if` whose THEN arm is the tail call
-(runtime.mid:8072's `if (rem == nargs) { ... } else { if (rem > nargs) ... }`
+(runtime-apply.mid:315's `if (rem == nargs) { ... } else { if (rem > nargs) ... }`
 with the saturated work in the first arm).  T1a/T1b pin only the flat
 body-terminator form, so without this row an edit to `checkIf`'s tailPos
 inheritance or to `lowerIfBranches`' isTail handling could break the site U3a

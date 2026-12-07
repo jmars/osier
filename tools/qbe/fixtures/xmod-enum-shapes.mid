@@ -1,0 +1,26 @@
+// xmod-enum-shapes.mid — THE EXPORTER of an ENUM type (mid-c modules S4b).
+//
+// The type-import machinery already carries enums: `export type Shapes.Kind`
+// names an `EnumDecl`, the resolver's `renameDecl` renames it to `Shapes.Kind`,
+// and the importer's `decls` therefore hold the CONSTANT TABLE. What was missing
+// was the expression form — before this unit `Shapes.Kind.big` refused `unbound
+// name 'Shapes'` in the importer. `Check.enumConstant` reads the injected
+// declaration's table entry, i.e. the exporter's constants, never a copy.
+//
+// `Shapes.rank` is here so the row also proves a constant can be passed: the
+// importer calls it WITH one.
+module Shapes
+
+export type Shapes.Kind
+
+export Shapes.rank : word -> word
+
+enum Kind {
+  red = 3;
+  green = 5;
+  big = 200;
+}
+
+defun Shapes.rank(k : word) -> word {
+  return k * 10;
+}

@@ -1,0 +1,32 @@
+// enumconst.mid — THE ENUM-CONSTANT EXPRESSION FORM (mid-c modules S4b).
+//
+// `enum RootKind { ... }` has parsed and built its table since A1 ("no use site
+// yet"), and the use site is what this unit adds: `E.c` reads one entry's word.
+//
+// WHY IT IS A TABLE QUESTION, NOT A NEW NODE. The parser reads a dotted token
+// as its first segment plus one `EField` step per remaining segment
+// (`Parse.firstSegment`), so `RootKind.big` arrives in the SAME shape a struct
+// field read has — `EField (EVar "RootKind") "big"`. `Check.enumConstant`
+// settles which it is from the enum table (and from the fact that the head is
+// NOT a binder), and the lowerer asks the SAME function, so a site cannot be
+// read as a constant by the checker and as a load by the emitter.
+//
+// WHAT THE VALUE PROVES: 1801 = `big * 2 + value` = 900 * 2 + 1, so the numbers
+// are the DECLARATION's entries read by name — a constant that resolved to a
+// wrong entry, or to an offset into some struct, prints a different number.
+// `RootKind.ptr` (= 0) is a constant whose value is ZERO on purpose in
+// `enumconst-zero`'s sibling rows: nothing here may read a zero as "the site
+// failed to resolve".
+module Ec
+
+export Ec.go : val -> val
+
+enum RootKind {
+  ptr = 0;
+  value = 1;
+  big = 900;
+}
+
+defun Ec.go(dummy : val) -> val {
+  return mknum((RootKind.big * 2) + RootKind.value);
+}

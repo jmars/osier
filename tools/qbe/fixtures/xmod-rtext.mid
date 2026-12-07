@@ -1,0 +1,28 @@
+// xmod-rtext.mid — A USER MODULE CALLS A RUNTIME EXTERN WITHOUT DECLARING IT
+// (mid-c modules S4c).
+//
+// `sqrt` is declared in `osier-compiler/runtime.mid` (`extern sqrt(x : f64) ->
+// f64;`) and is NOT a `Ast.rawcallArity` row — R-08 forbids a symbol being in
+// both tables. So before this unit a `.mid` that called it had to RESTATE the C
+// prototype in its own file, and without that the site refused
+// `rawcall symbol 'sqrt' is in no signature table` (J3).
+//
+// `Mid.QbeModule.withRuntimeExterns` now adds the runtime's `extern` declarations
+// to each user module's `decls` (a symbol the module declares itself is left
+// alone — the module's declaration wins). The declaration RIDES `decls` because
+// that is the ONE input the checker's `ffi` table and the lowerer's `externSig`
+// both read (cffi U2's one-table property).
+//
+// WHY `sqrt` AND NOT AN ALL-WORD SYMBOL: its parameter is `f64`, so the row
+// proves the WIDTHS came with the declaration. A group-level arity table (or a
+// `rawcallArity`-shaped guess) would take a `word` argument, and an `f64`
+// argument would refuse at the call site; only the runtime's own prototype
+// accepts `81.0`. THE VALUE: 909 = 9 + 900, so the call really ran.
+module Ete
+
+export Ete.go : val -> val
+
+defun Ete.go(dummy : val) -> val {
+  word r = ftoi64(rawcall sqrt(81.0));
+  return mknum(r + 900);
+}
