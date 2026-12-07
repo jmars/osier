@@ -3481,10 +3481,30 @@ checks rt rawMidText =
     -- three are the whole delta.  (The review predicted 308 / 340 by counting
     -- only the rtDeps edge.)
     --
+    -- GC U4c (w730) MOVED ONE DEFUN ACROSS THE TWIN, AND IT IS A MOVER, NOT A
+    -- LOST BOX (w735's triage, MEASURED).  The twin now reads 342 and the diff
+    -- 32 names: `Rt.gcClearClasses` is the ONE mover, and it left the
+    -- `QBE_NOMKASSERT` side ONLY.  Cause, read off the defun: its recursive body
+    -- ended `return call Rt.gcClearClasses(mknum!(iW + 1));` — under the
+    -- rollback hatch that is `mknum(iW + 1)`, a BOX, which is the whole reason
+    -- it was ever in the twin's set — and w730's loop (`while (iW < n) { wstore
+    -- (table, iW, 0); iW = iW + 1; } return mknil;`) removed that expression.  So
+    -- an ASSERT vanished (on the CLASS INDEX, bounded by `numClass` ~1473), no
+    -- allocating site lost a box, and THE SHIPPING CLASSIFICATION IS UNCHANGED:
+    -- 310 before and after (the assert arm never had this defun — it is already
+    -- out of `allocating` there, and the reverse diff is EMPTY, so nothing
+    -- entered either).  A/B BY MEASUREMENT, not by reading: with the pre-U4c
+    -- recursive body spliced back into `runtime-nursery.mid` on this tree the row
+    -- reads 310 / 343 and the 33 pinned names (i.e. the old pin was RIGHT for the
+    -- old text); with w730's loop it reads 310 / 342 and the same 33 minus
+    -- `Rt.gcClearClasses`.  Frame-free is also the CORRECT state for it: the
+    -- defun makes NO call at all, holds only `word`s after `payload(i, 0)`, and
+    -- w730's loop carries its index in a C-heap auto-cell.
+    --
     -- WOULD FAIL: a second defun leaving `allocating` (any of the three
     -- assertions moves), the assert ceasing to be what moves these keys, or a
     -- classifier edit that declassifies anything else.
-    , check "THE WORD ARM'S `allocating` SET IS 310, ITS `QBE_NOMKASSERT` TWIN IS 343, AND THE 33-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below."
+    , check "THE WORD ARM'S `allocating` SET IS 310, ITS `QBE_NOMKASSERT` TWIN IS 342, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below. GC U4c RE-PIN (w735): the twin reads 342 and the diff is 32 names because `Rt.gcClearClasses` left the twin's set — w730's loop removed the ONLY expression that put it there (`mknum!(iW + 1)`, an assert the hatch rewrites to a box); the assert arm is UNCHANGED at 310, no allocating site lost a box, and the defun makes no call at all, so frame-free is correct. MEASURED A/B: pre-U4c body -> 310/343 + the 33 names."
     (\() ->
         (case
             ( wordArmResult rt
@@ -3495,7 +3515,7 @@ checks rt rawMidText =
                 Set.size assertRt.allocating
                     == 310
                     && Set.size boxRt.allocating
-                    == 343
+                    == 342
                     && Set.diff boxRt.allocating assertRt.allocating
                     == Set.fromList
                         [ "Rt.allocCons"
@@ -3511,7 +3531,6 @@ checks rt rawMidText =
                         , "Rt.frame-leave"
                         , "Rt.gcAlloc"
                         , "Rt.gcAllocGo"
-                        , "Rt.gcClearClasses"
                         , "Rt.gcDrain"
                         , "Rt.gcEnvNum"
                         , "Rt.gcGrow"
@@ -3692,6 +3711,22 @@ checks rt rawMidText =
     -- `%s<k+1> = add %f, N` def IS in the pre-peephole IL the row probes, and
     -- `Peephole.dropDeadDefs` is what drops it on the way to the text.)
     --
+    -- RE-PINNED BY GC U4c's TRIAGE (w735), ON A MEASUREMENT, NOT ON A TASTE.
+    -- w730 turned `Rt.gcScanValueArray`'s w32 scan into a loop, so that defun
+    -- now has ONE return and NO two-ret word tail join: (b) has nothing to
+    -- assert for it and the row went red on the `not (List.isEmpty cs)` clause
+    -- alone.  A/B on this tree, both directions, with the row's own probe:
+    -- pre-U4c body -> `cells=["s3","s3"] addressedHigh=[("s3","s4",False)..]`
+    -- and the row PASSES; U4c body -> `cells=[] stored=[t1,t3,t14,t18]
+    -- loaded=[t4,t8,t11,t15]`, overruns [] BOTH TIMES (`Rt.gcScavValueArray` is
+    -- untouched by w730 and still reports `cells=["s3","s3"]`).  So the cell did
+    -- NOT collapse to one slot and no slot-temp access escaped the block: the
+    -- geometry left with the join.  The row now requires (b)+(c) per defun WHERE
+    -- THE CELL EXISTS and requires at least one probed defun to carry it, so a
+    -- defun that loses the protocol wholesale is still red and the R5 bound (a)
+    -- is still asserted on every defun.  A future w32 defun that reintroduces the
+    -- two-ret join is covered by (b) again with no edit here.
+    --
     -- RED-FIRST, MEASURED BOTH WAYS.  On the PRE-FIX emit (a) fired: `%s3`
     -- taking an 8-byte access at slot 3 of a 16-byte block, the nine midcval
     -- rows, and (b) held — the protocol was there and the block was too small.
@@ -3705,7 +3740,7 @@ checks rt rawMidText =
     -- means anything.  The w64 arm is untouched by construction
     -- (`wideRetCellFor` answers False there, every cell is one slot), and the
     -- corpus baseline is the byte-identity proof.
-    , check "SLOT LAYOUT (w32) — A MACHINE-WORD RESULT CELL IS TWO 4-BYTE SLOTS: in `Rt.gcScanValueArray` and `Rt.gcScavValueArray` (`Rt.argvLowCopy`'s identical geometry is the corpus sweep's) no slot-temp access leaves the frame's own `alloc8` block, the cell is present as an 8-byte store AND an 8-byte load through one slot, and the second slot of that cell is the ADDRESS of no access (it is the high half of the word, not storage for a temp). WOULD FAIL: the old one-slot reservation (the store's 4-byte overrun), the 8-byte access narrowed to a `storew` (the cell read-back drops its high half), and a temp coloured onto the high half"
+    , check "SLOT LAYOUT (w32) — A MACHINE-WORD RESULT CELL IS TWO 4-BYTE SLOTS WHERE ONE EXISTS: in `Rt.gcScanValueArray` and `Rt.gcScavValueArray` (`Rt.argvLowCopy`'s identical geometry is the corpus sweep's) no slot-temp access leaves the frame's own `alloc8` block, a defun that carries the cell carries it as an 8-byte store AND an 8-byte load through one slot, the second slot of that cell is the ADDRESS of no access (it is the high half of the word, not storage for a temp), and at least one of the two still carries it (GC U4c RE-PIN, w735: `Rt.gcScanValueArray`'s scan is a LOOP since w730 — one return, no two-ret word join, so it emits no cell; MEASURED A/B, pre-U4c body cells=[s3,s3] and this row passes, U4c body cells=[] and nothing else moved). WOULD FAIL: the old one-slot reservation (the store's 4-byte overrun), the 8-byte access narrowed to a `storew` (the cell read-back drops its high half), a temp coloured onto the high half, or the protocol disappearing from BOTH defuns"
     (\() ->
         (case Rt.loadArm 32 rawMidText of
             Err _ ->
@@ -3761,20 +3796,29 @@ checks rt rawMidText =
                     highOf t =
                         "s" ++ String.fromInt (Maybe.withDefault 0 (String.toInt (String.dropLeft 1 t)) + 1)
 
-                    one ( fn, entry ) =
-                        case probe fn entry of
-                            Nothing ->
-                                False
-
-                            Just f ->
-                                let
-                                    cs =
-                                        cells f
-                                in
-                                wideSlotOverruns RtLayout.word32Layout f
-                                    == []
-                                    && not (List.isEmpty cs)
-                                    && List.all (\t -> not (addressedTemp (highOf t) f)) cs
+                    -- THE BUG THE ROW EXISTS FOR is (a) above — an 8-byte
+                    -- access through a SLOT temp that runs past the defun's own
+                    -- `alloc8` block.  It needs the defun to HAVE a slot temp:
+                    -- `Rt.gcScanValueArray`'s scan became a LOOP in GC U4c
+                    -- (`while (n != 0) { .. } return 0;`), so it now has ONE
+                    -- return, no two-ret word tail join and therefore NO
+                    -- machine-word cell at all — its loop-carried `word`s are
+                    -- C-heap auto-cells (`t` temps, which `wideSlotOverruns`
+                    -- skips by its own rule: only `s<k>` is a slot BASE).
+                    -- MEASURED, A/B on the same tree: with the pre-U4c recursive
+                    -- body both defuns report cells=["s3","s3"] and the row
+                    -- passes; with the loop `Rt.gcScanValueArray` reports
+                    -- cells=[] stored=[t1,t3,t14,t18] loaded=[t4,t8,t11,t15] and
+                    -- NOTHING else changed.  So the cell protocol is required
+                    -- per defun WHERE IT EXISTS, and the LAST clause of the `in`
+                    -- expression keeps at least one probed defun carrying it, so
+                    -- the row still cannot pass by the protocol quietly
+                    -- disappearing.
+                    probed =
+                        List.filterMap (\( fn, entry ) -> Maybe.map (Tuple.pair fn) (probe fn entry))
+                            [ ( "q_Rt_x2egcScanValueArray", "Rt.gcScanValueArray" )
+                            , ( "q_Rt_x2egcScavValueArray", "Rt.gcScavValueArray" )
+                            ]
                 in
                 -- AND `Rt.argvLowCopy` IS NOT IN THIS LIST, DELIBERATELY: it is
                 -- not in `rt.program`/`rt.programGc` at all — it is a w32 SEED
@@ -3784,10 +3828,11 @@ checks rt rawMidText =
                 -- found" whatever the emitter did.  Its identical geometry is
                 -- covered by the corpus-wide w32 sweep instead (all 196 groups
                 -- emitted at `QBE_WORDWIDTH=32` and validated: R5 0).
-                List.all one
-                    [ ( "q_Rt_x2egcScanValueArray", "Rt.gcScanValueArray" )
-                    , ( "q_Rt_x2egcScavValueArray", "Rt.gcScavValueArray" )
-                    ]
+                List.length probed
+                    == 2
+                    && List.all (\( _, f ) -> wideSlotOverruns RtLayout.word32Layout f == []) probed
+                    && List.all (\( _, f ) -> List.all (\t -> not (addressedTemp (highOf t) f)) (cells f)) probed
+                    && List.any (\( _, f ) -> not (List.isEmpty (cells f))) probed
         ))
 
     -- ===== PERF RTDEPS CLOSURE: THE R3 ROOTING RE-VERIFICATION
