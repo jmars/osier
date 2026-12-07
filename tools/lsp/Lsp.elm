@@ -1,0 +1,724 @@
+module Lsp exposing (main)
+
+-- THE OSIER LANGUAGE SERVER, STAGE 1 (the front end alone).  An OSIER program
+-- on the CEK/effect host (`Platform.program`): it speaks LSP JSON-RPC over
+-- stdio byte-exactly, writes each document to a temp file, hands the PATH to a
+-- check-server peer (S1: tools/lsp/mock-check.sh) and frames the peer's ONE
+-- diagnostic line back inside `textDocument/publishDiagnostics`.
+--
+-- WHY THE READER LOOKS LIKE THIS — each shape below is a filed wall (the
+-- F-items in the unit's report), not a preference:
+--   * the effect host's stdin seats are LINE-oriented (Io.readLine: stopped at
+--     0x0A, CR kept, and EOF answers the SAME empty string as a blank line) and
+--     BYTE-oriented (the prim `readByte stdin`: exactly one byte, -1 at EOF).  A
+--     Content-Length frame is byte-counted, so it is read with `readByte` — the
+--     line seat CANNOT delimit it: MEASURED, a line-reader sits one frame behind
+--     because a body that does not end at 0x0A never finishes a line.
+--   * there is no spawn-with-a-pipe seat, so the handoff is one `Io.exec` per
+--     request (`sh -c '"$0" "$1"' <peer> <tmp>`, the Shen tagged plan built
+--     with Plan.cons/str/sym/nil, exactly like tests/elm-fixtures/exechost.elm).
+--   * a `Platform.program` has no quiet exit: Rt.main prints the final MODEL on
+--     stdout and then exits 0 (osier-compiler/runtime-roots.mid, the program
+--     arm).  The model here is "" and the gate knows those three bytes are
+--     there; the last frame of the session is still byte-exact.
+--
+-- The state machine is CONTINUATION-PASSING: the reader/check/responder chain
+-- is one Task that never completes until `exit`, and the reader's state lives
+-- in the chain's closures, never in the model (the model is printed at exit).
+
+type Msg
+    = Ended
+
+
+main =
+    Platform.program { init = init, update = update, subscriptions = \_ -> Sub.none }
+
+
+init () =
+    ( "", Task.perform (\_ -> Ended) (readFrame ()) )
+
+
+update msg model =
+    ( model, Cmd.none )
+
+
+-- ============================ THE FRAME READER ============================
+-- BYTE-WISE, NOT LINE-WISE, and that is MEASURED rather than chosen: an earlier
+-- version of this file read the frame with Io.readLine, and the gate caught it
+-- one frame BEHIND — a Content-Length body that does not end at 0x0A cannot
+-- finish a line, so the frame only completed when the NEXT frame's bytes
+-- arrived.  Io.readLine is LINE-oriented (and answers "" at EOF, the same as a
+-- blank line).  The byte prim `readByte stdin` reads exactly ONE byte and
+-- answers -1 at EOF, so the frame boundary is exact and the EOF signal is real;
+-- the price is one read(2) per byte, filed as the read-N seat requirement.
+
+readFrame _ =
+    let
+        hdr = headerText []
+    in
+    if hdr == "" then
+        -- EOF at a frame boundary: the client is gone (or sent `exit`).
+        finish ()
+
+    else
+        let
+            need = contentLength hdr
+        in
+        if need <= 0 then
+            -- no usable Content-Length: nothing can delimit the frame, so
+            -- resynchronise on the next header block.
+            readFrame ()
+
+        else
+            handleFrame (readN need [])
+
+
+-- The header block, as text, terminator included.  "" means EOF before a byte.
+headerText acc =
+    let
+        b = readByte stdin
+    in
+    if b < 0 then
+        bytesToString (reverse acc)
+
+    else if b == 10 && endsHeader (b :: acc) then
+        bytesToString (reverse (b :: acc))
+
+    else
+        headerText (b :: acc)
+
+
+-- The last three bytes read (newest first) closed an empty line: 0A 0A, or
+-- 0A 0D 0A (that is "\n\n" / "\n\r\n" / the tail of "\r\n\r\n").
+endsHeader acc =
+    case acc of
+        10 :: 10 :: _ ->
+            True
+
+        10 :: 13 :: 10 :: _ ->
+            True
+
+        _ ->
+            False
+
+
+contentLength : String -> Int
+contentLength hdr =
+    contentLengthLines (ByteString.split "\n" hdr)
+
+
+contentLengthLines lines =
+    case lines of
+        [] ->
+            -1
+
+        line :: rest ->
+            if ByteString.startsWith "content-length:" (ByteString.toLower line) then
+                digitsOf (ByteString.dropLeft 15 line)
+
+            else
+                contentLengthLines rest
+
+
+digitsOf : String -> Int
+digitsOf s =
+    foldl
+        (\c acc ->
+            let
+                b = Char.toCode c
+            in
+            if b >= 48 && b <= 57 then
+                acc * 10 + (b - 48)
+
+            else
+                acc
+        )
+        0
+        (ByteString.toList s)
+
+
+-- Exactly n bytes off stdin.  EOF before n delivers the bytes already read
+-- (the truncation is the front end's to report, not to hang on).
+readN n acc =
+    if n <= 0 then
+        bytesToString (reverse acc)
+
+    else
+        let
+            b = readByte stdin
+        in
+        if b < 0 then
+            bytesToString (reverse acc)
+
+        else
+            readN (n - 1) (b :: acc)
+
+
+-- ============================== THE DISPATCH ==============================
+
+handleFrame body =
+    let
+        sc = scanBody body
+    in
+    if sc.method == "initialize" then
+        thenContinue (frame (response sc.id capabilities))
+
+    else if sc.method == "shutdown" then
+        thenContinue (frame (response sc.id "null"))
+
+    else if sc.method == "exit" then
+        finish ()
+
+    else if sc.method == "textDocument/didOpen" then
+        checkDocument sc
+
+    else if sc.method == "textDocument/didChange" then
+        checkDocument sc
+
+    else if sc.method == "textDocument/didClose" then
+        if sc.uri == "" then
+            readFrame ()
+
+        else
+            thenContinue (frame (diagNotification sc.uri "[]"))
+
+    else if sc.id == "" then
+        -- `initialized`, `$/...`: notifications are answered with silence.
+        -- A body that is not an object at all is a JSON-RPC parse error.
+        if startsBrace body then
+            readFrame ()
+
+        else
+            thenContinue (frame (errorResponse "null" -32700 "parse error"))
+
+    else
+        thenContinue (frame (errorResponse sc.id -32601 "method not found"))
+
+
+-- `thenContinue` writes ONE ALREADY-FRAMED payload (every caller passes
+-- `frame ...`), then reads the next frame.
+thenContinue framed =
+    Task.andThen (\_ -> readFrame ()) (Io.writeString framed)
+
+
+-- One document in, one diagnostics line out: temp file + the peer's stdout.
+checkDocument sc =
+    if not sc.hasText then
+        readFrame ()
+
+    else
+        Task.andThen (\pid -> checkWrite sc (tmpPath pid)) Io.getpid
+
+
+checkWrite sc tmp =
+    Task.andThen (\_ -> checkEnv sc tmp) (Io.writeFile tmp sc.text)
+
+
+checkEnv sc tmp =
+    Task.andThen (\peer -> checkRun sc tmp peer) (Io.getenv "OSIER_LSP_MOCK")
+
+
+checkRun sc tmp peer =
+    if peer == "" then
+        thenContinue (frame (diagNotification sc.uri (failed "no check server: OSIER_LSP_MOCK is unset")))
+
+    else
+        Task.andThen (\r -> afterCheck sc r) (Io.exec (planFor peer tmp))
+
+
+afterCheck sc ( code, out, err ) =
+    let
+        diags =
+            if out == "" then
+                failed ("check server: rc " ++ String.fromInt code ++ " " ++ err)
+
+            else
+                stripEnds out
+    in
+    thenContinue (frame (diagNotification sc.uri diags))
+
+
+finish _ =
+    quit ()
+
+
+quit _ =
+    Task.map (\_ -> Ended) Io.quit
+
+
+tmpPath : Int -> String
+tmpPath pid =
+    "/tmp/osier-lsp-" ++ String.fromInt pid
+
+
+-- ============================ THE JSON SCANNER ============================
+-- A minimal, escape-aware scan for the four members this protocol needs.  It
+-- is deliberately not a general parser: the values of the keys it captures are
+-- skipped whole (so `"text": "...\"uri\":..."` can never be read as a key),
+-- and the last occurrence of a member wins (a full-sync client sends one
+-- `contentChanges` entry).
+
+type alias Scan =
+    { id : String
+    , method : String
+    , uri : String
+    , text : String
+    , hasText : Bool
+    }
+
+
+scanBody : String -> Scan
+
+scanBody body =
+    scanGo body 0 (ByteString.length body) { id = "", method = "", uri = "", text = "", hasText = False }
+
+
+scanGo : String -> Int -> Int -> Scan -> Scan
+
+scanGo body i n acc =
+    if i >= n then
+        acc
+
+    else if charCode body i == 34 then
+        let
+            key = Tuple.first (readString body i n)
+
+            after = Tuple.second (readString body i n)
+
+            k = skipWs body after n
+        in
+        if k < n && charCode body k == 58 then
+            let
+                v = skipWs body (k + 1) n
+
+                e = valueEnd body v n
+            in
+            if isKey key then
+                -- a captured member: skip its value whole, so no byte of it can
+                -- ever be read as a key (a document's own "text": "..." text
+                -- is the case this exists for).
+                scanGo body e n (storeKey key (ByteString.slice v e body) (valueText body v n) acc)
+
+            else
+                -- any other member: scan INSIDE its value — an object or an
+                -- array is where the members this protocol needs actually live
+                -- (`params`, `contentChanges`).
+                scanGo body v n acc
+
+        else
+            scanGo body after n acc
+
+    else
+        scanGo body (i + 1) n acc
+
+
+isKey : String -> Bool
+
+isKey key =
+    key == "id" || key == "method" || key == "uri" || key == "text"
+
+
+storeKey : String -> String -> String -> Scan -> Scan
+
+storeKey key raw unesc acc =
+    if key == "id" then
+        -- verbatim, quotes and escapes included: echoing it back cannot
+        -- re-escape anything wrongly.
+        { acc | id = raw }
+
+    else if key == "method" then
+        { acc | method = unesc }
+
+    else if key == "uri" then
+        { acc | uri = unesc }
+
+    else if key == "text" then
+        { acc | text = unesc, hasText = True }
+
+    else
+        acc
+
+
+valueText : String -> Int -> Int -> String
+
+valueText body v n =
+    if v < n && charCode body v == 34 then
+        Tuple.first (readString body v n)
+
+    else
+        ByteString.slice v (valueEnd body v n) body
+
+
+valueEnd : String -> Int -> Int -> Int
+
+valueEnd body v n =
+    if v < n && charCode body v == 34 then
+        stringEnd body (v + 1) n
+
+    else
+        tokenEnd body v n
+
+
+stringEnd : String -> Int -> Int -> Int
+
+stringEnd body i n =
+    if i >= n then
+        i
+
+    else if charCode body i == 92 then
+        stringEnd body (i + 2) n
+
+    else if charCode body i == 34 then
+        i + 1
+
+    else
+        stringEnd body (i + 1) n
+
+
+tokenEnd : String -> Int -> Int -> Int
+
+tokenEnd body i n =
+    let
+        b = charCode body i
+    in
+    if i >= n then
+        i
+
+    else if b == 44 || b == 125 || b == 93 || b == 32 || b == 10 || b == 13 || b == 9 then
+        i
+
+    else
+        tokenEnd body (i + 1) n
+
+
+skipWs : String -> Int -> Int -> Int
+
+skipWs body i n =
+    if i >= n then
+        i
+
+    else
+        let
+            b = charCode body i
+        in
+        if b == 32 || b == 10 || b == 13 || b == 9 then
+            skipWs body (i + 1) n
+
+        else
+            i
+
+
+startsBrace : String -> Bool
+
+startsBrace body =
+    let
+        i = skipWs body 0 (ByteString.length body)
+    in
+    i < ByteString.length body && charCode body i == 123
+
+
+-- readString: the UNESCAPED value of the JSON string starting at index i (the
+-- opening quote), and the index just past the closing quote.
+readString : String -> Int -> Int -> ( String, Int )
+
+readString s i n =
+    unescape s (i + 1) n [] (i + 1)
+
+
+unescape : String -> Int -> Int -> List String -> Int -> ( String, Int )
+
+unescape s i n pieces start =
+    if i >= n then
+        ( String.concat (reverse pieces), n )
+
+    else if charCode s i == 34 then
+        ( String.concat (reverse (ByteString.slice start i s :: pieces)), i + 1 )
+
+    else if charCode s i == 92 then
+        let
+            esc = escapeAt s i n
+        in
+        unescape s
+            (Tuple.second esc)
+            n
+            (Tuple.first esc :: ByteString.slice start i s :: pieces)
+            (Tuple.second esc)
+
+    else
+        unescape s (i + 1) n pieces start
+
+
+escapeAt : String -> Int -> Int -> ( String, Int )
+
+escapeAt s i n =
+    let
+        e = charCode s (i + 1)
+    in
+    if e == 117 then
+        let
+            hi = hexAt s (i + 2) n
+        in
+        if Tuple.first hi < 0 then
+            -- a malformed \u: drop the escape, keep scanning
+            ( "", i + 2 )
+
+        else if Tuple.first hi >= 55296 && Tuple.first hi <= 56319 then
+            -- a high surrogate: a following low surrogate is ONE code point
+            if i + 7 < n && charCode s (i + 6) == 92 && charCode s (i + 7) == 117 then
+                let
+                    lo = hexAt s (i + 8) n
+                in
+                if Tuple.first lo >= 56320 && Tuple.first lo <= 57343 then
+                    ( String.fromChar
+                        (Char.fromCode
+                            (65536 + (Tuple.first hi - 55296) * 1024 + (Tuple.first lo - 56320))
+                        )
+                    , i + 12
+                    )
+
+                else
+                    ( String.fromChar (Char.fromCode (Tuple.first hi)), i + 6 )
+
+            else
+                ( String.fromChar (Char.fromCode (Tuple.first hi)), i + 6 )
+
+        else
+            ( String.fromChar (Char.fromCode (Tuple.first hi)), i + 6 )
+
+    else
+        ( escapeByte e, i + 2 )
+
+
+-- A Char IS its UTF-8 sequence (Prelude's code-point model), so Char.fromCode
+-- is the whole encoder: 10 is one byte, 233 is two, an astral pair is four.
+escapeByte : Int -> String
+
+escapeByte e =
+    if e == 110 then
+        String.fromChar (Char.fromCode 10)
+
+    else if e == 114 then
+        String.fromChar (Char.fromCode 13)
+
+    else if e == 116 then
+        String.fromChar (Char.fromCode 9)
+
+    else if e == 98 then
+        String.fromChar (Char.fromCode 8)
+
+    else if e == 102 then
+        String.fromChar (Char.fromCode 12)
+
+    else if e == 34 then
+        "\""
+
+    else if e == 92 then
+        "\\"
+
+    else if e == 47 then
+        "/"
+
+    else
+        String.fromChar (Char.fromCode e)
+
+
+hexAt : String -> Int -> Int -> ( Int, Int )
+
+hexAt s i n =
+    let
+        a = hexByte s i n
+
+        b = hexByte s (i + 1) n
+
+        c = hexByte s (i + 2) n
+
+        d = hexByte s (i + 3) n
+    in
+    if a < 0 || b < 0 || c < 0 || d < 0 then
+        ( -1, i + 4 )
+
+    else
+        ( a * 4096 + b * 256 + c * 16 + d, i + 4 )
+
+
+hexByte : String -> Int -> Int -> Int
+
+hexByte s i n =
+    if i >= n then
+        -1
+
+    else
+        let
+            b = charCode s i
+        in
+        if b >= 48 && b <= 57 then
+            b - 48
+
+        else if b >= 97 && b <= 102 then
+            b - 87
+
+        else if b >= 65 && b <= 70 then
+            b - 55
+
+        else
+            -1
+
+
+-- ============================== THE WRITERS ==============================
+
+frame : String -> String
+
+frame body =
+    "Content-Length: " ++ String.fromInt (ByteString.length body) ++ "\r\n\r\n" ++ body
+
+
+response : String -> String -> String
+
+response idJson resultJson =
+    "{\"jsonrpc\":\"2.0\",\"id\":" ++ idJson ++ ",\"result\":" ++ resultJson ++ "}"
+
+
+errorResponse : String -> Int -> String -> String
+
+errorResponse idJson code message =
+    "{\"jsonrpc\":\"2.0\",\"id\":"
+        ++ idJson
+        ++ ",\"error\":{\"code\":"
+        ++ String.fromInt code
+        ++ ",\"message\":"
+        ++ jsonString message
+        ++ "}}"
+
+
+capabilities : String
+
+capabilities =
+    "{\"capabilities\":{\"textDocumentSync\":1,\"positionEncoding\":\"utf-16\"}}"
+
+
+diagNotification : String -> String -> String
+
+diagNotification uri diags =
+    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":"
+        ++ jsonString uri
+        ++ ",\"diagnostics\":"
+        ++ diags
+        ++ "}}"
+
+
+failed : String -> String
+
+failed message =
+    "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"source\":\"osier\",\"message\":"
+        ++ jsonString message
+        ++ "}]"
+
+
+jsonString : String -> String
+
+jsonString s =
+    "\"" ++ jsonEscape s ++ "\""
+
+
+jsonEscape : String -> String
+
+jsonEscape s =
+    jsonEscapeGo s 0 (ByteString.length s) [] 0
+
+
+jsonEscapeGo : String -> Int -> Int -> List String -> Int -> String
+
+jsonEscapeGo s i n pieces start =
+    if i >= n then
+        String.concat (reverse (ByteString.slice start n s :: pieces))
+
+    else
+        let
+            b = charCode s i
+        in
+        if b == 34 then
+            jsonEscapeGo s (i + 1) n (ByteString.slice start i s :: "\\\"" :: pieces) (i + 1)
+
+        else if b == 92 then
+            jsonEscapeGo s (i + 1) n (ByteString.slice start i s :: "\\\\" :: pieces) (i + 1)
+
+        else if b < 32 then
+            jsonEscapeGo s (i + 1) n (ByteString.slice start i s :: ("\\u00" ++ hex2 b) :: pieces) (i + 1)
+
+        else
+            jsonEscapeGo s (i + 1) n pieces start
+
+
+hex2 : Int -> String
+
+hex2 b =
+    hexDigit (b // 16) ++ hexDigit (b - (b // 16) * 16)
+
+
+hexDigit : Int -> String
+
+hexDigit d =
+    if d < 10 then
+        String.fromChar (Char.fromCode (48 + d))
+
+    else
+        String.fromChar (Char.fromCode (87 + d))
+
+
+stripEnds : String -> String
+
+stripEnds s =
+    let
+        n = ByteString.length s
+    in
+    if n == 0 then
+        s
+
+    else if charCode s (n - 1) == 10 then
+        stripEnds (ByteString.slice 0 (n - 1) s)
+
+    else if charCode s (n - 1) == 13 then
+        stripEnds (ByteString.slice 0 (n - 1) s)
+
+    else
+        s
+
+
+-- ============================ THE CHECK PLAN =============================
+-- The Shen TAGGED-LIST exec plan (Runtime.elm's tCons/tStr/tSym/tNil), in the
+-- shape tests/elm-fixtures/exechost.elm uses for one plain command.  `sh -c`
+-- with $0/$1 keeps the peer path and the temp path unquoted by us.
+
+planFor : String -> String -> List String
+
+planFor peer tmp =
+    Plan.cons (chainFor peer tmp) Plan.nil
+
+
+chainFor : String -> String -> List String
+
+chainFor peer tmp =
+    Plan.cons (Plan.sym "seq") (Plan.cons (pipelineFor peer tmp) Plan.nil)
+
+
+pipelineFor : String -> String -> List String
+
+pipelineFor peer tmp =
+    Plan.cons (cmdFor peer tmp) Plan.nil
+
+
+cmdFor : String -> String -> List String
+
+cmdFor peer tmp =
+    Plan.cons (argvFor peer tmp) (Plan.cons Plan.nil (Plan.cons Plan.nil Plan.nil))
+
+
+argvFor : String -> String -> List String
+
+argvFor peer tmp =
+    Plan.cons (Plan.str "sh")
+        (Plan.cons (Plan.str "-c")
+            (Plan.cons (Plan.str "\"$0\" \"$1\"")
+                (Plan.cons (Plan.str peer) (Plan.cons (Plan.str tmp) Plan.nil))
+            )
+        )
