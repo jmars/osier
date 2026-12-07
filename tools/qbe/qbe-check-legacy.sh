@@ -1353,6 +1353,22 @@ run_midsref xmod-unexp XmodUnexpRun.main tools/qbe/fixtures/xmod-unexp.elm "whic
 run_midsref xmod-dotted XmodDottedRun.main tools/qbe/fixtures/xmod-dotted.elm "is dotted" tools/qbe/fixtures/xmod-dotted.mid
 run_midsref xmod-fptr XmodFptrRun.main tools/qbe/fixtures/xmod-fptr.elm "is not a type of module" tools/qbe/fixtures/xmod-fptr.mid
 run_midsref xmod-privsig XmodPrivsigRun.main tools/qbe/fixtures/xmod-privsig.elm "but module Privsig does" tools/qbe/fixtures/xmod-privsig.mid
+# S2 (mid-c modules): THE RUNTIME AS AN EXPORTER.  `runtime.mid`'s header claims
+# one struct with `export type Rt.Region`, and `QbeModule.loadUserMids` prepends
+# the runtime to the resolver's group as a member named `Rt` — so a user `.mid`
+# may bind `*Rt.Region`, store two fields and read them back.  741 =
+# `magic * 100 + cursor` through the runtime's OWN field order (magic is word 0,
+# cursor word 3, after `classTab : *word` and `heapStart`), and `sizeof` is the
+# third position the name is used in.  Nothing but the injected declaration can
+# produce the number; without it the compile is a J11.
+run_mid xmod-rt XmodRtRun.main tools/qbe/fixtures/xmod-rt.elm tools/qbe/fixtures/xmod-rt.mid
+# The same group at QBE_WORDWIDTH=32: a declaration carries no width form, so
+# the offsets and the answer are the width's only by the layout table.
+QBE_WORDWIDTH=32 run_mid xmod-rt-w32 XmodRtRun.main tools/qbe/fixtures/xmod-rt.elm tools/qbe/fixtures/xmod-rt.mid
+# The PRIVACY half: `Rt.FrameHdr` is declared and unexported, so the refusal must
+# name the boundary (`does not export`), not the absent-module message a pre-S2
+# compile printed for EVERY runtime type.
+run_midsref xmod-rtpriv XmodRtprivRun.main tools/qbe/fixtures/xmod-rtpriv.elm "which module Rt does not export" tools/qbe/fixtures/xmod-rtpriv.mid
 
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses

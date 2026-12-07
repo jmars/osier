@@ -50,6 +50,22 @@ export Rt.rootPushPtr : word -> word
 export Rt.rootPop : word
 export Rt.rootWatermark : word
 export Rt.rootPopTo : word -> word
+// ===== THE ONE RUNTIME TYPE A USER MODULE MAY NAME (mid-c modules S2) =====
+// `export type` claims a `struct` for the GROUP, the way an `export` line
+// claims a defun key: with this line a user `.mid` may write `*Rt.Region` in
+// any type position (binder, parameter, `sizeof`) and the resolver injects
+// THIS declaration, renamed `Rt.Region`, into that module's table — the
+// offsets are re-derived from this one struct by the same functions, so there
+// is no layout copy that could drift.
+//
+// ONE struct, deliberately (handoff-midc-modules-plan §8 Q3): an export is a
+// promise about a LAYOUT, so the set stays the smallest a program has reason to
+// walk. `Region` qualifies because the driver-level allocation it describes is
+// already reachable (`Rt.rootPushPtr` and friends); the collector's other
+// declarations stay private, and a user module that spells one still refuses
+// with `which module Rt does not export`. Adding another is a product decision,
+// not a refactor: this line is the whole mechanism.
+export type Rt.Region
 // ======================= THE C FFI BOUNDARY (cffi U5) =======================
 // The runtime's libc surface, DECLARED (plan §8 U5) so a `rawcall` site's
 // register classes come from the C prototype instead of the all-word

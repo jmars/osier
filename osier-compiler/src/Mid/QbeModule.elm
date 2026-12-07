@@ -496,23 +496,41 @@ loadUserMids rt sources =
             -- INJECTED into its own `decls` under the qualified name — so the
             -- checker, the lowerer, and the five QBE rooting tables all read the
             -- effective declarations with no further plumbing.
-            case resolveTypeImports parsed of
+            --
+            -- THE RUNTIME IS A MEMBER OF THIS GROUP (mid-c modules S2): it is
+            -- prepended as an ordinary parsed module named `Rt`, so the
+            -- structs `runtime.mid` claims with `export type Rt.<S>` are
+            -- exports of a member — `*Rt.Region` in a user `.mid` resolves, a
+            -- private runtime struct refuses `which module Rt does not export`
+            -- (and not "no module 'Rt' is in this compile"), and a user module
+            -- named `Rt` collides instead of shadowing.
+            case resolveTypeImports (runtimeTypeModule rt :: parsed) of
                 Err msg ->
                     Err msg
 
                 Ok resolved ->
+                    -- THE RUNTIME IS A MEMBER FOR THE RESOLUTION, NOT FOR THE
+                    -- CHECK: `resolveTypeImports` preserves the list's order, so
+                    -- the runtime is the head and `List.drop 1` is exactly the
+                    -- user modules, each carrying its injected declarations.
+                    -- The runtime is checked on its OWN lane (`Runtime.surf`) —
+                    -- under this lane's `strictValCond = True` its
+                    -- `if (<val binder>)` conditions would be refused.
                     let
+                        users =
+                            List.drop 1 resolved
+
                         userExterns =
                             Dict.fromList
                                 (List.concatMap
                                     (\m -> List.map (\e -> ( e.key, e.sig )) m.exports)
-                                    resolved
+                                    users
                                 )
 
                         externs =
                             Dict.union userExterns rt.exportedTypes
                     in
-                    sequence (List.map (MidRt.checkLowerUserModuleAt rt.wordWidth externs) resolved)
+                    sequence (List.map (MidRt.checkLowerUserModuleAt rt.wordWidth externs) users)
 
 
 -- ==================== cross-module TYPE imports (resolver) ====================
@@ -530,6 +548,37 @@ type alias TypeExport =
     }
 
 
+{-| THE RUNTIME AS A GROUP MEMBER — the parsed shape `resolveTypeImports` needs,
+built from an already-loaded `Runtime` (mid-c modules S2).
+
+Why the runtime must be a MEMBER rather than an extra row in the export list:
+`closureOfName` answers "no module '<owner>' is in this compile" from the parsed
+LIST, and an exported runtime struct's fields are spelled BARE in runtime.mid —
+so each one resolves to the owner `Rt`, and without a member named `Rt` every
+declaration that names a sibling would refuse for a module the compile plainly
+has. A member also gives the export line its ordinary validation
+(`moduleTypeExports`: the prefix must be this module, the name must be declared
+in this file) and gives the J11 message split its row (`Rt` present, so "does
+not export" is distinguishable from "no such module").
+
+`exports` is the runtime's export BLOCK, carried for honesty: the resolver reads
+`typeExports`, not keys. `ast` has no reader here — `decls` is what every
+judgment walks — and a `Runtime` that loaded at all had a parse that succeeded
+(`loadText` returns `Err` otherwise), so the `Result` is only unwrapped to fill
+the field.
+-}
+runtimeTypeModule : MidRt.Runtime -> MidRt.ParsedUserModule
+runtimeTypeModule rt =
+    { name = MidRt.runtimeModuleName
+    , exports = rt.header.exports
+    , typeExports = rt.typeExports
+    , typeModules = Dict.empty
+    , decls = rt.decls
+    , ast = Result.withDefault [] rt.parsedSource
+    , source = ""
+    }
+
+
 {-| THE RESOLVER (plan §B3/§B4): validate the group's `export type` lines,
 then inject every OTHER module's exported struct/enum declaration into each
 module's `decls`, renamed to `<Owner>.<Bare>` with its field types re-qualified
@@ -542,6 +591,11 @@ arrives IN `decls` is read by all of them with no second copy to skew.  The
 importer still never holds the exporter's layout: it holds the exporter's
 DECLARATION, and the numbers are re-derived by the same functions from the same
 input, which is what "read, not recompute" has to mean in one process.
+
+THE RUNTIME IS ONE OF THE MEMBERS (`loadUserMids` prepends
+`runtimeTypeModule`), so its `export type Rt.<S>` lines are validated and
+injected by exactly this walk; the caller strips it from the head before the
+user lane checks anything.
 
 THE JUDGMENTS, in order (each fail-closed, each rendered in the lane's own
 shape so the message names the file a reader can fix):

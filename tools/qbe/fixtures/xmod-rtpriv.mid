@@ -1,0 +1,21 @@
+// xmod-rtpriv.mid — THE RUNTIME'S TYPE PRIVACY BOUNDARY (mid-c modules S2).
+//
+// `FrameHdr` is declared in runtime.mid and is NOT in its export block: the
+// header claims `Rt.Region` alone (`export type Rt.Region`), so a user module
+// that spells `*Rt.FrameHdr` must be refused by the reason that is TRUE.
+//
+// The message is the row: `which module Rt does not export`. The neighbouring
+// message — `no module 'Rt' is in this compile` — is what a compile that never
+// added the runtime to the group printed before this unit, so the assertion is
+// exactly the difference between "the runtime is a member and keeps it private"
+// and "the runtime is not in the group at all". `Rt` must also appear in the
+// group's type table for the split to work, which is
+// `Mid.QbeModule.groupTypeModules` counting the runtime as a member.
+module Rtpriv
+
+export Rtpriv.go : word -> word
+
+defun Rtpriv.go(dummy : word) -> word {
+  *Rt.FrameHdr h = [*Rt.FrameHdr](dummy);
+  return h->live;
+}

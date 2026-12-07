@@ -785,12 +785,22 @@ at a call it is `TPtr (PStruct "Geo.Pt")` (`project`'s `OPtr` arm, `Check.elm:68
 comparison is the same nominal one — which is what makes `xmod-pass` (`*Geo.Pt` in the
 signature) print 3 and a mistyped namespace a `TYPE MISMATCH`.
 
+**The runtime is a member of the group too** (S2). `loadUserMids` prepends the runtime to
+the resolver's input as an ordinary parsed module named `Rt` (`QbeModule.elm:499-516`,
+`runtimeTypeModule`) and strips it from the head again before the user lane checks anything —
+it is checked on its own lane, where its `if (<val binder>)` conditions are legal. So
+`runtime.mid`'s header claims types the way a user module does, and today it claims exactly
+one: `export type Rt.Region` (`runtime.mid:53-68`). A user `.mid` may therefore spell
+`*Rt.Region` in any type position, and the value proves the source of the layout: gate row
+`xmod-rt` prints 741 = `magic * 100 + cursor` read through the RUNTIME's field order, at
+both word widths (`xmod-rt-w32`), while `xmod-rtpriv` pins the boundary's other half — a
+runtime declaration that is not exported refuses `which module Rt does not export`, not the
+`no module 'Rt' is in this compile` a pre-S2 compile produced. ONE struct is exported on
+purpose: an `export type` line is a promise about a LAYOUT, so the set stays the smallest a
+program has reason to walk, and adding another is a product decision per struct.
+
 **What `export type` does NOT do** (each is a planned or absent feature, not a bug):
 
-- **A runtime type is not reachable.** `*Rt.Region` in a user `.mid` is refused — MEASURED:
-  `pointer type '*Rt.Region' names 'Rt.Region', and no module 'Rt' is in this compile` —
-  because the resolver's group is the USER modules (`QbeModule.elm:499`, `:994-1012`). The
-  cross-module plan's S2 is the unit that exports runtime types (§7).
 - **No enum constants** (`E.c` has no expression form), **no `extern` import** (a module
   re-declares the C symbols it rawcalls), **no by-value struct in an export signature**, and
   **no type synonym** (mid-c has none at all).
@@ -1078,7 +1088,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | `export type S` (unqualified) | banner `SYNTAX PROBLEM`, ``an exported type is declared by its module: write `<Mod>.<Name>`, found `S` `` / `-- PARSE` | spell the module prefix |
 | two `.mid` modules of one group both `export type M.S` | banner `NAMING PROBLEM`, rule ``type 'Dup.S' is exported by two modules`` + hint `one name, one exporter …` / `-- NS` (gate row `xmod-dup`) | one name, one exporter — two files cannot claim one module header either; check the two headers |
 | a struct field (or an export signature) naming a type its owner does NOT export | banner `BAD SIGNATURE`, ``type 'Unex.Outer' names 'Unex.Secret', which module Unex does not export`` / ``key 'Privsig.get' is exported with `*Privsig.Secret`, but module Privsig does not export that type`` + hint to add the `export type` at the OWNER (gate rows `xmod-unexp`, `xmod-privsig`) | add `export type Unex.Secret` in the owner, or replace the field with a pointer to a type it exports |
-| `*Priv.Secret` in a body, or a type name whose module is not in the group | banner `UNKNOWN STRUCT`, ``pointer type '*Priv.Secret' names 'Priv.Secret', which module Priv does not export`` or ``… and no module 'Rt' is in this compile`` (gate row `xmod-private`; the runtime case is REFUSED today — §2.2, §7 S2) | add the export line at the owner, or fix the HEADER-name spelling; a runtime type is not reachable yet |
+| `*Priv.Secret` in a body, or a type name whose module is not in the group | banner `UNKNOWN STRUCT`, ``pointer type '*Priv.Secret' names 'Priv.Secret', which module Priv does not export``, ``… names 'Rt.FrameHdr', which module Rt does not export`` (gate rows `xmod-private`, `xmod-rtpriv`) or ``… and no module 'X' is in this compile`` for a module that is not in the group at all | add the export line at the owner, or fix the HEADER-name spelling; a runtime type is nameable exactly for the structs `runtime.mid` exports — `Rt.Region` today (§2.2) |
 | a struct field naming another module's struct BY VALUE in a cycle (`struct A { b : *CycB.B; }` beside `struct B { a : *CycA.A; }`, both by value) | banner `BAD LAYOUT`, rule ``struct 'A' contains itself BY VALUE (A -> CycB.B -> A)`` + hint ``a recursive struct must recurse through a pointer (`next : *S`)`` (gate row `xmod-mutual-byvalue`) | make the edge a POINTER — a by-POINTER cycle across modules is legal and needs no ordering |
 | a struct LOCAL of an IMPORTED struct whose reference field sits in a union block | banner `UNROOTABLE LOCAL`, rule ``'U.Box b' — a struct local whose reference field sits in a union block cannot be rooted`` (gate rows `xmod-union-param`, `xmod-union-local` — the imported NAME, the ordinary J18 rule) | the J18 fix: pass a `*S` and root the reference yourself, or keep the field out of a `union` block |
 | an export naming a key with no defun | `key 'T7.pub' names no defun in the module` + hint `every export must name an existing defun — fix the key, or add the defun it claims` / `-- EXPORT` | fix the key or add the defun |
@@ -1269,10 +1279,11 @@ is a one-line answer rather than a mystery:
 - **A `union` reference field reached through an imported type.** J18 is not weakened by
   the type having crossed a module: `xmod-union-param`/`xmod-union-local` pin the same
   `UNROOTABLE LOCAL` refuse, keyed on the imported NAME.
-- **A runtime type (`*Rt.Region`) named by a user module.** The runtime is not a member of
-  the type-import group, so it refuses `no module 'Rt' is in this compile` (MEASURED). The
-  same is true of every type another module does not `export type` — the fix is the export
-  line at the OWNER, never a local copy of the layout.
+- **A runtime type the runtime does not export** (`*Rt.FrameHdr`, `*Rt.ApplyState`, …). The
+  runtime IS a member of the type-import group, so the refusal is the membership one — `which
+  module Rt does not export` (row `xmod-rtpriv`) — and it names the one struct the header
+  claims: `Rt.Region` (§2.2). The fix for any other runtime type is an `export type` line at
+  the OWNER, which is a product decision about the runtime's layout, never a local copy.
 - **Two modules each declaring `struct S` and expecting one type.** They are two types that
   share a spelling; the mismatch is a `TYPE MISMATCH` at the call (`xmod-mismatch`), not a
   coercion.
@@ -1306,19 +1317,21 @@ defuns, 15,019 lines, 44 top-level `// =====` section banners) — because `Rt.l
 one string into one `Module`. That is a deliberate seam, not a language limit: the
 `export type` mechanism of §2.2 is what would let a user module name a RUNTIME type, and the
 section banners are the natural cut points. `handoff-midc-modules-plan` (§D5/§D6/§D8) is the
-staged queue. **None of S2-S4 is landed**; this section exists so the intent is readable from
+staged queue. **S3-S4 are not landed**; this section exists so the intent is readable from
 the language's own document, and each stage is its own unit with its own gate.
 
 - **S0 — docs.** This document. No `src/` change, no byte moved.
 - **S1 — cross-module types.** LANDED (`handoff-midc-xmod-types`); §2.2 is the as-built.
   Its gate is the 16 `xmod-*` rows (6 `midrun`/`midrun32` + 10 `midrefuse`).
-- **S2 — runtime types for user modules.** The same mechanism with `Rt` as a member of the
-  group: the runtime header gains an `export type Rt.<S>` line per struct a user program may
-  touch (a PRODUCT decision per struct — it exposes the runtime's layout), `Runtime` carries
-  `typeExports`/`decls`, and the resolver prepends the runtime's exported decls. Then
-  `*Rt.Region` resolves, and a PRIVATE runtime struct says `which module Rt does not export`
-  instead of today's `no module 'Rt' is in this compile` (MEASURED, §2.2). The runtime's own
-  check is untouched — it never imports.
+- **S2 — runtime types for user modules.** LANDED. The same mechanism with `Rt` as a member
+  of the group: `runtime.mid`'s header claims ONE struct (`export type Rt.Region`, a PRODUCT
+  decision per struct — an export exposes the runtime's layout), `Runtime` carries
+  `typeExports`/`decls` (`Rt.elm:120-130`), and `loadUserMids` prepends the runtime's parsed
+  shape to the resolver's input and drops it from the head before the user lane checks.
+  `*Rt.Region` resolves, a PRIVATE runtime struct says `which module Rt does not export`
+  (§2.2), and the runtime's own check is untouched — it never imports. Its gate is the three
+  `xmod-rt*` rows (`midrun xmod-rt` 741, `midrun32 xmod-rt-w32` 741, `midrefuse xmod-rtpriv`)
+  plus the corpus, which must not move: the header is never lowered.
 - **S3 — the runtime split itself.** N files, ONE module `Rt`, unioned in Elm — not
   sub-modules: each part carries `module Rt` and its own width regions, the parser is run per
   part, the GROUP-level judgments (`checkExportsMidc`'s shapes, `keyCheck`, `guardCheck`,
