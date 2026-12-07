@@ -25,10 +25,16 @@ range, QBE lowering). The server's pipeline is `Elm.Parser.parseToFile` ->
 source those tiers refuse after the front end accepts it must get NO
 diagnostic -- and the third row is what pins exactly that.
 
-Positions are compared in the compiler's own 1-based units: the server emits
-LSP's 0-based line/character, so the runner adds one back. Messages are compared
-byte for byte after stripping one trailing newline from `run.js`'s file payload
-(`err ` is followed by `Type.Error.render`'s text).
+POSITIONS ARE COMPARED IN LSP'S OWN UNITS: `line` is checked against run.js's
+1-based row (minus one), and `character` against the UTF-16 code-unit offset
+computed from the FIXTURE FILE by `expected_character` — not by adding one back
+to both sides. That distinction is not pedantry: adding one back compares the
+server against run.js in whatever unit the server happens to emit, which is how
+a server reporting BYTE columns stayed green across 13 fixtures. run.js counts
+code points, LSP counts UTF-16 code units, and this runner knows both, so the
+oracle does not share the server's code. Messages are compared byte for byte
+after stripping one trailing newline from `run.js`'s file payload (`err ` is
+followed by `Type.Error.render`'s text).
 
 ONE server process serves the whole set (that is the long-lived session the
 unit exists to exercise): the launch-to-first-response wall is the COLD START,
@@ -95,9 +101,6 @@ FIXTURES = [
     # see the difference).
     "tools/lsp/fixtures/emoji-col.elm",
 ]
-
-EMOJI_FIXTURE = os.path.join("tools", "lsp", "fixtures", "emoji-col.elm")
-UNIT_MARKER = "undefinedAfterEmoji"
 
 PARSE_PREFIX = re.compile(r"^parse error at row (\d+) column (\d+): (.*)$", re.S)
 TYPE_PREFIX = re.compile(r"^type error at (\d+):(\d+): (.*)$", re.S)
