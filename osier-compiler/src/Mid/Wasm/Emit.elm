@@ -3352,14 +3352,19 @@ allocKBody fx oom =
 --      byte per granule of the GC heap, beside the heap and OUTSIDE it (a
 --      C-heap block, allocated by the first `__gc_stress(1)`); the heap itself
 --      is never annotated, so a mark can never corrupt a live body.  A byte's
---      meaning: 0 = not a block start, 1 = start/unmarked, 2 = MARKED this
---      collect, 3 = POISONED (a swept block whose body is garbage).
+--      meaning: 0 = not a block start, 1 = start and unmarked, 2 = MARKED this
+--      collect.  (A poisoned block keeps its 1: it is not a state, it is what
+--      the body now holds — `stressPoisonWord`.)
 --   2. MARK from the roots THAT EXIST ON THIS ARM TODAY: the values table
---      (glob word 3, 256 entries of `{name, Value}` at stride 4*wb with the
---      Value at +8 — `Rt.boot`'s own numbers), the root registry (glob words
---      4/5/6, entries `{kind, slot, np}` at 3 words each), and the FRAME CHAIN
---      (glob word 1 — which is 0 on this arm, because no defun has a frame:
---      that is the U3 requirement this unit MEASURES rather than fixes).
+--      (glob word 3 — 256 rows, 16 B each, the Value at +8: `Rt.boot`'s own
+--      numbers), the root registry (glob words 4/5/6, entries `{kind, slot,
+--      np}` at 24 B each), and the FRAME CHAIN (glob word 1 — which is 0 on
+--      this arm, because no defun has a frame: that is the U3 requirement this
+--      unit MEASURES rather than fixes).  THE GLOB BLOCK IS 8-BYTE-WORDED even
+--      at the 4-byte value word (`wload`/`wstore` lower at `wordWidth`), so
+--      those slots sit at +24/+32/+40/+48 while a GC-heap block's header is
+--      4-byte-worded: `stressCollectBody` keeps the two strides in `gw` and
+--      `wb` and never mixes them.
 --   3. POISON every unmarked block's body with `stressPoisonWord`, on the way
 --      past.  Nothing is freed and no free list is linked (the native
 --      `QBE_MIDGC_NOREUSE` discriminator), so this is a DIAGNOSTIC: a stale
