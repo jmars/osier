@@ -4038,6 +4038,27 @@ midrefuse xmod-unexp    "which module Unex does not export"          "$XMOD/xmod
 midrefuse xmod-dotted   "is dotted"                                  "$XMOD/xmod-dotted.elm" "$XMOD/xmod-dotted.mid"
 midrefuse xmod-fptr     "is not a type of module"                    "$XMOD/xmod-fptr.elm" "$XMOD/xmod-fptr.mid"
 midrefuse xmod-privsig  "but module Privsig does"                    "$XMOD/xmod-privsig.elm" "$XMOD/xmod-privsig.mid"
+# ---- THE RUNTIME AS AN EXPORTER (mid-c modules S2) ----
+#
+# The runtime is a MEMBER of the resolver's group, so `runtime.mid`'s header can
+# claim a struct the way a user module does. It claims ONE (`export type
+# Rt.Region`) and these three rows are that line's proof:
+#   xmod-rt       741  the type USED — a `*Rt.Region` binder in a param-shaped
+#                      defun, a field write and a field read through the
+#                      RUNTIME's field order (magic 0, cursor word 3), plus
+#                      `sizeof(Rt.Region)` from the same layout table. The
+#                      number is the claim: no injected declaration means J11,
+#                      a different field order prints a different value.
+#   xmod-rt-w32   741  the same group at QBE_WORDWIDTH=32 (the layout is
+#                      width-invariant: a declaration carries no width form).
+#   xmod-rtpriv        the PRIVACY half — `Rt.FrameHdr` is declared and NOT
+#                      exported, so the refusal is `which module Rt does not
+#                      export` and NOT `no module 'Rt' is in this compile`
+#                      (the message a pre-S2 compile produced; the difference is
+#                      the row).
+midrun   xmod-rt      741 "$XMOD/xmod-rt.elm" "$XMOD/xmod-rt.mid"
+midrun32 xmod-rt-w32  741 "$XMOD/xmod-rt.elm" "$XMOD/xmod-rt.mid"
+midrefuse xmod-rtpriv "which module Rt does not export" "$XMOD/xmod-rtpriv.elm" "$XMOD/xmod-rtpriv.mid"
 
 # ============ THE WIDTH-VARIANT MECHANISM'S OWN PAIR (width phase 1) ========
 #

@@ -9,6 +9,7 @@ module Mid.Rt
         , floatRetTable
         , loadArm
         , parseUserModule
+        , runtimeModuleName
         , closureSeeds
         , conSeeds
         , driverSeeds
@@ -116,6 +117,17 @@ type alias Runtime =
     , programPair : Bool -> Bool -> Bool -> Result String ( List Defun, List Defun )
     , externTypes : Dict String RtAst.ExportSig
     , exportedTypes : Dict String RtAst.ExportSig
+    -- THE TYPE HALF of the same privacy boundary (mid-c modules S2): the
+    -- structs/enums this file's header claims with `export type Rt.<S>`, and
+    -- the declarations those names name. `Mid.QbeModule`'s resolver takes the
+    -- runtime as a MEMBER of the user group, so `*Rt.Region` in a user `.mid`
+    -- resolves through the SAME injection a user-to-user import uses.
+    --
+    -- `decls` is `module_.decls`, NOT a filtered subset: the resolver's rename
+    -- reads the exporter's declaration, and the checker's table is what makes
+    -- a private one refuse by name.
+    , typeExports : List String
+    , decls : List RtAst.Decl
     , allocating : Set String
     , direct : Defun -> Bool
     , abi : Dict String (List Int)
@@ -806,6 +818,8 @@ loadText width source =
                         , programPair = programPair
                         , externTypes = externTypes
                         , exportedTypes = exportedSigs
+                        , typeExports = module_.typeExports
+                        , decls = module_.decls
                         , allocating = allocating
                         , direct = directArm True
                         , abi = abiTable module_.decls ast
@@ -842,6 +856,22 @@ compiled-in blob), so there is exactly one file this lane can be reading.
 runtimeFile : String
 runtimeFile =
     "runtime.mid"
+
+
+{-| The RUNTIME's module HEADER name — the `module Rt` line's name, as a
+CONSTANT for the one reader that must know it without holding the text:
+`Mid.QbeModule` prepends the runtime to the user group as a member named `Rt`,
+so the resolver's qualified names (`Rt.Region`), the J11 message split and the
+`export type` validation all agree with the header by construction rather than
+by a copied literal.
+
+It is also why the user lane RESERVES the name: a user `.mid` named `Rt` has all
+its keys in the `Rt.*` namespace and is refused by `QbeModule.userCollisions`
+before any program can depend on the overlap.
+-}
+runtimeModuleName : String
+runtimeModuleName =
+    "Rt"
 
 
 {-| plan-b's OWN-RUNTIME NOTE — the line the runtime lane puts ABOVE any

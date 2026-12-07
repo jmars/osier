@@ -1,0 +1,29 @@
+// xmod-rt.mid — THE RUNTIME AS A TYPE EXPORTER (mid-c modules S2).
+//
+// `Rt.Region` is declared in osier-compiler/runtime.mid, not here, and the only
+// thing that makes it nameable is the header line `export type Rt.Region`:
+// `Mid.QbeModule.loadUserMids` prepends the runtime to the user group as a
+// member named `Rt` (handoff-midc-modules-plan §D5/REVISION 1), so the resolver
+// validates that line like any other module's and injects the declaration into
+// THIS module's `decls` as `Rt.Region` — the same injection a user-to-user
+// import uses, with the same re-qualification (`*word classTab` falls through
+// `renameType`'s `_` arm untouched; only struct NAMES are renamed).
+//
+// WHAT THE ROW PROVES, by value: 741 = `magic * 100 + cursor`, read only if the
+// injected `Region` is the RUNTIME's layout. `magic` is field 0 (offset 0) and
+// `cursor` is field 3 — after `classTab : *word` and `heapStart : word` — so a
+// table that could not see the declaration refuses J11, and any other field
+// order reads a neighbouring word and prints a different number. `sizeof` is
+// the third position the type is used in (a word count from the SAME layout
+// table: `Check.sizeofStruct`), so the allocation is the declaration's size.
+module Rtu
+
+export Rtu.go : val -> val
+
+defun Rtu.go(dummy : val) -> val {
+  word raw = allocraw(sizeof(Rt.Region));
+  *Rt.Region r = [*Rt.Region](raw);
+  r->magic = 7;
+  r->cursor = 41;
+  return mknum((r->magic * 100) + r->cursor);
+}
