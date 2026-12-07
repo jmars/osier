@@ -303,6 +303,14 @@ type alias Ctx =
       -- `RtLayout.word32Layout` the JS-side literal encoder reads the word's
       -- numbers instead of the cell's tags (see `shimValues`/`shimWord32`).
       layout : RtLayout.ValLayout
+    , -- GC U3: THE CURRENT JS FUNCTION'S FRAME, as a binder id -> SLOT map.
+      -- `emitDefun`/`emitLam` build it from `functionBinders` (that function's
+      -- own binders, stopping at a nested `Lam`, which is a JS function and a
+      -- frame of its own), and every site that BINDS one of those ids mirrors
+      -- the value into its slot (`$fs`).  An id that is not here is not this
+      -- frame's business: a captured binder of an enclosing function lives in
+      -- THAT function's frame, which is still on the chain while it runs.
+      slotOf : Dict Int Int
     }
 
 
@@ -368,6 +376,7 @@ emitProgramWasm layout bridge floats defuns entryKey =
             , binderShapes = Dict.empty
             , wrappers = wrapperTable bridge defuns
             , layout = layout
+            , slotOf = Dict.empty
             }
     in
     case sequence (List.map (emitDefun ctx) defuns) of
@@ -628,6 +637,230 @@ entryDriverBoot arities entryKey =
 -- ============================ DEFUNS ============================
 
 
+-- ==================== GC U3: THE JS-SIDE FRAME ====================
+-- THE OTHER HALF OF THE TWO-SIDED ROOT DISCIPLINE.  The wasm collector walks a
+-- chain of frames from the globals block's word 1 (`Mid.Wasm.Emit`'s
+-- `stressCollectBody`, the native frame-chain head, runtime.mid's
+-- `gcMarkRoots` shape: `{live@0, next@8, wm@16}` then `live` slots at +24).
+-- THIS emitter is what fills that chain: one block per ACTIVE JS function, and
+-- every value the frame holds is MIRRORED into its slot, so the collector —
+-- which cannot see a JS local, a JS argument array or a JS stack — can see the
+-- word.
+--
+-- WHY MIRROR ON ASSIGNMENT, NOT SPILL AT `$bnd`.  The plan (U3) says "spill at
+-- every `$bnd`", which is O(in-scope binders) per boundary call and needs the
+-- emitter to know the in-scope set at every call site (it has no environment:
+-- ids are globally unique per defun and `Var id` is just `v<id>`).  Storing
+-- the slot AT THE ASSIGNMENT is O(1) per binding, needs no scope threaded
+-- through twenty functions, and is strictly stronger: the memory copy is
+-- current from the moment a binder exists, so a collect at ANY point — a
+-- `$bnd`'s boxing loop, an argument array being built, a callee's own
+-- allocation — finds it.  A slot also keeps the value a binder USED to hold
+-- (nothing clears a slot), which is exactly the conservative direction the
+-- brief allows: it retains garbage and never frees a live word.
+--
+-- WHICH BINDERS.  `functionBinders` is every id the function's own JS scope
+-- declares: its parameters plus every `Let`/`Case`/pattern binder in its body,
+-- stopping at a nested `Lam` (a JS function with a frame of its own).  NOT
+-- "the register allocator's live set" (the plan's precise option): this is the
+-- conservative cut, STATED: an id whose value is already dead keeps its slot
+-- warm, so precision (and the live-fraction this costs) is U4's.
+--
+-- WHAT THIS DOES NOT ROOT (measured, and reported by this unit): a JS closure's
+-- captured words once the CREATING frame has returned, and a heap word that
+-- lives only in a JS temporary that the emitter never names (a mid-expression
+-- value, an argument array under construction — the boundary seats root their
+-- own, `$bnd`/`$app`/`$mkvector`, and a nested call's earlier argument is U4's).
+
+
+{-| Every binder this JS function declares: its parameters, then every binder
+the body introduces in ITS OWN scope.  A nested `Lam` stops the walk — it is a
+separate `function` and a separate frame.
+-}
+functionBinders : List Binder -> Exp -> List Int
+functionBinders params body =
+    List.map .id params ++ expBinders body
+
+
+expBinders : Exp -> List Int
+expBinders exp =
+    case exp of
+        Lit _ ->
+            []
+
+        Var _ ->
+            []
+
+        GRef _ ->
+            []
+
+        StreamRef _ ->
+            []
+
+        Lam _ ->
+            []
+
+        NoTail inner ->
+            expBinders inner
+
+        App app ->
+            expBinders app.fn ++ List.concatMap expBinders app.args
+
+        PrimApp app ->
+            List.concatMap expBinders app.args
+
+        Let block ->
+            List.concatMap letBinderIds block.binders ++ expBinders block.body
+
+        Case branch ->
+            branch.scrutId.id
+                :: expBinders branch.scrutinee
+                ++ List.concatMap altIds branch.alts
+
+        Con con ->
+            List.concatMap expBinders con.args
+
+        Tup es ->
+            List.concatMap expBinders es
+
+        RecordLit setters ->
+            List.concatMap (\( _, e ) -> expBinders e) setters
+
+        RecordGet rec _ ->
+            expBinders rec
+
+        RecordUpdate update ->
+            expBinders update.base ++ List.concatMap (\( _, e ) -> expBinders e) update.updates
+
+        ListLit es ->
+            List.concatMap expBinders es
+
+        If block ->
+            expBinders block.cond ++ expBinders block.thenBranch ++ expBinders block.elseBranch
+
+        ShortAnd block ->
+            expBinders block.left ++ expBinders block.right
+
+        ShortOr block ->
+            expBinders block.left ++ expBinders block.right
+
+        NotEqual block ->
+            expBinders block.left ++ expBinders block.right
+
+        -- The runtime lane's raw nodes are REFUSED by `emitExp` before they can
+        -- reach here; a program that carried one has no artifact at all.
+        Loop _ ->
+            []
+
+        Break ->
+            []
+
+        Continue ->
+            []
+
+        Unsafe _ ->
+            []
+
+
+letBinderIds : LetBinder -> List Int
+letBinderIds binder =
+    case binder of
+        LetBind b ->
+            b.binder.id :: expBinders b.value
+
+        LetDestruct d ->
+            (d.scrutId.id :: List.map (\( b, _ ) -> b.id) d.binds) ++ expBinders d.value
+
+
+altIds : Alt -> List Int
+altIds alt =
+    List.map (\( b, _ ) -> b.id) alt.binds ++ expBinders alt.body
+
+
+{-| The frame's binder -> slot map, and the slot count is the list's length.
+-}
+slotMap : List Int -> ( Dict Int Int, Int )
+slotMap ids =
+    ( Dict.fromList (List.indexedMap Tuple.pair ids), List.length ids )
+
+
+{-| The frame's prologue: bump a block, publish it as the chain's head, and
+mirror the parameters.  `$rtPush` (the word arm's `$frEnter`) writes `{live, next}` and the head itself; a
+function with no binder still gets a block (24 bytes) so the chain is complete
+at every depth.  Empty on any layout but the word arm, where every value IS a
+word the collector can mark — the val arm's values are JS objects and its
+collector is a different problem.
+-}
+framePrologue : Ctx -> List Binder -> Int -> String
+framePrologue ctx params k =
+    if RtLayout.isWord32Layout ctx.layout then
+        "$rtPush("
+            ++ ByteString.fromInt k
+            ++ "); "
+            ++ ByteString.join "" (List.map (mirror ctx) params)
+
+    else
+        ""
+
+
+{-| The two halves of the `try`/`finally` that makes every exit path pop the
+frame (a `return`, a throw — the self-tail's `continue` stays inside it and
+KEEPS the frame, which is the point: it is the same activation).
+-}
+frameTryOpen : Ctx -> String
+frameTryOpen ctx =
+    if RtLayout.isWord32Layout ctx.layout then
+        "try { "
+
+    else
+        ""
+
+
+frameTryClose : Ctx -> String
+frameTryClose ctx =
+    if RtLayout.isWord32Layout ctx.layout then
+        " } finally { $rtPop(); }"
+
+    else
+        ""
+
+
+{-| `$rtSet(<slot>, <name>); ` — the mirror of one binder into its frame slot.
+Empty when the id belongs to another function's frame (a captured binder), or
+when the whole artifact is not on the word arm (the val arm has no frame
+discipline: its values are JS objects, not words).
+-}
+mirror : Ctx -> Binder -> String
+mirror ctx binder =
+    if RtLayout.isWord32Layout ctx.layout then
+        case Dict.get binder.id ctx.slotOf of
+            Just k ->
+                "$rtSet(" ++ ByteString.fromInt k ++ ", " ++ paramName binder ++ "); "
+
+            Nothing ->
+                ""
+
+    else
+        ""
+
+
+{-| The same mirror, for a NAME the emitter just wrote (a `$t<i>` self-tail
+temporary): `$rtSet(k, <text>); ` when the id is this frame's.
+-}
+mirrorText : Ctx -> Binder -> String -> String
+mirrorText ctx binder text =
+    if RtLayout.isWord32Layout ctx.layout then
+        case Dict.get binder.id ctx.slotOf of
+            Just k ->
+                "$rtSet(" ++ ByteString.fromInt k ++ ", " ++ text ++ "); "
+
+            Nothing ->
+                ""
+
+    else
+        ""
+
+
 emitDefun : Ctx -> Defun -> Result String String
 emitDefun arities d =
     case d.value of
@@ -636,21 +869,47 @@ emitDefun arities d =
             -- saturated self-tail `continue`s (emitTail), so the wrap is
             -- unconditional and no "does it recurse" pass can drift from the
             -- emitter's own notion of a tail position.
+            --
+            -- GC U3: the body is also wrapped in a FRAME (`$rtPush` .. a
+            -- `finally { $rtPop(); }`), so EVERY exit — a `return`, the
+            -- self-tail loop's `continue` (which KEEPS the frame: it stays in
+            -- the same activation), and a throw (the loud non-exhaustive
+            -- cases) — leaves the chain exactly as it found it.
+            let
+                ( slotOf, k ) =
+                    if RtLayout.isWord32Layout arities.layout then
+                        slotMap (functionBinders l.params l.body)
+
+                    else
+                        ( Dict.empty, 0 )
+
+                ctx =
+                    { arities
+                        | binderShapes = floatParams arities d.key l.params
+                        , slotOf = slotOf
+                    }
+            in
             Result.map
                 (\body ->
                     "function "
                         ++ jsName d.key
                         ++ "("
                         ++ ByteString.join ", " (List.map paramName l.params)
-                        ++ ") {\n  while (true) {\n"
+                        ++ ") {\n  "
+                        ++ framePrologue ctx l.params k
+                        ++ "\n  "
+                        ++ frameTryOpen ctx
+                        ++ "while (true) {\n"
                         ++ body
-                        ++ "\n  }\n}\n"
+                        ++ "\n  }"
+                        ++ frameTryClose ctx
+                        ++ "\n}\n"
                         ++ jsName d.key
                         ++ ".a = "
                         ++ ByteString.fromInt (List.length l.params)
                         ++ ";"
                 )
-                (emitTail { arities | binderShapes = floatParams arities d.key l.params } d.key l.params [] l.body)
+                (emitTail ctx d.key l.params [] l.body)
 
         _ ->
             Err ("js: defun " ++ d.key ++ " is not a Lam")
@@ -999,12 +1258,34 @@ emitSelfTail arities self params args =
                     ("{ "
                         ++ ByteString.join ""
                             (List.map
-                                (\( i, a ) -> "var $t" ++ ByteString.fromInt i ++ " = " ++ a ++ "; ")
+                                (\( i, a ) ->
+                                    let
+                                        t =
+                                            "$t" ++ ByteString.fromInt i
+
+                                        -- GC U3: a staged argument is a heap word
+                                        -- held in a JS temporary while the NEXT
+                                        -- argument's expression may allocate, so
+                                        -- it is mirrored into its parameter's
+                                        -- slot the moment it exists — the blit
+                                        -- below only moves it into the local.
+                                        slotMirror =
+                                            case List.head (List.drop i params) of
+                                                Just b ->
+                                                    mirrorText arities b t
+
+                                                Nothing ->
+                                                    ""
+                                    in
+                                    "var " ++ t ++ " = " ++ a ++ "; " ++ slotMirror
+                                )
                                 pairs
                             )
                         ++ ByteString.join ""
                             (List.map2
-                                (\b ( i, _ ) -> paramName b ++ " = $t" ++ ByteString.fromInt i ++ "; ")
+                                (\b ( i, _ ) ->
+                                    paramName b ++ " = $t" ++ ByteString.fromInt i ++ "; " ++ mirror arities b
+                                )
                                 params
                                 pairs
                             )
@@ -1032,6 +1313,7 @@ emitTailCase arities self params path branch =
                 ++ " = "
                 ++ scrutText
                 ++ "; "
+                ++ mirror arities branch.scrutId
                 ++ altsText
                 ++ "throw new Error('js: non-exhaustive case'); "
         )
@@ -1320,17 +1602,36 @@ emitBndArgs ctx args =
 
 emitLam : Ctx -> Lambda -> Result String String
 emitLam arities l =
+    -- GC U3: a `Lam` is a JS `function`, so it is an ACTIVATION of its own and
+    -- gets a frame of its own — its binders are the slots the enclosing
+    -- function's walk stops at (`functionBinders` stops at a `Lam`).
+    let
+        ( slotOf, k ) =
+            if RtLayout.isWord32Layout arities.layout then
+                slotMap (functionBinders l.params l.body)
+
+            else
+                ( Dict.empty, 0 )
+
+        ctx =
+            { arities | slotOf = slotOf }
+    in
     Result.map
         (\body ->
             "(function() { var g = function("
                 ++ ByteString.join ", " (List.map paramName l.params)
-                ++ ") { return "
+                ++ ") { "
+                ++ framePrologue ctx l.params k
+                ++ frameTryOpen ctx
+                ++ "return "
                 ++ body
-                ++ "; }; g.a = "
+                ++ ";"
+                ++ frameTryClose ctx
+                ++ " }; g.a = "
                 ++ ByteString.fromInt (List.length l.params)
                 ++ "; return g; })()"
         )
-        (emitExp arities l.body)
+        (emitExp ctx l.body)
 
 
 emitLet : Ctx -> List LetBinder -> Exp -> Result String String
@@ -1350,7 +1651,7 @@ letLine arities binder =
     case binder of
         LetBind b ->
             Result.map
-                (\v -> "var " ++ paramName b.binder ++ " = " ++ v ++ "; ")
+                (\v -> "var " ++ paramName b.binder ++ " = " ++ v ++ "; " ++ mirror arities b.binder)
                 (emitExp arities b.value)
 
         LetDestruct d ->
@@ -1384,7 +1685,9 @@ emitLetDestruct arities d =
                 ++ paramName d.scrutId
                 ++ " = "
                 ++ valueText
-                ++ "; if (!("
+                ++ "; "
+                ++ mirror arities d.scrutId
+                ++ "if (!("
                 ++ testText
                 ++ ")) { throw new Error('js: non-exhaustive let pattern'); } "
                 ++ bindText
@@ -1416,6 +1719,7 @@ emitCase arities branch =
                 ++ " = "
                 ++ scrutText
                 ++ "; "
+                ++ mirror arities branch.scrutId
                 ++ altsText
                 ++ "throw new Error('js: non-exhaustive case'); })()"
         )
@@ -1526,7 +1830,7 @@ emitBinds arities scrutId binds =
             (List.map
                 (\( binder, path ) ->
                     Result.map
-                        (\p -> "var " ++ paramName binder ++ " = " ++ p ++ "; ")
+                        (\p -> "var " ++ paramName binder ++ " = " ++ p ++ "; " ++ mirror arities binder)
                         (emitValuePath arities scrutId path)
                 )
                 binds
@@ -2293,18 +2597,34 @@ shimWord32 layout =
     , "// to NaN, the store writes 0, and the constructor's element reads back as"
     , "// NIL (MEASURED, the effect rows: `TaskAndThen`'s continuation arrived as 0"
     , "// and the loop died on 'apply of a non-function value')."
-    , "function $stageWords(ws) {"
-    , "  var p = $wasmEx.__alloc(BigInt(4 * (ws.length === 0 ? 1 : ws.length)));"
-    , "  for (var i = 0; i < ws.length; i = i + 1) {"
-    , "    var w = Number($boxVal(ws[i]));"
-    , "    // `$boxVal` ALLOCATES (the tag-6 closure cell) and an allocation can"
-    , "    // `memory.grow`, which DETACHES the view taken before the loop: the"
-    , "    // next store is a TypeError on a detached buffer (MEASURED, the"
-    , "    // self-hosted compiler at the js lane, compiling a 4-line fixture)."
-    , "    // `$wasmMem` rebuilds the view only when the buffer moved."
-    , "    $wasmMem().setInt32(Number(p) + 4 * i, w, true);"
-    , "  }"
-    , "  return p;"
+    , "// GC U3: THE PAYLOAD ARRAY OF A CONSTRUCTOR IS A JS-SIDE HOLDER the marker"
+    , "// cannot see, so `$mkvector` roots it: every element is mirrored into this"
+    , "// call's own frame (raw first, so a LATER element's boxing cannot poison an"
+    , "// EARLIER one, then the boxed word), and the frame stays up through"
+    , "// `__box_vector` — whose own allocation is the last chance to poison the"
+    , "// staged words, which live in the C heap and are therefore OUTSIDE every"
+    , "// walk (U1's S4)."
+    , "function $mkvector(ws) {"
+    , "  var n = ws.length;"
+    , "  var ps = [];"
+    , "  $rtPush(n);"
+    , "  try {"
+    , "    var i;"
+    , "    for (i = 0; i < n; i = i + 1) { $rtSet(i, ws[i]); }"
+    , "    for (i = 0; i < n; i = i + 1) {"
+    , "      // `$boxVal` ALLOCATES (the tag-6 closure cell) and an allocation can"
+    , "      // `memory.grow`, which DETACHES the view taken before the loop: the"
+    , "      // next store is a TypeError on a detached buffer (MEASURED, the"
+    , "      // self-hosted compiler at the js lane, compiling a 4-line fixture)."
+    , "      // `$wasmMem` rebuilds the view only when the buffer moved."
+    , "      ps.push(Number($boxVal(ws[i], 0)));"
+    , "      $rtSet(i, ps[i]);"
+    , "    }"
+    , "    var arr = $wasmEx.__alloc(BigInt(4 * (n === 0 ? 1 : n)));"
+    , "    var mv = $wasmMem();"
+    , "    for (i = 0; i < n; i = i + 1) { mv.setInt32(Number(arr) + 4 * i, ps[i], true); }"
+    , "    return Number($wasmEx.__box_vector(BigInt(n), arr));"
+    , "  } finally { $rtPop(); }"
     , "}"
     , "// The bytes are staged NUL-terminated: a word-arm symbol's unit 0 is read as a"
     , "// C string by the runtime, and the length rides unit 1."
@@ -2315,7 +2635,7 @@ shimWord32 layout =
     , "}"
     , "function $mkstr(b) { return Number($wasmEx.__box_string($stageZ(b), BigInt(b.length))); }"
     , "function $sym(name) { var nb = new TextEncoder().encode(name); return Number($wasmEx.__box_symbol($stageZ(nb), BigInt(nb.length))); }"
-    , "function $con(tag, args) { var ws = [$sym(tag)].concat(args); return Number($wasmEx.__box_vector(BigInt(ws.length), $stageWords(ws))); }"
+    , "function $con(tag, args) { return $mkvector([$sym(tag)].concat(args)); }"
     , "function $idx(v, i) { return Number($wasmEx.__vec_get(BigInt(v), BigInt(i))); }"
     , "// A FLOAT IS A code-12 CELL at this width (`mkflt`/`fload`), so a JS-side"
     , "// float cannot cross as a number: it is boxed through the module's own"
@@ -2391,8 +2711,30 @@ shimClosures layout =
     , "// $app: apply a closure VALUE.  The arity rides on the function object"
     , "// (`.a`): saturated -> call, under-applied -> a partial closure whose arity"
     , "// is what is left, over-applied -> call, then apply the rest."
+    , "//"
+    , "// GC U3: `$app` is also a ROOT SEAT.  Its own argument array and a partial"
+    , "// closure's CAPTURED words are JS-side holders the marker cannot see, and the"
+    , "// callee allocates, so both are mirrored into this call's frame for the"
+    , "// duration: the word first (so `$unboxVal` has not yet replaced it), the"
+    , "// captures next, then the arguments.  A partial that outlives the frame that"
+    , "// built it is NOT covered (a JS closure's environment is not memory) — that"
+    , "// is the capture gap this unit reports."
     , "function $app(f, args) {"
     ]
+        ++ (if RtLayout.isWord32Layout layout then
+                [ "  var $nc0 = (typeof f === \"function\" && f.cap) ? f.cap.length : 0;"
+                , "  var $n0 = args.length;"
+                , "  $rtPush(1 + $nc0 + $n0);"
+                , "  try {"
+                , "    $rtSet(0, f);"
+                , "    var $i0;"
+                , "    for ($i0 = 0; $i0 < $nc0; $i0 = $i0 + 1) { $rtSet(1 + $i0, f.cap[$i0]); }"
+                , "    for ($i0 = 0; $i0 < $n0; $i0 = $i0 + 1) { $rtSet(1 + $nc0 + $i0, args[$i0]); }"
+                ]
+
+            else
+                []
+           )
         ++ (if RtLayout.isWord32Layout layout then
                 -- W32 P3: A CLOSURE READ BACK OUT OF WASM IS A WORD, not a JS
                 -- function — the cons/vector accessors (`$fst`/`$snd`/`$idx`) are
@@ -2414,13 +2756,25 @@ shimClosures layout =
     , "  if (args.length === f.a) { return f.apply(null, args); }"
     , "  if (args.length < f.a) { return $part(f, args); }"
     , "  return $app(f.apply(null, args.slice(0, f.a)), args.slice(f.a));"
-    , "}"
+           ]
+        ++ (if RtLayout.isWord32Layout layout then
+                [ "  } finally { $rtPop(); }" ]
+
+            else
+                []
+           )
+        ++ [ "}"
     , "function $part(f, args) {"
     , "  var g = function () {"
     , "    var more = Array.prototype.slice.call(arguments);"
     , "    return $app(f, args.concat(more));"
     , "  };"
     , "  g.a = f.a - args.length;"
+    , "  // GC U3: THE CAPTURED WORDS, FLATTENED.  A partial of a partial appends to"
+    , "  // the same array rather than nesting a second one, so `$app`'s root seat"
+    , "  // reaches every word the closure holds with one loop (and `f`'s own"
+    , "  // captures are a prefix of it)."
+    , "  g.cap = (f.cap ? f.cap.concat(args) : args);"
     , "  return g;"
     , "}"
     , ""
@@ -2504,11 +2858,25 @@ boundaryBoxText layout =
         , "  if (typeof f !== \"function\") {"
         , "    $die(\"js: wasm boundary: the emitted module does not export \" + key);"
         , "  }"
+        , "  var n = args.length;"
         , "  var ps = [];"
-        , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i], floats === undefined ? 0 : floats[i])); }"
-        , "  var out = $unboxVal(f.apply(null, ps));"
-        , "  $wasmEx.__reset();"
-        , "  return out;"
+        , "  // GC U3: THE ARGUMENT ARRAY IS A JS-SIDE HOLDER the marker cannot see."
+        , "  // Every argument is mirrored into this call's own frame BEFORE the first"
+        , "  // allocation (boxing a FUNCTION builds a tag-6 cell), then replaced by the"
+        , "  // BOXED word as each one is boxed, so an argument already boxed survives"
+        , "  // the next one's allocation and an argument not yet boxed survives it too."
+        , "  $rtPush(n);"
+        , "  try {"
+        , "    var i;"
+        , "    for (i = 0; i < n; i = i + 1) { $rtSet(i, args[i]); }"
+        , "    for (i = 0; i < n; i = i + 1) {"
+        , "      ps.push($boxVal(args[i], floats === undefined ? 0 : floats[i]));"
+        , "      $rtSet(i, Number(ps[i]));"
+        , "    }"
+        , "    var out = $unboxVal(f.apply(null, ps));"
+        , "    $wasmEx.__reset();"
+        , "    return out;"
+        , "  } finally { $rtPop(); }"
         , "}"
         , ""
         ]
@@ -2678,7 +3046,13 @@ gcStressText =
     , "  return Number($wasmEx.__gc_stress_stats(BigInt($k)));"
     , "}"
     , "function $gcCensus($where) {"
-    , "  if (process.env.OSIER_JS_GC_STRESS !== '1') { return; }"
+    , "  if (process.env.OSIER_JS_GC_STRESS !== '1' && process.env.OSIER_JS_GC_STRESS !== '2') { return; }"
+    , "  // GC U3: MODE 2 is the DOOR's mode — the map is armed so every block start"
+    , "  // is recorded, no allocation collects, and ONE collect runs here, at the"
+    , "  // census.  That is the only affordable way to measure the live fraction of"
+    , "  // a 1.5 M-block heap: a collect at every allocation (mode 1) is the"
+    , "  // fixture-scale instrument U2 built."
+    , "  if (process.env.OSIER_JS_GC_STRESS === '2' && typeof $wasmEx.__gc_stress_once === \"function\") { $wasmEx.__gc_stress_once(); }"
     , "  process.stderr.write(\"gc stress: \" + $where"
     , "    + \" collects=\" + $gcStats(7)"
     , "    + \" blocks=\" + $gcStats(1)"
@@ -2696,8 +3070,8 @@ gcStressText =
     , "// block-start bit in the map.  A module that does not export the seat (the"
     , "// wasm2js sidecar of an older artifact) leaves the lane OFF rather than"
     , "// half-armed."
-    , "if (process.env.OSIER_JS_GC_STRESS === '1' && typeof $wasmEx.__gc_stress === \"function\") {"
-    , "  $wasmEx.__gc_stress(1n);"
+    , "if ((process.env.OSIER_JS_GC_STRESS === '1' || process.env.OSIER_JS_GC_STRESS === '2') && typeof $wasmEx.__gc_stress === \"function\") {"
+    , "  $wasmEx.__gc_stress(process.env.OSIER_JS_GC_STRESS === '2' ? 2n : 1n);"
     , "}"
     ]
 
@@ -2765,6 +3139,105 @@ heapCheckText layout =
     , "    + String.fromCharCode(10));"
     , "}"
     ]
+
+
+{-| GC U3: THE JS-SIDE FRAME'S HOST HALF — the chain the wasm collector walks.
+
+THE CONTRACT IS THE RUNTIME'S OWN (runtime.mid's `gcMarkRoots`, the shape
+`Mid.Wasm.Emit`'s `stressCollectBody` reads at the globals block's word 1):
+a frame block is `{live@0, next@8, wm@16}` and `live` VALUE SLOTS at +24, at
+the RUNTIME's 8-byte stride (`wordWidth` — the glob block's own word, not the
+4-byte value word; MEASURED by U2 and restated in the collector's comment).  So
+this text writes 32-bit values at 8-byte strides and never assumes the two
+strides agree.
+
+THE REGION IS THE ONE U1 RESERVED for it (`frameBase` .. `+frameRegionBytes`,
+read through `__fr_base`/`__fr_end`): a bump that is LIFO by construction
+(`$rtPush` records the cursor it found, `$rtPop` puts it back), so the arena's
+requirement is the PEAK DEPTH, not the call count — and a frame that would run
+past the region's end is a NAMED die that says the depth and the slot count,
+which is what a reader needs to size it.
+
+WHAT THE MARKER DOES WITH IT: `scanWords` marks every one of the `live` slots as
+a Value (mode 0 — tag 1 is a heap body, everything else names nothing).  A slot
+therefore has to hold a WORD, and it always does at this width: a JS-side value
+IS the word (`shimWord32`), and `$rtSet` coerces anything else to an Int32 —
+`undefined` (a binder not yet assigned) to 0, which is a fixnum and names
+nothing.  A write of a NON-number would be a garbage candidate that the
+marker's granule/start-bit guards ignore, i.e. retention at worst, never a
+wrong mark.
+-}
+frameText : RtLayout.ValLayout -> List String
+frameText layout =
+    if RtLayout.isWord32Layout layout then
+        [ "// ============ GC U3: THE JS-SIDE FRAME (the other half of the roots) ============"
+        , "// $rtPush(k): one block per ACTIVE JS function, chained from the globals"
+        , "// block's word 1 (the native frame-chain head).  $rtSet(i, w): the mirror of"
+        , "// one binder into its slot, written at every binding.  $rtPop(): the LIFO"
+        , "// restore, on every exit of the function (a `finally`, so a throw pops too)."
+        , "var $fr = 0;"
+        , "var $frHead = 0;"
+        , "var $frCur = 0;"
+        , "var $frEnd = 0;"
+        , "var $frSp = [];"
+        , "var $frDepth = 0;"
+        , "var $frBase = 0;"
+        , "var $i32 = null;"
+        , "var $i32Buf = null;"
+        , "function $f32() {"
+        , "  var b = $wasmEx.memory.buffer;"
+        , "  if (b !== $i32Buf) { $i32Buf = b; $i32 = new Int32Array(b); }"
+        , "  return $i32;"
+        , "}"
+        , "// THE HEAD'S ADDRESS: `rt_glob_addr() + 8`, i.e. the globals block's word 1"
+        , "// (the block's words are 8 bytes each, whatever the value word is)."
+        , "function $frHeadAt() { return Number($hostCells()) + 16; }"
+        , "function $rtSet($i, $w) { $f32()[($fr + 24 + ($i << 3)) >> 2] = $w; }"
+        , "function $rtPush($k) {"
+        , "  if ($frEnd === 0) {"
+        , "    $frBase = Number($wasmEx.__fr_base());"
+        , "    $frEnd = Number($wasmEx.__fr_end());"
+        , "    $frCur = $frBase;"
+        , "    $wasmMem().setInt32($frHeadAt(), 0, true);"
+        , "  }"
+        , "  var base = $frCur;"
+        , "  var end = base + 24 + 8 * $k;"
+        , "  if (end > $frEnd) {"
+        , "    process.stderr.write(\"js: gc frame region exhausted: \""
+        , "      + ($frEnd - $frBase) + \" bytes hold \" + $frDepth + \" frames and this one needs \""
+        , "      + $k + \" slots (+24 B); size it from this line\" + String.fromCharCode(10));"
+        , "    process.exit(1);"
+        , "  }"
+        , "  var v = $wasmMem();"
+        , "  v.setInt32(base, $k, true);"
+        , "  v.setInt32(base + 8, $frHead, true);"
+        , "  $frHead = base;"
+        , "  v.setInt32($frHeadAt(), base, true);"
+        , "  $frSp.push($fr, $frCur);"
+        , "  $fr = base;"
+        , "  $frCur = end;"
+        , "  $frDepth = $frDepth + 1;"
+        , "}"
+        , "function $rtPop() {"
+        , "  var next = $wasmMem().getInt32($fr + 8, true);"
+        , "  $frHead = next;"
+        , "  $wasmMem().setInt32($frHeadAt(), next, true);"
+        , "  $frCur = $frSp.pop();"
+        , "  $fr = $frSp.pop();"
+        , "  $frDepth = $frDepth - 1;"
+        , "}"
+        , ""
+        ]
+
+    else
+        -- The val arm has no frame discipline (its values are JS objects, which
+        -- no wasm marker can walk); the three names exist so the shared helpers
+        -- below can call them without a second copy of themselves.
+        [ "function $rtPush($k) { }"
+        , "function $rtPop() { }"
+        , "function $rtSet($i, $w) { }"
+        , ""
+        ]
 
 
 wasmHost : RtLayout.ValLayout -> WasmBridge -> FloatShape -> List String
@@ -3849,6 +4322,6 @@ wasmHost layout bridge entryShape =
     , "  if (id === undefined) { id = $fnTab.length; $fnTab.push(f); $fnIds.set(f, id); }"
     , "  return BigInt(id);"
     , "}"
-    ] ++ boundaryBoxText layout ++ heapCheckText layout ++ gcStressText ++ [
+    ] ++ boundaryBoxText layout ++ heapCheckText layout ++ frameText layout ++ gcStressText ++ [
       ""
     ]

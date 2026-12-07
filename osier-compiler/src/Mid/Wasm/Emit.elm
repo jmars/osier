@@ -503,8 +503,10 @@ emitWith layout boundary rawAbiKeys defuns keys =
                 --   [cHeapBase, cHeapEnd) THE C HEAP: raw, immortal, UNWALKED
                 --                         (`__alloc`/`__malloc`, the host's
                 --                         staging, argv, `malloc`'s seat)
-                --   [frameBase, +1 MiB)   THE FRAME REGION: reserved, unused
-                --                         until U2 (a fixed address U2 will fill)
+                --   [frameBase, +1 MiB)   THE FRAME REGION: the JS-side frame
+                --                         chain U3 writes (the wasm collector
+                --                         walks it from the globals block's
+                --                         word 1); NOTHING else may bump here
                 --   [gcBase, ceiling)     THE GC HEAP: managed, class'd,
                 --                         WALKABLE (`__allocK` only)
                 --
@@ -526,10 +528,10 @@ emitWith layout boundary rawAbiKeys defuns keys =
                     alignUp (cHeapBase + cHeapBytes)
 
                 frameBase =
-                    alignUp (cHeapEnd + frameRegionBytes)
+                    alignUp cHeapEnd
 
                 gcBase =
-                    alignUp frameBase
+                    alignUp (frameBase + frameRegionBytes)
             in
             case ( checkImports imports, checkHeapLayout gcBase ) of
                 ( Err msg, _ ) ->
@@ -592,6 +594,7 @@ emitWith layout boundary rawAbiKeys defuns keys =
                             , cHeapBase = cHeapBase
                             , cHeapEnd = cHeapEnd
                             , gcBase = gcBase
+                            , frameBase = frameBase
                             , cells = cellsBase
                             , depth =
                                 if boundary then
@@ -960,7 +963,7 @@ assemble boundary imports helpers funcs picked statics cHeapBase gcBase typeKeys
                         -- the only one on a hot path (`__allocK` reads it to
                         -- decide whether to record a block start).
                         ]
-                            ++ List.map (\_ -> [ 0x7F, 0x01 ] ++ i32c 0 ++ [ 0x0B ]) (List.range 1 12)
+                            ++ List.map (\_ -> [ 0x7F, 0x01 ] ++ i32c 0 ++ [ 0x0B ]) (List.range 1 13)
                         )
                     )
                 ]
@@ -1109,6 +1112,43 @@ which is far more than the 3-word header + a defun's slots needs.
 frameRegionBytes : Int
 frameRegionBytes =
     1024 * 1024
+
+
+{-| GC U3: THE WASM-SIDE STAGING SLOTS.  The JS-side frame chain covers values
+a JS local or argument array holds; it cannot cover a value the MODULE itself
+holds in a wasm local while it allocates — wasm locals are unscannable, which
+is what U2 MEASURED (`frames=0` and every block poisoned).  So the cell writers
+hand-written in this file (`cell`'s box_* bodies, `__box_lambda`'s descriptor,
+`wordMkValueBytes`'s cells) STORE THEIR OPERAND WORDS HERE before they call the
+allocator, and the stress collector walks these slots as an extra root region.
+
+WHY A FIXED ARRAY AND NOT A FRAME: these writers never nest across an
+allocation (the collector allocates nothing, so a collect cannot re-enter one),
+so the live operands at any collect are exactly the ones the innermost writer
+stored last.  The slots sit at the FRAME REGION's base, below everything the
+JS-side chain bumps, and the JS chain's own base skips them (`__fr_base`),
+because the two disciplines must not share a word.  Stride: the runtime's
+8-byte host word (`wordWidth`), the SAME stride the collector reads a frame's
+slots at — `stressCollectBody`'s `staging` term states that in one place.
+-}
+stagingWords : Int
+stagingWords =
+    8
+
+
+stagingSpan : Int
+stagingSpan =
+    24 + 8 * stagingWords
+
+
+{-| One staging store: `staging[i] = value`, where `value` is the i32 word
+expression the writer is about to use.  `frameBase` is the region's base and
+the slots start one frame header (24 B) above it, so a reader that treats the
+region's first 24 bytes as a header scans the same shape a frame has.
+-}
+stagingSlot : Int -> Int -> Bytes -> Bytes
+stagingSlot frameBase i value =
+    store32 (i64c (frameBase + 24 + 8 * i)) value
 
 
 {-| GC U1: THE LAYOUT'S OWN GUARD.  Every address this emitter hands out must
@@ -2219,6 +2259,11 @@ boundaryHelpers =
     , "__gc_cursor"
     , "__c_base"
     , "__c_cursor"
+    , -- GC U3: the FRAME REGION's bounds, so the host (which owns the JS-side
+      -- frames, one per active JS function) can bump inside the range U1
+      -- reserved for it without duplicating a number the layout computes.
+      "__fr_base"
+    , "__fr_end"
     ]
 
 
@@ -2327,6 +2372,10 @@ wordHelperFunc fx name =
                 , results = 1
                 , body =
                     localGroups [ 1 ]
+                        -- GC U3: THE OPERANDS ARE WASM LOCALS until the body is
+                        -- written, and `__allocK` can collect in between, so
+                        -- they are staged where the marker can walk them FIRST.
+                        ++ List.concat (List.indexedMap (\i w -> stagingSlot fx.frameBase i w) words)
                         ++ i64c (hdrInt kind)
                         ++ i64c (units * l.wordBytes)
                         ++ callIdx allocKIdx
@@ -2447,6 +2496,11 @@ wordHelperFunc fx name =
                         ++ store64 (lget 2) (i64c hostCodeMarker)
                         ++ store64 (off (lget 2) RtLayout.descArityOffset) (lget 1)
                         ++ store64 (off (lget 2) RtLayout.descCacheOffset) (i64c 0)
+                        -- GC U3: the DESCRIPTOR is a live managed block held in a
+                        -- local across the cell's own allocation, and the cell's
+                        -- raw edge to it is only followed once the CELL is
+                        -- marked — so stage the descriptor before allocating.
+                        ++ stagingSlot fx.frameBase 0 (w32 (lget 2))
                         ++ i64c (hdrInt RtLayout.tagLambda)
                         ++ i64c (4 * l.wordBytes)
                         ++ callIdx allocKIdx
@@ -3094,6 +3148,17 @@ helperFuncVal fx cell allocCall name =
         "__c_cursor" ->
             Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ gget 0 ++ [ 0x0B ] }
 
+        -- GC U3: THE FRAME REGION'S BOUNDS.  Two constants, for the same
+        -- reason the four above exist: the host owns the JS-side frames (one
+        -- per active JS function) and must bump inside the range the layout
+        -- reserved for them, so it asks the module instead of re-deriving a
+        -- number only `Mid.Wasm.Emit` knows.
+        "__fr_base" ->
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (fx.frameBase + stagingSpan) ++ [ 0x0B ] }
+
+        "__fr_end" ->
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (fx.frameBase + frameRegionBytes) ++ [ 0x0B ] }
+
         _ ->
             -- GC U2: the stress collector's four seats (see the stress section).
             case stressHelperFunc fx name of
@@ -3355,12 +3420,15 @@ allocKBody fx oom =
 --      meaning: 0 = not a block start, 1 = start and unmarked, 2 = MARKED this
 --      collect.  (A poisoned block keeps its 1: it is not a state, it is what
 --      the body now holds — `stressPoisonWord`.)
---   2. MARK from the roots THAT EXIST ON THIS ARM TODAY: the values table
---      (glob word 3 — 256 rows, 16 B each, the Value at +8: `Rt.boot`'s own
---      numbers), the root registry (glob words 4/5/6, entries `{kind, slot,
---      np}` at 24 B each), and the FRAME CHAIN (glob word 1 — which is 0 on
---      this arm, because no defun has a frame: that is the U3 requirement this
---      unit MEASURES rather than fixes).  THE GLOB BLOCK IS 8-BYTE-WORDED even
+--   2. MARK from the roots this arm HAS: the values table (glob word 3 — 256
+--      rows, 16 B each, the Value at +8: `Rt.boot`'s own numbers), the root
+--      registry (glob words 4/5/6, entries `{kind, slot, np}` at 24 B each),
+--      the FRAME CHAIN (glob word 1 — 0 until U3, which fills it from the JS
+--      side: one block per active JS function, `{live, next, wm}` + slots, so
+--      `frames=N` is that side's activation depth), and (U3) the WASM-SIDE
+--      STAGING SLOTS at the frame region's base, where this file's own cell
+--      writers put their operands before they allocate.  THE GLOB BLOCK IS
+--      8-BYTE-WORDED even
 --      at the 4-byte value word (`wload`/`wstore` lower at `wordWidth`), so
 --      those slots sit at +24/+32/+40/+48 while a GC-heap block's header is
 --      4-byte-worded: `stressCollectBody` keeps the two strides in `gw` and
@@ -3455,6 +3523,18 @@ gStressPoisonTotal =
     15
 
 
+{-| GC U3: MARK-ONLY (`OSIER_JS_GC_STRESS=2`).  The DOOR arms the map (so every
+block start is recorded) and collects ONCE — the live fraction at the ceiling is
+the measurement the plan asks for.  It must not disturb the run, because the
+self-hosted compiler's own runtime reaches an explicit `Rt.collect` mid-run
+(MEASURED: 26 of them before the trap this seat was added for), and poisoning
+there destroys live data in a lane whose roots are not complete yet.
+-}
+gStressMarkOnly : Int
+gStressMarkOnly =
+    16
+
+
 {-| The map's granule, in value words (see the section note).
 -}
 stressGranuleWords : Int
@@ -3477,7 +3557,7 @@ every existing helper's function index, export and type index is unchanged.
 -}
 stressHelpers : List String
 stressHelpers =
-    [ "__gc_stress", "__gc_stress_stats", "__gcStress", "__gcMark" ]
+    [ "__gc_stress", "__gc_stress_stats", "__gcStress", "__gcMark", "__gc_stress_once" ]
 
 
 {-| The byte size of the granule map: one byte per granule of the WHOLE GC heap
@@ -3530,6 +3610,22 @@ stressHelperFunc fx name =
     in
     if name == "__gc_stress" then
         Just (Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ stressSetterBody fx (stressMapBytes fx granule) ++ [ 0x0B ] })
+
+    else if name == "__gc_stress_once" then
+        Just
+            (Result.map
+                (\collectIdx ->
+                    { name = name
+                    , arity = 0
+                    , results = 0
+                    , body = localGroups [] ++ ifVoid (gget gStressFlag) (callIdx collectIdx) ++ [ 0x0B ]
+                    }
+                )
+                (Dict.get "__gcStress" fx.helpers
+                    |> Maybe.map Ok
+                    |> Maybe.withDefault (Err "wasm: the once seat needs __gcStress")
+                )
+            )
 
     else if name == "__gc_stress_stats" then
         Just (Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ stressStatsBody ++ [ 0x0B ] })
@@ -3587,16 +3683,16 @@ stressSetterBody fx mapBytes =
                     i32c 0 ++ gset gStressFlag
     in
     List.concat
-        [ w32 (lget 0)
-        , [ 0x45 ]
-        , [ 0x04, 0x40 ]
-        , i32c 0
+        [ -- the flag IS the argument: 1 = collect at every allocation (the
+          -- fixture-scale instrument), 2 = mark-only + no cadence (the door's).
+          w32 (lget 0)
         , gset gStressFlag
-        , [ 0x05 ]
-        , i32c 1
-        , gset gStressFlag
-        , ifVoid (gget gStressMap ++ [ 0x45 ]) allocMap
-        , [ 0x0B ]
+        , w32 (lget 0)
+        , i32c 2
+        , [ 0x46 ]
+        , gset gStressMarkOnly
+        , ifVoid (gget gStressFlag)
+            (ifVoid (gget gStressMap ++ [ 0x45 ]) allocMap)
         , gget gStressMap
         , [ 0xAD ]
         ]
@@ -3739,6 +3835,32 @@ stressMarkBody fx markIdx =
         , -- range and grid guards
           ifVoid (lget 4 ++ i32c fx.gcBase ++ [ 0x48 ]) ret0
         , ifVoid (lget 4 ++ w32 (gget 3) ++ [ 0x4E ]) ret0
+        , -- GC U3: A RAW CANDIDATE IS AN INTERIOR ADDRESS, so it is resolved to
+          -- the GRANULE IT LANDS IN before the start-bit test.  The word the
+          -- emitter's `mkstr` carries is `allocraw`'s BYTE BASE — `body + 2
+          -- units`, i.e. 16 bytes into its block at the 4-byte word — so
+          -- requiring the derived block to be granule-aligned (U2's rule)
+          -- rejected exactly the one raw pointer this lane actually produces.
+          -- Rounding DOWN is the retain-only direction: a candidate can mark
+          -- the block whose first granule holds it, and nothing else.  A
+          -- tagged candidate (`mode 0`) is unaffected — its block is exact.
+          ifVoid
+            (lget 2
+                ++ i32c 1
+                ++ [ 0x47 ]
+                ++ w32 (lget 1)
+                ++ [ 0x45 ]
+                ++ [ 0x45, 0x71 ]
+            )
+            ((lget 4
+                ++ i32c fx.gcBase
+                ++ [ 0x6B ]
+                ++ i32c (granule - 1)
+                ++ [ 0x71 ]
+                ++ lset 6
+             )
+                ++ (lget 4 ++ lget 6 ++ [ 0x6B ] ++ lset 4)
+            )
         , -- off the granule grid: not a block start (a fixnum that landed in
           -- range is the case this guard exists for)
           ifVoid (lget 4 ++ i32c fx.gcBase ++ [ 0x6B ] ++ i32c (granule - 1) ++ [ 0x71 ]) ret0
@@ -3788,7 +3910,14 @@ stressCollectCall : Fx -> Bytes
 stressCollectCall fx =
     case Dict.get "__gcStress" fx.helpers of
         Just i ->
-            ifVoid (gget gStressFlag) (callIdx i)
+            -- THE CADENCE is flag == 1 (`OSIER_JS_GC_STRESS=1`).  Flag 2 is the
+            -- DOOR's mode: the map is armed (so every block start is recorded)
+            -- but nothing collects per allocation — U2 MEASURED that a collect
+            -- at every allocation over the door's 1.5 M-block heap is ~10^12
+            -- block visits.  Mode 2 collects ONCE, from the host's census seat
+            -- (`__gc_stress_once`), which is the measurement the plan asks for:
+            -- the live fraction of the real heap at the moment it runs out.
+            ifVoid (gget gStressFlag ++ i32c 1 ++ [ 0x46 ]) (callIdx i)
 
         Nothing ->
             []
@@ -3888,11 +4017,11 @@ stressCollectBody fx markIdx =
         -- The stride is the caller's: a GC-heap BODY's units are `wb` bytes
         -- (the emitter's own cells), a FRAME's slots and a registry VALUE
         -- ARRAY's elements are `gw` (the runtime text's 8-byte host words).
-        scanWords stride base count =
+        scanWords mode stride base count =
             localZero 9
                 ++ loopWhile
                     (lget 9 ++ count ++ [ 0x4E ])
-                    (markCall (i64e (load32 (base ++ i64e (lget 9) ++ i64c stride ++ [ 0x7E, 0x7C ]))) 0
+                    (markCall (i64e (load32 (base ++ i64e (lget 9) ++ i64c stride ++ [ 0x7E, 0x7C ]))) mode
                         ++ lget 9
                         ++ i32c 1
                         ++ [ 0x6A ]
@@ -3965,7 +4094,7 @@ stressCollectBody fx markIdx =
                             (markCall (i64e (load32 (addr32 (lget 13) 0))) 0)
                         ++ ifVoid (lget 12 ++ i32c 2 ++ [ 0x46 ])
                             ((load32 (addr32 (lget 14) 0) ++ lset 21)
-                                ++ scanWords gw (i64e (lget 13)) (lget 21)
+                                ++ scanWords 0 gw (i64e (lget 13)) (lget 21)
                             )
                         ++ lget 2
                         ++ i32c 1
@@ -3973,9 +4102,13 @@ stressCollectBody fx markIdx =
                         ++ lset 2
                     )
 
-        -- 2c. THE FRAME CHAIN (glob word 1).  EMPTY on this arm — no defun has
-        -- a frame block at all — and that is the MEASUREMENT this unit reports:
-        -- every Value a defun holds in a wasm local is unreachable from here.
+        -- 2c. THE FRAME CHAIN (glob word 1).  GC U3 fills it: the JS host
+        -- pushes one block per active JS function (`$rtPush`) and pops it on
+        -- every exit, so what this walks is the JS side's activation stack —
+        -- the values a JS local, a JS argument array or a JS partial closure
+        -- holds.  It does NOT cover a value the MODULE holds in a wasm local:
+        -- that is the plan's U2 remainder, and the staging slot below is the
+        -- short half of it (the cell writers' operands only).
         frames =
             (load32 (addr32 (lget 10) gw) ++ lset 15)
                 ++ loopWhile
@@ -3986,9 +4119,20 @@ stressCollectBody fx markIdx =
                         ++ gset gStressFrames
                         ++ (load32 (addr32 (lget 15) gw) ++ lset 19)
                         ++ (load32 (addr32 (lget 15) 0) ++ lset 21)
-                        ++ scanWords gw (i64e (lget 15) ++ i64c 24 ++ [ 0x7C ]) (lget 21)
+                        ++ scanWords 0 gw (i64e (lget 15) ++ i64c 24 ++ [ 0x7C ]) (lget 21)
                         ++ (lget 19 ++ lset 15)
                     )
+
+        -- 2d. GC U3: THE WASM-SIDE STAGING SLOTS.  The module's own cell writers
+        -- (`cell`'s per-box bodies, `__box_lambda`'s descriptor, the emitter's
+        -- `mkstr`/boxed-int writers) hold their operands in WASM LOCALS across
+        -- the allocator call, and a local cannot be scanned — so they copy the
+        -- operands into this fixed array first.  It is not a frame: it has no
+        -- `next`, it never nests (the collector allocates nothing), and its
+        -- slots sit at the same stride a frame's do, which is why the same
+        -- `scanWords` walks it.
+        staging =
+            scanWords 1 gw (i64e (i32c fx.frameBase) ++ i64c 24 ++ [ 0x7C ]) (i32c stagingWords)
 
         -- 3. THE POISON WALK: every block from `gcBase` to the cursor, once.
         poisonWalk =
@@ -4001,7 +4145,7 @@ stressCollectBody fx markIdx =
                         ++ (load32 (addr32 (lget 4) wb) ++ lset 8)
                         ++ (lget 4 ++ i32c hdrBytes ++ [ 0x6A ] ++ lset 17)
                         ++ (gget gStressBlocks ++ i32c 1 ++ [ 0x6A ] ++ gset gStressBlocks)
-                        ++ ifElseVoid (lget 6 ++ i32c 2 ++ [ 0x47 ])
+                        ++ ifElseVoid (gget gStressMarkOnly ++ [ 0x45 ] ++ (lget 6 ++ i32c 2 ++ [ 0x47 ]) ++ [ 0x71 ])
                             (gget gStressPoisoned
                                 ++ i32c 1
                                 ++ [ 0x6A ]
@@ -4085,7 +4229,7 @@ stressCollectBody fx markIdx =
             Nothing ->
                 i32c 0 ++ lset 10
           )
-        , ifVoid (lget 10) (List.concat [ valuesTab, registry, frames ])
+        , ifVoid (lget 10) (List.concat [ valuesTab, registry, frames, staging ])
         , poisonWalk
         , gget gStressCollects
         , i32c 1
@@ -4308,6 +4452,10 @@ type alias Fx =
       cHeapBase : Int
     , cHeapEnd : Int
     , gcBase : Int
+    , -- GC U3: the reserved FRAME REGION's base (`frameBase` ..
+      -- `frameBase + frameRegionBytes`), read by the host through `__fr_base`
+      -- / `__fr_end` and bumped by the JS-side frame discipline.
+      frameBase : Int
     , cells : Int
     , depth : Maybe Int
     , rawAbi : Set String
@@ -6349,7 +6497,10 @@ wordMkValueBytes fx tag allocIdx words st =
                             ++ [ 0x84, 0xA7, 0xAC ]
 
                     boxBytes =
-                        i64c (wordHdrInt fx RtLayout.tagBigInt)
+                        -- GC U3: the boxed word is a local across the allocator's
+                        -- collect; stage it (see `stagingSlot`).
+                        stagingSlot fx.frameBase 0 (wordOf slot)
+                            ++ i64c (wordHdrInt fx RtLayout.tagBigInt)
                             ++ i64c fx.layout.wordBytes
                             ++ callIdx allocIdx
                             ++ lset cell
@@ -6427,6 +6578,11 @@ wordMkValueBytes fx tag allocIdx words st =
                                                     ++ lset slot
                                                     ++ l
                                                     ++ lset second
+                                                    -- GC U3: the byte base and the
+                                                    -- length are locals across the
+                                                    -- allocator's collect; stage them.
+                                                    ++ stagingSlot fx.frameBase 0 (wordOf slot)
+                                                    ++ stagingSlot fx.frameBase 1 (wordOf second)
                                                     ++ i64c (wordHdrInt fx RtLayout.tagString)
                                                     ++ i64c (2 * fx.layout.wordBytes)
                                                     ++ callIdx allocIdx
