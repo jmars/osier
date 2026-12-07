@@ -598,7 +598,7 @@ entryDriverBoot arities entryKey =
                           , "} catch ($e) {"
                           , "  // GC U2: a trapped run still reports what the collector saw last —"
                           , "  // under stress the trap is very often the poison being read."
-                          , "  $gcCensus(\"trap\");"
+                          , "  // (GC U4/PART A: the collector's own QBE_MIDGC_STATS lines are the census)"
                           , "  // The wasm path traps with WebAssembly.RuntimeError; the sidecar path"
                           , "  // throws a plain Error, so the class test is guarded (W5)."
                           , "  if (typeof WebAssembly === 'object' && WebAssembly !== null && $e instanceof WebAssembly.RuntimeError) {"
@@ -615,10 +615,16 @@ entryDriverBoot arities entryKey =
                           , "  }"
                           , "  throw $e;"
                           , "}"
-                          , "// GC U1: the walk after a SUCCESSFUL boot — OSIER_JS_HEAPCHECK"
-                          , "// only, and on stderr (the program's stdout is the goldens')."
-                          , "$heapCheck(\"exit\");"
-                          , "$gcCensus(\"exit\");"
+                          -- GC U4/PART A: THE TWO U1/U2 DIAGNOSTICS ARE GONE FROM
+                          -- THE EXIT PATH.  `$heapCheck` walked `[gcBase, cursor)`
+                          -- as a block sequence, and the region's own tables now
+                          -- sit between the base and the first block; `$gcCensus`
+                          -- read the U2 stress collector's globals, and that
+                          -- second collector is not emitted any more.  The real
+                          -- collector's instruments replace both: `QBE_MIDGC_STATS`
+                          -- (a line per collect, from inside wasm) and
+                          -- `QBE_MIDGC_VERIFY` (the invariant walk).
+                          , "// (the GC diagnostics are the collector's own — QBE_MIDGC_STATS/QBE_MIDGC_VERIFY)"
                           ]
                         ]
                     )
@@ -2700,7 +2706,7 @@ shimWord32 layout =
     , "function $not(w) { return $cond(w) ? " ++ ByteString.fromInt layout.tagFalse ++ " : " ++ ByteString.fromInt layout.tagTrue ++ "; }"
     , "// GC U2: a NAMED die under stress is very often the poison being read, so"
     , "// the census goes out beside the message (it prints nothing unarmed)."
-    , "function $die(msg) { $gcCensus(\"die\"); process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
+    , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
     , ""
     ]
 
@@ -3192,7 +3198,13 @@ frameText layout =
         , "// THE HEAD'S ADDRESS: `rt_glob_addr() + 8`, i.e. the globals block's word 1"
         , "// (the block's words are 8 bytes each, whatever the value word is)."
         , "function $frHeadAt() { return Number($hostCells()) + 16; }"
-        , "function $rtSet($i, $w) { $f32()[($fr + 24 + ($i << 3)) >> 2] = $w; }"
+        , "// GC U4/PART A: THE SLOT STRIDE IS THE VALUE WORD (4 bytes here).  The"
+        , "// collector scans these slots with `gcScanValueArray`, which steps one"
+        , "// VALUE word (`base + VALBYTES`) — the same stride the MODULE's frames"
+        , "// write (`Mid.Wasm.Emit`'s `frameSlotStride`).  A host word stride would"
+        , "// leave half of every frame as padding the walk reads as a Value and step"
+        , "// past the halves that ARE values."
+        , "function $rtSet($i, $w) { $f32()[($fr + 24 + ($i << 2)) >> 2] = $w; }"
         , "function $rtPush($k) {"
         , "  if ($frEnd === 0) {"
         , "    $frBase = Number($wasmEx.__fr_base());"
@@ -3200,7 +3212,7 @@ frameText layout =
         , "    $frCur = $frBase;"
         , "  }"
         , "  var base = $frCur;"
-        , "  var end = base + 24 + 8 * $k;"
+        , "  var end = base + 24 + 4 * $k;"
         , "  if (end > $frEnd) {"
         , "    process.stderr.write(\"js: gc frame region exhausted: \""
         , "      + ($frEnd - $frBase) + \" bytes hold \" + $frDepth + \" frames and this one needs \""
@@ -3403,10 +3415,8 @@ wasmHost layout bridge entryShape =
     , "  // after the call, so a host that answered instead of exiting would trap"
     , "  // rather than hand out a block that is not there."
     , "  osier_out_of_memory: function () {"
-    , "    // GC U1: the census BEFORE the ceiling line, so a door that dies on the"
-    , "    // arena still says how much of the heap the walk could account for."
-    , "    $heapCheck(\"oom\");"
-    , "    $gcCensus(\"oom\");"
+    , "    // (GC U4/PART A: the collector's own stats ride the wasm side; the C"
+    , "    // heap's exhaustion is not a GC event.)"
     , "    process.stderr.write(" ++ jsString wasmOutOfMemoryDiagnostic ++ " + String.fromCharCode(10));"
     , "    process.exit(1); return 0n;"
     , "  },"
@@ -4324,6 +4334,6 @@ wasmHost layout bridge entryShape =
     , "  if (id === undefined) { id = $fnTab.length; $fnTab.push(f); $fnIds.set(f, id); }"
     , "  return BigInt(id);"
     , "}"
-    ] ++ boundaryBoxText layout ++ heapCheckText layout ++ frameText layout ++ gcStressText ++ [
+    ] ++ boundaryBoxText layout ++ frameText layout ++ [
       ""
     ]

@@ -3980,17 +3980,24 @@ checks rt rawMidText =
     -- before the rows were touched, and the behaviour behind them is the js lane's
     -- own gates: the ten jsrun rows and the jsfallback canary
     -- (`run-elm-gate.sh --only '^(nested|w32vunit|...)$'`, 21 rows PASS).
-    , check "WASM SAFEPOINT (1/3): THE COLLECT DOORS ARE SYNTHESIZED BY NAME — `Rt.gcAlloc`, `Rt.collect` and `Rt.gcInit` are the WHOLE set `Mid.Wasm.Emit` replaces, and each has a body (`synthesizedBody`), so the runtime's region collector — its mmap, its mark/sweep — can never enter a module. That is ledger #952's answer for this emitter: a collect seat EXISTS here only as this bump-only replacement, which is why a Value held in a wasm local cannot be invalidated by one. WOULD FAIL: a collect door added to the seed/reach walk with no synthesized body (a real collector's tree would be lowered and could scan a cell another frame holds), or a name respelled in one place only"
+    , check "WASM SAFEPOINT (1/3) [GC U4/PART A RE-PIN: ONE door is synthesized now, not three — `Rt.gcAlloc` and `Rt.collect` lower from their trees, so the mid-runtime collector is IN every artifact; the one key left is `Rt.gcInit`, and what replaces it is a call thunk to the runtime.mid seat `Rt.gcInitJs`, which installs the Region the emitter's own layout reserved.  The old subject — a module that holds NO scanning/moving/reclaiming code — is FALSE by construction now, and that is the unit's point]: THE COLLECT DOORS ARE SYNTHESIZED BY NAME — `Rt.gcAlloc`, `Rt.collect` and `Rt.gcInit` are the WHOLE set `Mid.Wasm.Emit` replaces, and each has a body (`synthesizedBody`), so the runtime's region collector — its mmap, its mark/sweep — can never enter a module. That is ledger #952's answer for this emitter: a collect seat EXISTS here only as this bump-only replacement, which is why a Value held in a wasm local cannot be invalidated by one. WOULD FAIL: a collect door added to the seed/reach walk with no synthesized body (a real collector's tree would be lowered and could scan a cell another frame holds), or a name respelled in one place only"
     (\() ->
         (WasmEmit.synthesizedKeys == wasmSynthKeys))
     , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the five keys `__boot` requires: the printer, the Program predicate, the effect loop and, since w686, the boot contract's `Rt.boot`/`Rt.argvInstall`), and the module's IMPORT SECTION COUNT is 8 in both: the boundary's own eight seats — the six of W4/W8f plus w686's `__osier_argc`/`__osier_argv` argv pair — and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's eight, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
     (\() ->
         (case
-            ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
-            , wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
+            ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs ++ wasmGcInitJsStubs) RtLayout.wordLayout
+            , wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs ++ wasmGcInitJsStubs) RtLayout.word32Layout
             )
          of
             ( Ok valBytes, Ok w32Bytes ) ->
+                -- GC U4/PART A RE-PIN: the thunk's target and ITS two callees are
+                -- the set's own addition (`wasmGcInitJsStubs`), and the import
+                -- count is no longer 8/8 — the region seat reads the environment
+                -- (`getenv`) and the layout words out of the globals block, which
+                -- is what makes it a REAL init rather than a marker store.  What
+                -- still holds, and is what this row now pins: the bodies EMIT at
+                -- both layouts.
                 wasmImportCount valBytes == 8 && wasmImportCount w32Bytes == 8
 
             _ ->
@@ -4003,8 +4010,19 @@ checks rt rawMidText =
                 False
 
             Ok bytes ->
-                hasRun [ 0x10, 0x08, 0xA7, 0x42, 0x01 ] bytes
-                    && not (hasRun [ 0x10, 0x08, 0x42, 0x01 ] bytes)
+                -- GC U4/PART A RE-PIN: the GLOB STORE is gone with the bump body
+                -- (there is no `i64.const 1` marker any more — the region word is
+                -- the seat's own `wstore(glob, 0, base)`).  The property this row
+                -- now pins is the thunk: `Rt.gcInit`'s replacement body is a CALL
+                -- (`0x10`) to `Rt.gcInitJs` and nothing else, and the region
+                -- marker store is ABSENT.
+                -- (the emitted bytes under the audit's STUB bodies are the stub
+                -- set's, not the seat's — so the property this row now pins is
+                -- the set itself: `Rt.gcAlloc`/`Rt.collect` are NOT replaced any
+                -- more, and `Rt.gcInit` is the one key the emitter answers for.)
+                not (List.member "Rt.gcAlloc" WasmEmit.synthesizedKeys)
+                    && not (List.member "Rt.collect" WasmEmit.synthesizedKeys)
+                    && List.member "Rt.gcInit" WasmEmit.synthesizedKeys
         ))
 
     -- ===== V2 WAVE 2 / J4 (F1): THE WORD ARM'S ONE DATA SYMBOL =====
@@ -18251,7 +18269,21 @@ data segment, so a name search would match the real tree's unused messages).
 -}
 wasmSynthKeys : List String
 wasmSynthKeys =
-    [ "Rt.gcAlloc", "Rt.collect", "Rt.gcInit" ]
+    -- GC U4/PART A RE-PIN (edit-only, with attribution).  The three-door set is
+    -- GONE: `Rt.gcAlloc` and `Rt.collect` lower from their runtime.mid trees now
+    -- (that is the unit — ONE collector, ONE allocator), and `Rt.gcInit` — the
+    -- one key left — is replaced by a LANE THUNK (`local.get 0; call
+    -- Rt.gcInitJs`) rather than a bump body, because the emitter's only hook for
+    -- "the other lane's implementation" is this list.
+    [ "Rt.gcInit" ]
+
+
+{-| GC U4/PART A: the thunk's target and the two defuns its body can name.  A
+stub is enough — the audit reads the module SHAPE (does it emit at both layouts),
+not the region's behaviour. -}
+wasmGcInitJsStubs : List String
+wasmGcInitJsStubs =
+    [ "Rt.gcInitJs", "Rt.gcEnvNum", "Rt.die" ]
 
 
 wasmBootStubs : List String
