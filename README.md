@@ -29,6 +29,11 @@ Contents:
   js-first self-host DEV LOOP (emit the manifest, run the compiler's own doors
   under node, diff the native pins) — its js half is blocked at stage 1 today,
   by the w32 word boundary, and `--wall` pins that (`docs/js-backend.md`).
+  `tools/lsp/` is the language server's CHECK half: `osier-compiler/src/LspServer.elm`
+  is a compiler-group program (the front end in-process, the corpus `Env` living
+  in the model across a whole session) built by `tools/lsp/build-check.sh`, and
+  `tools/lsp/parity.py` is its oracle — the server's diagnostics diffed against
+  `run.js`'s own refusal text and positions.
 - `docs/` — the paper and research notes.
 
 ## Build

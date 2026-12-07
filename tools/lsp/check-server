@@ -1,0 +1,49 @@
+#!/bin/sh
+# check-server — the S2 CHECK SERVER as the landed S1 front end calls it.
+#
+#   sh -c '"$0" "$1"' <this script> <document path>     (tools/lsp/Lsp.elm's
+#                                                        checkRun, one Io.exec
+#                                                        per request)
+#
+# stdin: none. stdout: exactly ONE JSON array — the diagnostics that belong
+# inside textDocument/publishDiagnostics — and NOTHING else (the front end
+# splices its whole stdout into the notification; a second line is a broken
+# frame). Exit 0 with a JSON array, or non-zero with an EMPTY stdout so the
+# front end reports `check server: rc N <stderr>` by name.
+#
+# WHY A LAUNCHER AND NOT THE BINARY DIRECTLY, three reasons:
+#   * the by-name driver takes the ENTRY NAME as argv[1] (Rt.main resolves it
+#     against qbe_meta), so the document path has to be argv[2];
+#   * AOTRUN_ARGV=1 is what keeps that path a STRING (without it the driver
+#     parses each argument as an int|float entry argument, runtime-roots.mid);
+#   * a `Platform.program` ALWAYS prints its final MODEL on stdout before
+#     exit(0) (the plan's F4/F-F, runtime-roots.mid's program arm), so the
+#     artifact's answer is its FIRST line and the model line after it is the
+#     driver's. Taking the first line only when it IS a JSON array keeps a
+#     crashed run from being reported as "no diagnostics".
+#
+# THE COST: this mode pays the corpus check per invocation (~40 s MEASURED,
+# tools/lsp/parity.py --oneshot). The long-lived session mode (no argument;
+# `Q<path>` lines) pays it once — the plan's S2 shape, which needs the
+# spawn-with-a-pipe seat the runtime does not have yet (plan F-E).
+set -eu
+ROOT=$(cd "$(dirname "$0")" && pwd)
+
+DOC="${1:-}"
+if [ -z "$DOC" ]; then
+  printf '[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"severity":1,"source":"osier","message":"check server: called with no document path (argv[1] is the document; tools/lsp/check-server)"}]'
+  exit 0
+fi
+
+BIN="$ROOT/out/LspServer"
+if [ ! -x "$BIN" ]; then
+  echo "check-server: no server binary at $BIN (build it: bash tools/lsp/build-check.sh)" >&2
+  exit 1
+fi
+
+out=$(AOTRUN_ARGV=1 "$BIN" LspServer.main "$DOC" || true)
+first=$(printf '%s\n' "$out" | sed -n '1p')
+case "$first" in
+  \[*) printf '%s' "$first" ;;
+  *) exit 1 ;;
+esac
