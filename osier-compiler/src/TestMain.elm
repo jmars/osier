@@ -5993,7 +5993,8 @@ checks rt rawMidText =
                 allChecks
                     [ ( "the 4-byte fill takes raw words", String.contains "dataW : word, capW : word, idxW : word) -> word" (defunText "Rt.closureFill" w32) )
                     , ( "and holds NO fixnum conversion", not (String.contains "mknum(dataW)" (defunText "Rt.closureFill" w32)) && not (String.contains "mknum(capW)" (defunText "Rt.closureFill" w32)) )
-                    , ( "and keeps the value-unit store", String.contains "vecstore(dataW, idxW - 1, vecload(capW, idxW - 1))" (defunText "Rt.closureFill" w32) )
+                    , ( "and keeps the value-unit store", String.contains "vecstore(dataW, i - 1, vecload(capW, i - 1))" (defunText "Rt.closureFill" w32) )
+                    , ( "and is ONE loop over the captures, not a per-capture recursion", countOf "call Rt.closureFill" (defunText "Rt.closureFill" w32) == 0 )
                     , ( "`Rt.closure`'s 4-byte call passes the raw capture address", String.contains "call Rt.closureFill(vecbody(capsV), payload(capBase, 0), cntW);" (defunText "Rt.closure" w32) )
                     , ( "and calls it from inside the withroots block (the root is the Value)", countOf "withroots [capsV]" (defunText "Rt.closure" w32) == 1 )
                     , ( "neither `mknum(vecbody(capsV))` nor `mknum(capW)` survives at 4 bytes", countOf "mknum(vecbody(capsV))" w32 == 0 && countOf "mknum(capW)" w32 == 0 )
@@ -6013,7 +6014,7 @@ checks rt rawMidText =
                     , ( "and the byte-base return too", countOf "mknum!(cell + 8)" w32 >= 1 )
                     , ( "the C-heap table seats are untouched", countOf "mknum(fresh)" w32 >= 3 )
                     , ( "the TAGGED Value form is untouched", countOf "mkval(" w32 >= 20 )
-                    , ( "the 8-byte text still carries the fixnum form at the fill seats", countOf "mknum(dataW)" w64 == 2 && countOf "mknum(capW)" w64 == 1 )
+                    , ( "the 8-byte fill is hoisted the same way — no self-call left at that seat", countOf "call Rt.closureFill" (defunText "Rt.closureFill" w64) == 0 )
                     ]
             _ ->
                 False

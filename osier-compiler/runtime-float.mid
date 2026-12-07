@@ -617,17 +617,27 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
   };
 }
 
+// THE FILL IS ONE LADDER PASS PLUS A LOOP, NOT A RECURSION (perf
+// closure-fill-hoist).  Both twins below used to recurse once per captured
+// word, and because `Rt.closureFill` is a defun, every recursion re-ran its
+// PROLOGUE, the three `payload` ladders (`data`/`capBase`/`idx`) and the
+// `mkbool` test — 89 + 69*(cnt-1) emitted instructions per creation at the
+// MEASURED mean 2.07 captures.  The addresses do not move and nothing in the
+// body allocates or calls, so the three payloads are hoisted ONCE and the
+// capture walk is a `while` over a raw counter (the `Rt.cp-length` idiom):
+// ~60 + 21*cnt.  ORDER IS PRESERVED (descending, highest index first) so the
+// seat cannot start depending on the two blocks not aliasing; the walk is
+// into a freshly allocated block from the caller's staged array either way.
 // >>> QBE_W64-ONLY
 defun Rt.closureFill(data : val, capBase : val, idx : val) -> val {
   word dataW = payload(data, 0);
   word capW = payload(capBase, 0);
-  word idxW = payload(idx, 0);
-  if (mkbool(idxW == 0)) {
-    return mknil;
-  } else {
-    vecstore(dataW, idxW - 1, vecload(capW, idxW - 1));
-    return call Rt.closureFill(mknum(dataW), mknum(capW), mknum(idxW - 1));
+  word i = payload(idx, 0);
+  while (i > 0) {
+    vecstore(dataW, i - 1, vecload(capW, i - 1));
+    i = i - 1;
   }
+  return mknil;
 }
 // <<< QBE_W64-ONLY
 // >>> QBE_W32-ONLY
@@ -636,12 +646,12 @@ defun Rt.closureFill(data : val, capBase : val, idx : val) -> val {
 // capture array being filled and the caller's base) cross as RAW MACHINE
 // WORDS; the 8-byte text keeps the val form above, byte for byte.
 defun Rt.closureFill(dataW : word, capW : word, idxW : word) -> word {
-  if (idxW == 0) {
-    return 0;
-  } else {
-    vecstore(dataW, idxW - 1, vecload(capW, idxW - 1));
-    return call Rt.closureFill(dataW, capW, idxW - 1);
+  word i = idxW;
+  while (i > 0) {
+    vecstore(dataW, i - 1, vecload(capW, i - 1));
+    i = i - 1;
   }
+  return 0;
 }
 // <<< QBE_W32-ONLY
 
