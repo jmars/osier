@@ -304,6 +304,30 @@ The measured cost of each, from this census:
   6 bytes). **ONE KNOWN REMAINDER that cannot reach zero: astral-plane characters.** elm/core counts
   UTF-16 CODE UNITS and this tree counts code points, so `String.length "😀"` is 2 in core and 1 here —
   that is the code-point model, not a defect to fix.
+
+  > **THE ASTRAL DIVERGENCE, STATED FOR SOMEONE WRITING OSIER CODE** (owner decision, ledger #1424;
+  > landed #1452). `String.*` is elm/core's surface, and elm/core indexes by **UTF-16 code unit**;
+  > this tree indexes by **code point** (`Rt.cp-length` walks the UTF-8 lead/continuation widths —
+  > one count per code point, with the malformed-byte fallback the `strings` row pins — and
+  > `Rt.cp-index`/`Rt.cp-slice` walk the identical widths, so an offset and a count cannot
+  > disagree). Every BMP code point agrees (one unit = one point), so the difference is visible on
+  > exactly one shape: a character at or above U+10000 — an emoji, a musical symbol, a mathematical
+  > alphanumeric — is **2** in real Elm and **1** here, so every seat that TAKES or RETURNS a length
+  > or an index answers one lower on such text:
+  > `String.length`, `String.slice`, `dropLeft`/`dropRight`/`left`/`right` and `indexes`, and every
+  > index past the character shifts by one. The code-point WALKS agree, because they agree in real Elm
+  > too: `String.toList`, `String.uncons`, `String.split ""`, `String.replace`, and
+  > `Char.toCode`/`fromCode`, so a Char round trip is exact. This is a decision consequence, not a
+  > defect — there is nothing to fix short of choosing UTF-16 units for `String.*`, which #1424 refused.
+  > THE EXECUTABLE EVIDENCE, both lanes: `tests/elm-fixtures/wasm2string.elm` pins BOTH layers on one
+  > non-ASCII literal (`"héllo"` = 6 for `ByteString.length`, 5 for `String.length`, printed as
+  > `"6:5"`) on the native arm and the js/wasm arm, and the `strings` gate row pins the code-point
+  > seats (`slice`/`dropLeft`/`right`/`toList`/`indexes`/`split ""`/`replace`/`uncons` on the same
+  > literal, plus the malformed-UTF-8 agreement rows). NEITHER pins the ASTRAL length itself: the
+  > bench's `ProbeUnicode.elm` does, and it is the one row of that probe the oracle can never match —
+  > `len-fromCharAstral` answers **2** in real Elm (`expected/oracle.txt:199`) against **1** here,
+  > while its neighbour `len-toList-fromCharAstral` agrees at 1. That bench needs elm-parser's
+  > sources and is not part of the gate.
 * *The i64-vs-double rows (4)* are the same shape of decision but smaller: our `Int` is a real i64
   where elm's is a JS double. Converging *down* to double semantics would lose exactness everywhere;
   the honest options are "keep i64 and document" or "keep i64 and fix only the *text* rendering"
