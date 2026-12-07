@@ -2963,7 +2963,20 @@ shimClosures layout =
     , "  // reaches every word the closure holds with one loop (and `f`'s own"
     , "  // captures are a prefix of it)."
     , "  g.cap = (f.cap ? f.cap.concat(args) : args);"
-    , "  return g;"
+    ]
+        ++ (if RtLayout.isWord32Layout layout then
+                -- GC U5: THE PERMANENT SEAT.  `$app`'s window (above) covers the
+                -- captures only WHILE the partial is being applied; a partial
+                -- that outlives the call site that created it — every one of
+                -- them, by construction — holds its words in a JS array the
+                -- marker cannot see.  Register the NEW captures here, at the one
+                -- seat where a partial is born (see `captureRootText`).
+                [ "  $capReg(args);" ]
+
+            else
+                []
+           )
+        ++ [ "  return g;"
     , "}"
     , ""
     ]
@@ -3461,8 +3474,140 @@ frameText layout =
         , "function $rtPop() { }"
         , "function $rtSet($i, $w) { }"
         , "function $rtArg($i, $w) { return $w; }"
+        , "function $capReg($args) { }"
         , ""
         ]
+
+
+{-| GC U5: THE PARTIAL-APPLICATION CAPTURE REGISTRY — the seat a PARTIAL's
+captured words live in for their whole lifetime, which is what w741 measured
+missing: `g.cap` is a JS array, the marker cannot see it, and under
+`OSIER_JS_GC_STRESS=1` the captured cell was swept and its block REUSED (the
+answer then reads the reused block's `len`: gcrootreg 3060 -> 3360, and 2 vs 8
+at churn 1 vs 20).  `$app`'s own window (`$rtSet` of `f.cap`) covers a partial
+only WHILE it is applied.
+
+THE SHAPE, and why each half of it:
+
+  * ONE ROOT, A CHAIN OF CHUNKS.  A chunk is a SCANNED vector block
+    (`__allocVector`, kind `tagVector`) in the GC heap; its last word is the
+    tagged body of the NEXT chunk.  The FIRST chunk is named by ONE row of the
+    VALUES TABLE — the permanent seat the plan picks (S7/Q2: rows are walked and
+    NEVER popped, unlike a root-registry entry, which a frame's `rootPopTo`
+    truncates).  So the whole registry costs one table row and grows without
+    bound: the marker reaches every chunk through the chain (`gcDrain` scans a
+    scanned body).
+
+  * CREATION IS THE ESCAPE.  A partial outlives the expression that built it by
+    construction — `$part` RETURNS the closure, so its captures are live at a
+    point where no frame slot names them.  A syntactic test at the emitter could
+    only skip the `$app($app(go,[caps]),[args])` spine shape, and skipping it is
+    UNSOUND (the outer call's arguments are evaluated, and allocate, BEFORE
+    `$app` mirrors `f.cap`).  What bounds the registry instead is DEDUPE: a
+    captured word is registered by VALUE, once (two partials holding the same
+    word need one root), so the retention is proportional to the DISTINCT
+    captured heap words, not to the number of partials.  MEASURED at the door:
+    4295 partials, 17128 captured words, but the lifted helper `$Mid_Rt_go_x36_…`
+    creates 4276 of them with the SAME captures, so the dedupe is what keeps this
+    seat off the heap's critical path.
+
+  * ONLY A HEAP WORD IS A ROOT.  A capture with `(w & 7) != heapPtrTag` is an
+    immediate or a JS value (a `Lam` in argument position is a JS FUNCTION, not
+    a word — nothing in linear memory names it, so there is nothing to root; that
+    is the plan's capture-block remainder, not this seat's).
+
+  * THE LIFETIME RULE, stated because the plan asks for an unregistration and
+    this lane cannot deliver one: an entry is PERMANENT for the process.  A JS
+    closure's death is V8's business (unobservable from here) and a partial may
+    be applied any number of times, so the only sound direction is to RETAIN —
+    that can over-approximate the live set, never free a live block.  The size is
+    the measurement (the `OSIER_JS_CAPDBG` census below).
+
+  * THE ORDER THAT KEEPS IT SOUND: the chunk is allocated, THEN its row is
+    installed, THEN the words are written.  Nothing allocates between those
+    three (host stores only), so a collect can never see a chunk the registry
+    does not name yet.
+-}
+captureRootText : RtLayout.ValLayout -> List String
+captureRootText layout =
+    if RtLayout.isWord32Layout layout then
+        [ "// ============ GC U5: THE CAPTURE REGISTRY (a partial's words) ============"
+        , "// $capReg(args): append a partial's captured WORDS to the permanent registry"
+        , "// (see Mid.Js.Emit's `captureRootText` for the shape and the lifetime rule)."
+        , "var $capCur = 0;"
+        , "var $capUsed = 0;"
+        , "var $capCap = 512;"
+        , "var $capRow = -1;"
+        , "var $capChunks = 0;"
+        , "var $capWords = 0;"
+        , "var $capSeen = new Set();"
+        , "var $capDbg = (process.env.OSIER_JS_CAPDBG === '1');"
+        , "var $capPartials = 0;"
+        , "var $capSites = {};"
+        , "function $capSiteOf() {"
+        , "  var $st = String((new Error()).stack || '');"
+        , "  var $ls = $st.split(String.fromCharCode(10));"
+        , "  for (var $i = 1; $i < $ls.length; $i = $i + 1) {"
+        , "    var $m = $ls[$i].match(/at (\\$[A-Za-z0-9_]+|g) /);"
+        , "    if ($m && $m[1] !== '$part' && $m[1] !== '$app' && $m[1] !== 'g' && $m[1].indexOf('$cap') !== 0) { return $m[1]; }"
+        , "  }"
+        , "  return '?';"
+        , "}"
+        , "function $capNew() {"
+        , "  var $prev = $capCur;"
+        , "  var $body = Number($wasmEx.__allocVector(BigInt($capCap)));"
+        , "  if ($body === 0) { $die('js: gc capture registry: the vector allocator refused a chunk'); }"
+        , "  if ($prev !== 0) {"
+        , "    // THE LINK: the previous chunk's LAST word names this one, so one row"
+        , "    // roots the whole chain."
+        , "    $wasmMem().setInt32($prev + 4 * ($capCap - 1), ($body + " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") | 0, true);"
+        , "  } else {"
+        , "    var $tab = Number($wasmMem().getBigInt64(Number($hostCells()) + 32, true));"
+        , "    if ($tab === 0) { $die('js: gc capture registry: the values table is not installed (a partial was created before boot)'); }"
+        , "    for (var $i = 0; $i < 256 && $capRow < 0; $i = $i + 1) {"
+        , "      var $row = $tab + 16 * $i;"
+        , "      if ($wasmMem().getBigInt64($row, true) === 0n) {"
+        , "        $wasmMem().setBigInt64($row, 1n, true);"
+        , "        $wasmMem().setInt32($row + 8, ($body + " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") | 0, true);"
+        , "        $capRow = $i;"
+        , "      }"
+        , "    }"
+        , "    if ($capRow < 0) { $die('js: gc capture registry: no free row in the values table'); }"
+        , "  }"
+        , "  $capCur = $body;"
+        , "  $capUsed = 0;"
+        , "  $capChunks = $capChunks + 1;"
+        , "}"
+        , "function $capReg($args) {"
+        , "  if ($capDbg) {"
+        , "    $capPartials = $capPartials + 1;"
+        , "    var $site = $capSiteOf();"
+        , "    $capSites[$site] = ($capSites[$site] || 0) + 1;"
+        , "    process.stderr.write('cap: partial#' + $capPartials + ' site=' + $site + ' k=' + $args.length + ' words=' + $args.join(',') + String.fromCharCode(10));"
+        , "  }"
+        , "  for (var $i = 0; $i < $args.length; $i = $i + 1) {"
+        , "    var $w = $args[$i];"
+        , "    if (typeof $w === 'bigint') { $w = Number($w); }"
+        , "    if (typeof $w !== 'number') { continue; }"
+        , "    if (($w & 7) !== " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") { continue; }"
+        , "    if ($capSeen.has($w)) { continue; }"
+        , "    $capSeen.add($w);"
+        , "    if ($capCur === 0 || $capUsed >= $capCap - 1) { $capNew(); }"
+        , "    $wasmMem().setInt32($capCur + 4 * $capUsed, $w | 0, true);"
+        , "    $capUsed = $capUsed + 1;"
+        , "    $capWords = $capWords + 1;"
+        , "  }"
+        , "}"
+        , "if ($capDbg) {"
+        , "  process.on('exit', function () {"
+        , "    process.stderr.write('cap: registry row=' + $capRow + ' chunks=' + $capChunks + ' words=' + $capWords + ' partials=' + $capPartials + ' sites=' + JSON.stringify($capSites) + String.fromCharCode(10));"
+        , "  });"
+        , "}"
+        , ""
+        ]
+
+    else
+        [ "function $capReg($args) { }" ]
 
 
 wasmHost : RtLayout.ValLayout -> WasmBridge -> FloatShape -> List String
@@ -4545,6 +4690,6 @@ wasmHost layout bridge entryShape =
     , "  if (id === undefined) { id = $fnTab.length; $fnTab.push(f); $fnIds.set(f, id); }"
     , "  return BigInt(id);"
     , "}"
-    ] ++ boundaryBoxText layout ++ frameText layout ++ [
+    ] ++ boundaryBoxText layout ++ frameText layout ++ captureRootText layout ++ [
       ""
     ]
