@@ -3009,9 +3009,30 @@ wordHelperFunc fx name =
             -- pointer goes.  MEASURED on a hand-built cell before this body was
             -- written (handoff-jswasm-w32-result's P3(a) observation):
             --
-            --     cell  : code 6, 4 body words [desc, arity*8, handle+1, 0]
-            --     desc  : [HOST_CODE_MARKER, arity, cache]  (24 bytes, the
+            --     cell  : code 6, UNSCANNED, body
+            --             [desc, arity*8, handle+1, 0 | HOST_CODE_MARKER, arity, cache]
+            --     desc  : the last 24 bytes of the SAME block (the
             --             `descTotalBytes`/`descArityOffset` ABI)
+            --
+            -- GC U4 RESIDUE (w741): ONE BLOCK, AND NOT A VALUE ARRAY.  This
+            -- cell is the runtime's closure DESCRIPTOR, not an array of Values,
+            -- and declaring it scanned (`hdrInt`'s `heapKindScanned tagLambda`)
+            -- made the collector read three non-Values as Values.  MEASURED
+            -- (the tag-7 die on `setops`, heap offset 5464): the cell's body 2
+            -- is `handle + 1`, which the runtime strips with `payload(f,2) - 1`
+            -- — so a handle with `handle & 7 == 6` produces a word whose low 3
+            -- bits are 7, which is the runtime's RESERVED "a collect found this
+            -- body dead" tag (the same integer the stress poison uses).  Any
+            -- other handle read as tag 1 with a tiny value (out of heap range,
+            -- silently ignored), and body 0 — the descriptor's RAW address — was
+            -- never marked at all, so the descriptor block was unrooted BY
+            -- CONSTRUCTION and the sweep reclaimed it under a live closure.
+            --
+            -- So the descriptor is FOLDED INTO THIS CELL and the header says
+            -- scan = 0: nothing in the block points at another block, nothing
+            -- has to be traced, and the closure costs ONE allocation instead of
+            -- two.  The descriptor keeps its 8-byte word stride because its
+            -- readers are `wload` (the machine word, 8 bytes at BOTH widths).
             --
             -- and each word's READER is the reason it has this value:
             --   * body 0 is the DESCRIPTOR ADDRESS: `Rt.applyGo` reads
@@ -3032,28 +3053,39 @@ wordHelperFunc fx name =
                 , arity = 2
                 , results = 1
                 , body =
-                    localGroups [ 2 ]
-                        ++ i64c 0
-                        ++ i64c 24
+                    -- Locals: 2 = the body.  Nothing is live across the single
+                    -- allocation except the two RAW arguments (a handle and an
+                    -- arity — integers, not heap words), so no staging slot.
+                    localGroups [ 1 ]
+                        ++ i64c (RtLayout.tagLambda * (2 ^ l.heapKindShift))
+                        ++ i64c ((4 * l.wordBytes) + RtLayout.descTotalBytes)
                         ++ callIdx allocKIdx
                         ++ lset 2
-                        ++ store64 (lget 2) (i64c hostCodeMarker)
-                        ++ store64 (off (lget 2) RtLayout.descArityOffset) (lget 1)
-                        ++ store64 (off (lget 2) RtLayout.descCacheOffset) (i64c 0)
-                        -- GC U3: the DESCRIPTOR is a live managed block held in a
-                        -- local across the cell's own allocation, and the cell's
-                        -- raw edge to it is only followed once the CELL is
-                        -- marked — so stage the descriptor before allocating.
-                        ++ stagingSlot fx.frameBase 0 (w32 (lget 2))
-                        ++ i64c (hdrInt RtLayout.tagLambda)
-                        ++ i64c (4 * l.wordBytes)
-                        ++ callIdx allocKIdx
-                        ++ lset 3
-                        ++ store32 (unit 3 0) (w32 (lget 2))
-                        ++ store32 (unit 3 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
-                        ++ store32 (unit 3 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
-                        ++ store32 (unit 3 3) (i32c 0)
-                        ++ tagged 3
+                        -- body 0 = the descriptor, at the block's own tail
+                        ++ store32 (unit 2 0) (w32 (lget 2) ++ i32c (4 * l.wordBytes) ++ [ 0x6A ])
+                        ++ store32 (unit 2 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
+                        ++ store32 (unit 2 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
+                        ++ store32 (unit 2 3) (i32c 0)
+                        ++ store64 (off (lget 2) (4 * l.wordBytes)) (i64c hostCodeMarker)
+                        ++ store64 (off (lget 2) (4 * l.wordBytes + RtLayout.descArityOffset)) (lget 1)
+                        ++ store64 (off (lget 2) (4 * l.wordBytes + RtLayout.descCacheOffset)) (i64c 0)
+                        -- THE SCAN BIT IS CLEARED AFTER THE ALLOCATION, and this
+                        -- is the one place in the emitter that touches a header
+                        -- `__allocK` wrote.  It has to: `__allocK` passes only
+                        -- the KIND CODE on and both of `Rt.gcAlloc`'s header
+                        -- writers DERIVE scan-ness from it (`scanK = (kind == 4)
+                        -- + (kind == 6) + ...`, runtime-alloc.mid:839-840 and
+                        -- the inline header above it), so code 6 always says
+                        -- "scanned" — correct for the runtime's own closure
+                        -- (`Rt.apply-at` puts a TAGGED captures pointer in body
+                        -- 2) and WRONG for this host-shaped cell, whose body is
+                        -- a descriptor (see the note above).  A read-modify-write
+                        -- rather than a literal so the class field stays the
+                        -- allocator's number.
+                        ++ store32
+                            (off (lget 2) (0 - headerBytes))
+                            (load32 (off (lget 2) (0 - headerBytes)) ++ i32c (0 - 3) ++ [ 0x71 ])
+                        ++ tagged 2
                         ++ [ 0x0B ]
                 }
 
@@ -6920,25 +6952,38 @@ wordMkValueBytes fx tag allocIdx words st =
                                     -- expects.
                                     case ws of
                                         b :: l :: [] ->
+                                            -- GC U4 RESIDUE (w741): THE CELL IS THE
+                                            -- BLOCK `allocraw` ALREADY ALLOCATED —
+                                            -- `storeWordStringCell`'s word arm, code
+                                            -- for code (Lower.elm:7983-8010): the
+                                            -- seat answered the BYTE BASE, so the
+                                            -- body is two units below it, unit 1 is
+                                            -- the length, and the Value word is
+                                            -- `body | heapPtrTag`.  NOTHING HERE
+                                            -- ALLOCATES, so there is no live value
+                                            -- across a collect to stage — and unit 0
+                                            -- is not written because `allocraw` wrote
+                                            -- it (`Rt.allocRaw`'s own note).
                                             Ok
                                                 (b
                                                     ++ lset slot
                                                     ++ l
                                                     ++ lset second
-                                                    -- GC U3: the byte base and the
-                                                    -- length are locals across the
-                                                    -- allocator's collect; stage them.
-                                                    ++ stagingSlot fx.frameBase 0 (wordOf slot)
-                                                    ++ stagingSlot fx.frameBase 1 (wordOf second)
-                                                    ++ i64c (wordHdrInt fx RtLayout.tagString)
-                                                    ++ i64c (2 * fx.layout.wordBytes)
-                                                    ++ callIdx allocIdx
-                                                    ++ lset cell
-                                                    ++ store32 (lget cell) (wordOf slot)
+                                                    -- unit 1 = `base - wordBytes`
+                                                    -- (the whole block is
+                                                    -- `base - 2*wordBytes`; unit 0
+                                                    -- is `allocraw`'s byte pointer)
                                                     ++ store32
-                                                        (off (lget cell) (fx.layout.wordBytes * RtLayout.lenFieldWord))
+                                                        (lget slot
+                                                            ++ i64c (0 - fx.layout.wordBytes)
+                                                            ++ [ 0x7C ]
+                                                        )
                                                         (wordOf second)
-                                                    ++ taggedCell
+                                                    ++ lget slot
+                                                    ++ i64c (0 - (2 * fx.layout.wordBytes))
+                                                    ++ [ 0x7C ]
+                                                    ++ i64c (RtLayout.heapPtrTag fx.layout)
+                                                    ++ [ 0x84, 0xA7, 0xAC ]
                                                 )
 
                                         _ ->
@@ -7473,11 +7518,47 @@ emitUnsafe st node =
                     refuse "RawAllocRaw (the heap — this module was emitted without the boundary helpers)"
 
                 Just allocIdx ->
-                    -- GC U1: a raw block still gets a HEADER (the walk steps
-                    -- over it by its class) — the body address is what the
-                    -- caller writes bytes at, `rawHdrKind` says "not a Value".
+                    -- GC U4 RESIDUE (w741): THE RUNTIME'S OWN BYTE-BUFFER SHAPE
+                    -- (`Rt.allocRaw`, runtime-alloc.mid:186-206), not a bare
+                    -- block.  A word-arm string is ONE block whose unit 0 is the
+                    -- byte pointer TO ITS OWN BYTES and whose unit 1 is the
+                    -- length, so nothing is reachable through a body the
+                    -- collector does not scan.  MEASURED (nested, stress): the
+                    -- old shape allocated the bytes in a code-0 block of their
+                    -- own, `mkstr` wrapped them in a SECOND block naming them
+                    -- with a RAW word, and the sweep freed the byte block under
+                    -- the live string — the value printed after that collect was
+                    -- whatever the freed bytes held.
+                    --
+                    -- So: `n = len + 2 units`, kind code 1 (a string: code 1 is
+                    -- NOT in `heapKindScanned`), unit 0 = the byte base, unit 1 =
+                    -- 0 (`mkstr` writes the real length), and the ANSWER is the
+                    -- byte base — what every `allocraw(...)` caller already
+                    -- treats it as (`word buf = allocraw(n)`).
                     emitExp st len
-                        |> Result.map (\( bytes, st1 ) -> ( i64c rawHdrKind ++ bytes ++ callIdx allocIdx, st1 ))
+                        |> Result.map
+                            (\( bytes, st1 ) ->
+                                let
+                                    slot =
+                                        st1.next
+
+                                    units =
+                                        2 * st.fx.layout.wordBytes
+                                in
+                                ( i64c (wordHdrInt st.fx RtLayout.tagString)
+                                    ++ bytes
+                                    ++ i64c units
+                                    ++ [ 0x7C ]
+                                    ++ callIdx allocIdx
+                                    ++ lset slot
+                                    ++ store32 (lget slot) (w32 (lget slot) ++ i32c units ++ [ 0x6A ])
+                                    ++ store32 (off (lget slot) st.fx.layout.wordBytes) (i32c 0)
+                                    ++ lget slot
+                                    ++ i64c units
+                                    ++ [ 0x7C ]
+                                , { st1 | next = slot + 1 }
+                                )
+                            )
 
         -- W8e: `allocN(n)` — n WORDS of storage whose ADDRESS is taken
         -- (`Mid.Ir`:721).  Two uses: the AUTO-CELL of a loop-carried word

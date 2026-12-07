@@ -238,8 +238,20 @@ const ARITY = 2;
 const lam = num(E.__box_lambda(W(HANDLE), W(ARITY)));
 const lamBody = (lam - 1) | 0;
 const lamHdr = mem.getInt32(lamBody - 8, true);
-ok((lam & 7) === 1 && ((lamHdr >>> 24) & 15) === 6 && ((lamHdr >>> 1) & 1) === 1 && mem.getInt32(lamBody - 4, true) === 4,
-  '__box_lambda builds a tag-6 heap word (scanned header, count 4)',
+// GC U4 RESIDUE (w741): THE HEADER SAYS **UNSCANNED**, AND THE BLOCK GREW.
+// This cell is the runtime's closure DESCRIPTOR, not an array of Values: body 2
+// is `handle + 1` (the runtime strips it with `payload(f,2) - 1`), so a handle
+// with `handle & 7 == 6` made a word whose low bits are 7 — the runtime's
+// RESERVED "dead body" tag — and `Rt.gcMarkValue` died on it by name (MEASURED
+// on `setops`, heap offset 5464, collect 1951).  The scan bit is therefore
+// CLEARED after the allocation (`Rt.gcAlloc` derives it from kind 6, which is
+// right for the runtime's own closure and wrong for this one), and the
+// descriptor now lives INSIDE the cell's block (body + 16) instead of in a
+// second, unrooted block that the sweep reclaimed under a live closure: body =
+// [desc, arity<<3, handle+1, 0 | marker, arity, cache] = 4 cell words + 24
+// descriptor bytes = 10 body words.
+ok((lam & 7) === 1 && ((lamHdr >>> 24) & 15) === 6 && ((lamHdr >>> 1) & 1) === 0 && mem.getInt32(lamBody - 4, true) === 10,
+  '__box_lambda builds a tag-6 heap word (UNSCANNED header, count 10: 4 cell words + the 24-byte desc)',
   'w&7=' + (lam & 7) + ' kind=' + ((lamHdr >>> 24) & 15) + ' scan=' + ((lamHdr >>> 1) & 1) + ' count=' + mem.getInt32(lamBody - 4, true));
 
 const lamDesc = mem.getInt32(lamBody, true);
