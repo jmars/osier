@@ -1,0 +1,16 @@
+#!/bin/sh
+# osier-lsp — the S1 launcher: point any LSP client at THIS file.
+#
+# The front end is a native binary built by tools/lsp/build.sh.  Two things the
+# by-name driver needs:
+#   * the entry name as argv[1] (Rt.main resolves it against qbe_meta), and
+#   * AOTRUN_ARGV=1 so argv[2:] stay STRINGS — without it the driver parses each
+#     as int|float entry arguments (osier-compiler/runtime-roots.mid) and a
+#     client's own flags would abort the server.
+# OSIER_LSP_MOCK names the check-server peer.  S1 ships the mock beside this
+# script; S2 replaces it with the real server and nothing here changes.
+ROOT=$(cd "$(dirname "$0")" && pwd)
+: "${OSIER_LSP_MOCK:=$ROOT/mock-check.sh}"
+export OSIER_LSP_MOCK
+export AOTRUN_ARGV=1
+exec "$ROOT/out/Lsp" Lsp.main
