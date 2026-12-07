@@ -311,6 +311,20 @@ type alias Ctx =
       -- frame's business: a captured binder of an enclosing function lives in
       -- THAT function's frame, which is still on the chain while it runs.
       slotOf : Dict Int Int
+    , -- GC U4 RESIDUE (w741): THE TRANSIENT ARGUMENT SPILL, and why it is not
+      -- the mirror.  A call site is an ARRAY LITERAL: `$bnd(k, [a0, a1])` builds
+      -- the array by evaluating a0 and then a1, and a0's value lives in a JS
+      -- ARRAY ELEMENT the marker cannot see while a1 runs — so a collect inside
+      -- a1 frees the cell a0 names (MEASURED: `wasm2string`'s `"héllo"` literal
+      -- cell, freed with `b1 = 6`, is exactly such an element).  Each argument
+      -- is therefore mirrored into a slot of THIS function's frame at the moment
+      -- it is produced, indexed by how many argument words the evaluation path
+      -- already holds (`spillTop`) so a nested call's spill cannot overwrite its
+      -- caller's.  `spillAt` is the first slot of that area (the frame's binder
+      -- slots come first) and the frame reserves `spillSlots` of them.
+      spillAt : Int
+    , spillTop : Int
+    , spillSlots : Int
     }
 
 
@@ -377,6 +391,9 @@ emitProgramWasm layout bridge floats defuns entryKey =
             , wrappers = wrapperTable bridge defuns
             , layout = layout
             , slotOf = Dict.empty
+            , spillAt = 0
+            , spillTop = 0
+            , spillSlots = 0
             }
     in
     case sequence (List.map (emitDefun ctx) defuns) of
@@ -783,6 +800,126 @@ altIds alt =
     List.map (\( b, _ ) -> b.id) alt.binds ++ expBinders alt.body
 
 
+{-| GC U4 RESIDUE (w741): HOW MANY ARGUMENT WORDS ONE EVALUATION PATH CAN
+HOLD AT ONCE.  `spillPressure e` is the deepest overflow of the transient spill
+area while `e` is evaluated: a call's earlier arguments are already spilled when
+its later ones are, so argument `i` starts at `i` words of pressure, and a
+nested call inside it adds its own on top.  A `Lam` stops the walk — it is a JS
+function with a frame (and a spill area) of its own.
+
+This is the frame's spill reservation: the slots the emitter writes are
+`spillAt + 0 .. spillAt + spillPressure - 1`, so nothing is reserved for a
+function that never nests a call.
+-}
+spillPressure : Exp -> Int
+spillPressure exp =
+    case exp of
+        Lam _ ->
+            0
+
+        App app ->
+            max (spillPressure app.fn) (argsPressure app.args)
+
+        PrimApp app ->
+            argsPressure app.args
+
+        Con con ->
+            argsPressure con.args
+
+        Tup es ->
+            argsPressure es
+
+        ListLit es ->
+            argsPressure es
+
+        RecordLit setters ->
+            argsPressure (List.map Tuple.second setters)
+
+        RecordGet rec _ ->
+            spillPressure rec
+
+        RecordUpdate update ->
+            max (spillPressure update.base) (argsPressure (List.map Tuple.second update.updates))
+
+        Let block ->
+            List.foldl (\b acc -> max acc (letPressure b)) (spillPressure block.body) block.binders
+
+        Case branch ->
+            max (spillPressure branch.scrutinee)
+                (List.foldl (\a acc -> max acc (altPressure a)) 0 branch.alts)
+
+        If block ->
+            max (spillPressure block.cond)
+                (max (spillPressure block.thenBranch) (spillPressure block.elseBranch))
+
+        ShortAnd block ->
+            max (spillPressure block.left) (spillPressure block.right)
+
+        ShortOr block ->
+            max (spillPressure block.left) (spillPressure block.right)
+
+        NotEqual block ->
+            max (spillPressure block.left) (spillPressure block.right)
+
+        NoTail inner ->
+            spillPressure inner
+
+        _ ->
+            0
+
+
+{-| The pressure of an argument LIST evaluated left to right: argument `i` is
+emitted with `i` words already spilled, and ALL `n` of them are spilled by the
+time the call runs — so the list costs `n` slots even when every argument is a
+constant (MEASURED as the miss: `$app(tag, ["hello"])` reserved 0 slots while
+spilling into slot 0, i.e. past `live`, so the walk never saw it). -}
+argsPressure : List Exp -> Int
+argsPressure args =
+    max (List.length args)
+        (List.indexedMap (\i a -> i + spillPressure a) args
+            |> List.foldl max 0
+        )
+
+
+letPressure : LetBinder -> Int
+letPressure binder =
+    case binder of
+        LetBind b ->
+            spillPressure b.value
+
+        LetDestruct d ->
+            spillPressure d.value
+
+
+altPressure : Alt -> Int
+altPressure alt =
+    spillPressure alt.body
+
+
+{-| `$rtArg(<slot>, X)` — the ARGUMENT SPILL: bind X's word into this
+function's frame the moment it exists, and answer it unchanged, so the array
+literal the call builds holds a word the walk can also see.  A no-op text on the
+val arm, where the frame discipline does not exist.
+-}
+spillArg : Ctx -> Int -> String -> String
+spillArg ctx i text =
+    if RtLayout.isWord32Layout ctx.layout then
+        -- `$rtArg(slot, w)` is `$rtSet(slot, w); return w` — a HOST function and
+        -- NOT an inline `($rtSet(..), w)`, because this emitter builds its text
+        -- as a tree: an inline comma expression mentions `w` twice, so every
+        -- nesting level DOUBLES the text below it (MEASURED: `dictbasic`'s emit
+        -- died `RangeError: Invalid string length`).  The argument's text
+        -- appears exactly once here.
+        "$rtArg("
+            ++ ByteString.fromInt (ctx.spillAt + ctx.spillTop + i)
+            ++ ", "
+            ++ text
+            ++ ")"
+
+    else
+        text
+
+
 {-| The frame's binder -> slot map, and the slot count is the list's length.
 
 THE PAIR IS `(id, slot)`, NOT `Tuple.pair`'s `(slot, id)` — and that direction
@@ -905,10 +1042,23 @@ emitDefun arities d =
                     else
                         ( Dict.empty, 0 )
 
+                -- GC U4 RESIDUE (w741): the frame also carries the transient
+                -- argument spill area (see `spillPressure`), so `$rtPush` gets
+                -- the binder slots AND those.
+                spill =
+                    if RtLayout.isWord32Layout arities.layout then
+                        spillPressure l.body
+
+                    else
+                        0
+
                 ctx =
                     { arities
                         | binderShapes = floatParams arities d.key l.params
                         , slotOf = slotOf
+                        , spillAt = k
+                        , spillTop = 0
+                        , spillSlots = spill
                     }
             in
             Result.map
@@ -918,7 +1068,7 @@ emitDefun arities d =
                         ++ "("
                         ++ ByteString.join ", " (List.map paramName l.params)
                         ++ ") {\n  "
-                        ++ framePrologue ctx l.params k
+                        ++ framePrologue ctx l.params (k + spill)
                         ++ "\n  "
                         ++ frameTryOpen ctx
                         ++ "while (true) {\n"
@@ -1571,7 +1721,16 @@ emitExp arities exp =
 
 emitArgs : Ctx -> List Exp -> Result String String
 emitArgs arities args =
-    Result.map (ByteString.join ", ") (sequence (List.map (emitExp arities) args))
+    Result.map (ByteString.join ", ")
+        (sequence
+            (List.indexedMap
+                (\i arg ->
+                    Result.map (spillArg arities i)
+                        (emitExp { arities | spillTop = arities.spillTop + i } arg)
+                )
+                args
+            )
+        )
 
 
 {-| The argument list of a BOUNDARY CALL: the arguments themselves, plus one
@@ -1611,11 +1770,11 @@ emitBndArgs ctx args =
             )
         )
         (sequence
-            (List.map
-                (\arg ->
+            (List.indexedMap
+                (\i arg ->
                     Result.map
-                        (\text -> ( text, shapeText (shapeOrZero ctx arg) ))
-                        (emitExp ctx arg)
+                        (\text -> ( spillArg ctx i text, shapeText (shapeOrZero ctx arg) ))
+                        (emitExp { ctx | spillTop = ctx.spillTop + i } arg)
                 )
                 args
             )
@@ -1635,15 +1794,22 @@ emitLam arities l =
             else
                 ( Dict.empty, 0 )
 
+        spill =
+            if RtLayout.isWord32Layout arities.layout then
+                spillPressure l.body
+
+            else
+                0
+
         ctx =
-            { arities | slotOf = slotOf }
+            { arities | slotOf = slotOf, spillAt = k, spillTop = 0, spillSlots = spill }
     in
     Result.map
         (\body ->
             "(function() { var g = function("
                 ++ ByteString.join ", " (List.map paramName l.params)
                 ++ ") { "
-                ++ framePrologue ctx l.params k
+                ++ framePrologue ctx l.params (k + spill)
                 ++ frameTryOpen ctx
                 ++ "return "
                 ++ body
@@ -3221,6 +3387,12 @@ frameText layout =
         , "// leave half of every frame as padding the walk reads as a Value and step"
         , "// past the halves that ARE values."
         , "function $rtSet($i, $w) { $f32()[($fr + 24 + ($i << 2)) >> 2] = $w; }"
+        , "// GC U4 RESIDUE (w741): THE ARGUMENT SPILL, as a VALUE — `$rtSet` that"
+        , "// answers the word, so a call site can name an argument ONCE and still"
+        , "// bind it into the frame before the next argument's allocation runs."
+        , "// (`($rtSet(i, w), w)` would say `w` twice, and a tree-shaped emitter"
+        , "// duplicates its text once per nesting level.)"
+        , "function $rtArg($i, $w) { $f32()[($fr + 24 + ($i << 2)) >> 2] = $w; return $w; }"
         , "function $rtPush($k) {"
         , "  if ($frEnd === 0) {"
         , "    $frBase = Number($wasmEx.__fr_base());"
@@ -3288,6 +3460,7 @@ frameText layout =
         [ "function $rtPush($k) { }"
         , "function $rtPop() { }"
         , "function $rtSet($i, $w) { }"
+        , "function $rtArg($i, $w) { return $w; }"
         , ""
         ]
 
