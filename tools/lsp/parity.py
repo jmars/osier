@@ -25,10 +25,16 @@ range, QBE lowering). The server's pipeline is `Elm.Parser.parseToFile` ->
 source those tiers refuse after the front end accepts it must get NO
 diagnostic -- and the third row is what pins exactly that.
 
-Positions are compared in the compiler's own 1-based units: the server emits
-LSP's 0-based line/character, so the runner adds one back. Messages are compared
-byte for byte after stripping one trailing newline from `run.js`'s file payload
-(`err ` is followed by `Type.Error.render`'s text).
+POSITIONS ARE COMPARED IN LSP'S OWN UNITS: `line` is checked against run.js's
+1-based row (minus one), and `character` against the UTF-16 code-unit offset
+computed from the FIXTURE FILE by `expected_character` — not by adding one back
+to both sides. That distinction is not pedantry: adding one back compares the
+server against run.js in whatever unit the server happens to emit, which is how
+a server reporting BYTE columns stayed green across 13 fixtures. run.js counts
+code points, LSP counts UTF-16 code units, and this runner knows both, so the
+oracle does not share the server's code. Messages are compared byte for byte
+after stripping one trailing newline from `run.js`'s file payload (`err ` is
+followed by `Type.Error.render`'s text).
 
 ONE server process serves the whole set (that is the long-lived session the
 unit exists to exercise): the launch-to-first-response wall is the COLD START,
@@ -89,6 +95,11 @@ FIXTURES = [
     "tests/elm-fixtures/strings.elm",
     "tests/elm-fixtures/floatarith.elm",
     "tests/elm-fixtures/a2b_fieldpos.elm",
+    # THE UTF-16 FALSIFIER (review w737's Q4): an astral char before the error,
+    # so the advertised positionEncoding:"utf-16" is checked against an editor's
+    # own count rather than against run.js (which counts code points and cannot
+    # see the difference).
+    "tools/lsp/fixtures/emoji-col.elm",
 ]
 
 PARSE_PREFIX = re.compile(r"^parse error at row (\d+) column (\d+): (.*)$", re.S)
@@ -148,7 +159,30 @@ def run_js_verdict(root, fixture, workdir, index):
     return {"kind": "accepted", "detail": "refused below the front end: " + payload.split("\n")[0][:90], "wall": wall}
 
 
-def compare(verdict, diagnostics):
+def utf16_units(text):
+    """The UTF-16 code-unit length of `text` — what an editor counts."""
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in text)
+
+
+def expected_character(fixture, row, col):
+    """run.js's 1-based CODE-POINT column -> the 0-based UTF-16 unit LSP means.
+
+    run.js's column counts code points, so the prefix it points past is
+    `col - 1` code points long; the character an editor needs is that prefix
+    measured in UTF-16 units. The two agree for ASCII and differ by one per
+    astral char before the position -- which is exactly the falsifier.
+    """
+    with open(fixture, encoding="utf-8") as handle:
+        lines = handle.read().split("\n")
+    if row - 1 >= len(lines):
+        return None
+    prefix = lines[row - 1][: col - 1]
+    if len(prefix) != col - 1:
+        return None  # the column points past the row: nothing to convert
+    return utf16_units(prefix)
+
+
+def compare(verdict, diagnostics, fixture=None):
     """The server's diagnostics against run.js's verdict: a list of disagreements."""
     problems = []
     if not isinstance(diagnostics, list):
@@ -167,9 +201,20 @@ def compare(verdict, diagnostics):
     first = diagnostics[0]
     line = first["range"]["start"]["line"] + 1
     character = first["range"]["start"]["character"] + 1
-    if (line, character) != (verdict["row"], verdict["col"]):
-        problems.append("position: run.js says %d:%d, server says %d:%d"
-                        % (verdict["row"], verdict["col"], line, character))
+    if line != verdict["row"]:
+        problems.append("line: run.js says %d, server says %d" % (verdict["row"], line))
+    # THE CHARACTER IS COMPARED IN LSP'S OWN UNIT, not by adding one back to
+    # both sides: adding one back makes the server and run.js agree in whatever
+    # unit the server happens to emit, which is how the code-point/UTF-16 defect
+    # stayed green across 13 fixtures.
+    expected = expected_character(fixture, verdict["row"], verdict["col"]) if fixture else None
+    if expected is None:
+        if character != verdict["col"]:
+            problems.append("position: run.js says %d:%d, server says %d:%d"
+                            % (verdict["row"], verdict["col"], line, character))
+    elif first["range"]["start"]["character"] != expected:
+        problems.append("character: UTF-16 unit %d expected at line %d (run.js's code-point column %d), server says %d"
+                        % (expected, verdict["row"] - 1, verdict["col"], first["range"]["start"]["character"]))
     if first["message"].rstrip() != verdict["message"]:
         problems.append("message: run.js %r, server %r"
                         % (verdict["message"], first["message"].rstrip()))
@@ -315,7 +360,7 @@ def oneshot(root, launcher, fixtures, limit, workdir):
             problems.append("stdout is not JSON (%s): %r" % (exc, out[:200]))
             answer = None
         if answer is not None:
-            problems += compare(verdict, answer)
+            problems += compare(verdict, answer, verdict["fixture"])
         problems_total += len(problems)
         label = {"parse": "parse", "type": "type", "accepted": "accept"}[verdict["kind"]]
         print("%-5s %-46s %s  (%.0f ms)" % ("PASS" if not problems else "FAIL", verdict["name"], label, wall * 1000))
@@ -391,7 +436,7 @@ def main(argv):
             print("parity: %s answered a non-JSON line (%s): %r" % (verdict["name"], exc, line[:200]), file=sys.stderr)
             server_proc.kill()
             return 2
-        problems = compare(verdict, answer)
+        problems = compare(verdict, answer, verdict["fixture"])
         problems_total += len(problems)
         label = {"parse": "parse", "type": "type", "accepted": "accept"}[verdict["kind"]]
         print("%-5s %-46s %s  (%.0f ms)"

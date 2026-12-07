@@ -232,10 +232,29 @@ afterCheck sc ( code, out, err ) =
             if out == "" then
                 failed ("check server: rc " ++ String.fromInt code ++ " " ++ err)
 
-            else
+            else if isArrayText out then
                 stripEnds out
+
+            else
+                failed ("check server: answer is not a JSON array: " ++ ByteString.left 80 out)
     in
     thenContinue (frame (diagNotification sc.uri diags))
+
+
+-- The peer's answer is spliced into the frame verbatim, so it must BE an array
+-- before it is spliced: a peer that printed a refusal, a log line or half a
+-- document with rc 0 would otherwise put invalid JSON on the wire and the
+-- client would drop the whole frame.  The same test tools/lsp/check-server
+-- makes at its own door, on the front end's side of the same contract.
+isArrayText : String -> Bool
+
+isArrayText raw =
+    let
+        s = stripEnds raw
+
+        n = ByteString.length s
+    in
+    n >= 2 && charCode s 0 == 91 && charCode s (n - 1) == 93
 
 
 finish _ =

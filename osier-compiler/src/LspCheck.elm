@@ -36,10 +36,19 @@ THE ARRAY IS ONE LINE, ALWAYS: a newline in a message is JSON-escaped by
 or strip a trailing line (tools/lsp/check-server, the per-request launcher).
 
 POSITIONS: the parser's rows/columns are 1-based and LSP's are 0-based, so the
-encoder subtracts one from each. The CHARACTER UNIT is elm-syntax's column
-(UTF-16 code units for the ASCII the parity fixtures carry; a non-ASCII
-document's column unit is the front end's capability claim to verify, not
-something this module asserts).
+encoder converts both. The ROW converts by subtracting one; the CHARACTER does
+NOT, because the parser's column unit is NOT LSP's: under the native runtime a
+column is a BYTE offset into its row (MEASURED — the same source read by
+`node run.js` and by this server reports 12 and 15 for the identifier after one
+`😀`, and 12 and 13 after one `é`: the native numbers are the byte counts, the
+node numbers the code-point counts; the parser's two surrogate arms that could
+have made it code-point based are unreachable, because they test a ONE-BYTE
+slice for a code point above U+FFFF). The front end advertises
+`positionEncoding: "utf-16"` (tools/lsp/Lsp.elm), so the encoder converts the
+byte column to UTF-16 CODE UNITS against the document text itself: one unit per
+code point, two for every code point above U+FFFF. For a line whose prefix is
+ASCII — every parity fixture but the falsifier — bytes and units agree and the
+conversion is the identity.
 
 -}
 
@@ -91,10 +100,14 @@ JSON array that belongs inside `textDocument/publishDiagnostics`. Parse errors
 first (a source that does not parse has no type error to report); otherwise the
 ONE type error `Type.Infer` raises — the checker stops at its first failing
 unit and a unit yields one error (the plan's F7).
+
+THE TEXT TRAVELS WITH THE DIAGNOSTICS because the encoder needs it: the
+parser's column is a byte offset and LSP's is a UTF-16 code-unit offset, so the
+conversion is a walk of the row's own bytes (see `characterAt`).
 -}
 diagnostics : Env -> String -> String
 diagnostics env text =
-    encode (check env text)
+    encode text (check env text)
 
 
 {-| The array a caller that cannot answer at all gets: ONE diagnostic at the
@@ -104,7 +117,7 @@ stderr seat to put it on (Runtime.elm's Task set has one write effect).
 -}
 failure : String -> String
 failure reason =
-    encode
+    encode ""
         [ { range = { start = { row = 1, column = 1 }, end = { row = 1, column = 2 } }
           , severity = 1
           , message = "check server: " ++ reason
@@ -235,18 +248,18 @@ nonEmpty range =
 -- ============================ encoding ============================
 
 
-encode : List Diagnostic -> String
-encode diagnostics_ =
-    "[" ++ ByteString.join "," (List.map diagnosticText diagnostics_) ++ "]"
+encode : String -> List Diagnostic -> String
+encode text diagnostics_ =
+    "[" ++ ByteString.join "," (List.map (diagnosticText text) diagnostics_) ++ "]"
 
 
-diagnosticText : Diagnostic -> String
-diagnosticText diagnostic =
+diagnosticText : String -> Diagnostic -> String
+diagnosticText text diagnostic =
     ByteString.join ""
         [ "{\"range\":{\"start\":"
-        , positionText diagnostic.range.start
+        , positionText text diagnostic.range.start
         , ",\"end\":"
-        , positionText diagnostic.range.end
+        , positionText text diagnostic.range.end
         , "},\"severity\":"
         , ByteString.fromInt diagnostic.severity
         , ",\"source\":\"osier\",\"message\":"
@@ -255,16 +268,98 @@ diagnosticText diagnostic =
         ]
 
 
--- 1-based compiler -> 0-based LSP.
-positionText : { row : Int, column : Int } -> String
-positionText location =
+-- 1-based compiler row -> 0-based LSP line; 1-based BYTE column -> 0-based
+-- UTF-16 code-unit character (the document text is what makes the second one
+-- possible; see the module doc).
+positionText : String -> { row : Int, column : Int } -> String
+positionText text location =
     ByteString.join ""
         [ "{\"line\":"
         , ByteString.fromInt (location.row - 1)
         , ",\"character\":"
-        , ByteString.fromInt (location.column - 1)
+        , ByteString.fromInt (characterAt text location.row location.column)
         , "}"
         ]
+
+
+{-| The 0-based UTF-16 code-unit offset of the parser's 1-based byte column
+within `row`: walk to the row's first byte, take the `column - 1` bytes before
+the position as a code-point list, and charge one unit per code point and two
+above U+FFFF (which is exactly `String.length` in the JSON-RPC units an editor
+counts, with the SAME astral rule the parser's own surrogate arms aim at).
+
+A row the text does not have (a failure array carries no text at all) falls back
+to the column itself, which is what the ASCII case computes anyway — a total
+function instead of a crash on a range past the end.
+-}
+characterAt : String -> Int -> Int -> Int
+characterAt text row column =
+    let
+        start =
+            rowStart text row
+
+        -- the row's own bytes only: a column past the row's end (an `end` one
+        -- past the last char, say) must not charge the NEXT row's characters
+        end =
+            min (start + (column - 1)) (rowEnd text start)
+    in
+    if start < 0 || column <= 1 then
+        max 0 (column - 1)
+
+    else
+        List.foldl
+            (\c units ->
+                if Char.toCode c >= 65536 then
+                    units + 2
+
+                else
+                    units + 1
+            )
+            0
+            (String.toList (ByteString.slice start end text))
+
+
+{-| The byte offset of `row`'s first byte (1-based rows, `\n` is the only line
+break the parser counts), or -1 when the text has fewer rows.
+-}
+rowStart : String -> Int -> Int
+rowStart text row =
+    rowStartGo text 0 (ByteString.length text) row
+
+
+rowStartGo : String -> Int -> Int -> Int -> Int
+rowStartGo text i n remaining =
+    if remaining <= 1 then
+        i
+
+    else if i >= n then
+        -1
+
+    else if charCode text i == 10 then
+        rowStartGo text (i + 1) n (remaining - 1)
+
+    else
+        rowStartGo text (i + 1) n remaining
+
+
+{-| The byte offset of the `\n` that ends the row starting at `start`, or the
+text's length when it is the last row.
+-}
+rowEnd : String -> Int -> Int
+rowEnd text start =
+    rowEndGo text start (ByteString.length text)
+
+
+rowEndGo : String -> Int -> Int -> Int
+rowEndGo text i n =
+    if i >= n then
+        n
+
+    else if charCode text i == 10 then
+        i
+
+    else
+        rowEndGo text (i + 1) n
 
 
 jsonString : String -> String
