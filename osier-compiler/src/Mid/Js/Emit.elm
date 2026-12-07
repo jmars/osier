@@ -587,6 +587,9 @@ entryDriverBoot arities entryKey =
                         , [ "try {"
                           , "  $wasmEx.__boot();"
                           , "} catch ($e) {"
+                          , "  // GC U2: a trapped run still reports what the collector saw last —"
+                          , "  // under stress the trap is very often the poison being read."
+                          , "  $gcCensus(\"trap\");"
                           , "  // The wasm path traps with WebAssembly.RuntimeError; the sidecar path"
                           , "  // throws a plain Error, so the class test is guarded (W5)."
                           , "  if (typeof WebAssembly === 'object' && WebAssembly !== null && $e instanceof WebAssembly.RuntimeError) {"
@@ -606,6 +609,7 @@ entryDriverBoot arities entryKey =
                           , "// GC U1: the walk after a SUCCESSFUL boot — OSIER_JS_HEAPCHECK"
                           , "// only, and on stderr (the program's stdout is the goldens')."
                           , "$heapCheck(\"exit\");"
+                          , "$gcCensus(\"exit\");"
                           ]
                         ]
                     )
@@ -2374,7 +2378,9 @@ shimWord32 layout =
     , "// runtime's own `mkbool` writes `tagTrue + (w == 0)` and this is its"
     , "// complement (true -> false, false -> true)."
     , "function $not(w) { return $cond(w) ? " ++ ByteString.fromInt layout.tagFalse ++ " : " ++ ByteString.fromInt layout.tagTrue ++ "; }"
-    , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
+    , "// GC U2: a NAMED die under stress is very often the poison being read, so"
+    , "// the census goes out beside the message (it prints nothing unarmed)."
+    , "function $die(msg) { $gcCensus(\"die\"); process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
     , ""
     ]
 
@@ -2642,6 +2648,60 @@ boundaryBoxText layout =
         ]
 
 
+{-| GC U2: `OSIER_JS_GC_STRESS=1` — THE STRESS COLLECTOR'S HOST HALF.
+
+The collector itself runs in wasm (`Mid.Wasm.Emit`'s stress section): it marks
+from the roots the lane HAS today, poisons every block it cannot reach, and
+records what it saw in the module's own globals.  This seat does the two things
+wasm cannot do for itself: ARM the lane before the module boots (the knob is the
+host's, and the wasm side has no `getenv` to read it with) and PRINT the census
+(the module has no printer that is always in reach — a fixture's artifact need
+not import `write`).
+
+WHY A CENSUS AND NOT A PASS/FAIL.  U2 has no root sets on either side of the
+boundary (the wasm-side frames are the plan's U2 remainder, the JS-side spill is
+U3), so under stress almost every live block is unreachable BY CONSTRUCTION.  The
+line is the report the next unit needs: which block the collector poisoned first
+`(first@kind)`, how many of the heap's blocks the roots reached, and how many
+roots and frames the walk actually had.  `frames=0` is the load-bearing number —
+this arm emits no frame blocks at all.
+-}
+gcStressText : List String
+gcStressText =
+    [ "// ============ GC U2: THE STRESS COLLECTOR'S CENSUS (OSIER_JS_GC_STRESS) ============"
+    , "// `__gc_stress_stats(k)`: 0 map base, 1 blocks walked, 2 marked, 3 poisoned (the"
+    , "// last collect), 4 words poisoned (last collect), 5 the first poisoned block,"
+    , "// 6 that block's KIND code, 7 collects run, 8 roots offered, 9 frames walked,"
+    , "// 10 blocks poisoned in total, 11 the armed flag."
+    , "function $gcStats($k) {"
+    , "  if (typeof $wasmEx.__gc_stress_stats !== \"function\") { return 0; }"
+    , "  return Number($wasmEx.__gc_stress_stats(BigInt($k)));"
+    , "}"
+    , "function $gcCensus($where) {"
+    , "  if (process.env.OSIER_JS_GC_STRESS !== '1') { return; }"
+    , "  process.stderr.write(\"gc stress: \" + $where"
+    , "    + \" collects=\" + $gcStats(7)"
+    , "    + \" blocks=\" + $gcStats(1)"
+    , "    + \" marked=\" + $gcStats(2)"
+    , "    + \" poisoned=\" + $gcStats(3)"
+    , "    + \" words=\" + $gcStats(4)"
+    , "    + \" first=\" + $gcStats(5) + \"@kind\" + $gcStats(6)"
+    , "    + \" roots=\" + $gcStats(8)"
+    , "    + \" frames=\" + $gcStats(9)"
+    , "    + \" total=\" + $gcStats(10)"
+    , "    + \" map=\" + $gcStats(0)"
+    , "    + String.fromCharCode(10));"
+    , "}"
+    , "// ARMING: before the module boots, so every block it allocates carries a"
+    , "// block-start bit in the map.  A module that does not export the seat (the"
+    , "// wasm2js sidecar of an older artifact) leaves the lane OFF rather than"
+    , "// half-armed."
+    , "if (process.env.OSIER_JS_GC_STRESS === '1' && typeof $wasmEx.__gc_stress === \"function\") {"
+    , "  $wasmEx.__gc_stress(1n);"
+    , "}"
+    ]
+
+
 {-| GC U1: `OSIER_JS_HEAPCHECK=1` — THE WALK.  One linear pass over
 `[gcBase, gcCursor)`: each block's header names its own CLASS, the class names
 its BYTE SIZE, and the next block starts exactly there.  A walk that cannot
@@ -2871,6 +2931,7 @@ wasmHost layout bridge entryShape =
     , "    // GC U1: the census BEFORE the ceiling line, so a door that dies on the"
     , "    // arena still says how much of the heap the walk could account for."
     , "    $heapCheck(\"oom\");"
+    , "    $gcCensus(\"oom\");"
     , "    process.stderr.write(" ++ jsString wasmOutOfMemoryDiagnostic ++ " + String.fromCharCode(10));"
     , "    process.exit(1); return 0n;"
     , "  },"
@@ -3788,6 +3849,6 @@ wasmHost layout bridge entryShape =
     , "  if (id === undefined) { id = $fnTab.length; $fnTab.push(f); $fnIds.set(f, id); }"
     , "  return BigInt(id);"
     , "}"
-    ] ++ boundaryBoxText layout ++ heapCheckText layout ++ [
+    ] ++ boundaryBoxText layout ++ heapCheckText layout ++ gcStressText ++ [
       ""
     ]

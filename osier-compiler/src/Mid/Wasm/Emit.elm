@@ -544,12 +544,17 @@ emitWith layout boundary rawAbiKeys defuns keys =
                             List.length imports
 
                         helperNames =
+                            -- GC U2: the stress collector's four seats are
+                            -- APPENDED after `__host_cells`, so no existing
+                            -- helper's index (or export, or type index) moves.
                             if boundary then
-                                if needsCells then
+                                (if needsCells then
                                     boundaryHelpers ++ [ "__host_cells" ]
 
-                                else
+                                 else
                                     boundaryHelpers
+                                )
+                                    ++ stressHelpers
 
                             else
                                 []
@@ -921,7 +926,7 @@ assemble boundary imports helpers funcs picked statics cHeapBase gcBase typeKeys
             if boundary then
                 [ Bin.section 6
                     (Bin.vec
-                        [ -- GC U1: THE C HEAP'S CURSOR (index 0) — the raw,
+                        ([ -- GC U1: THE C HEAP'S CURSOR (index 0) — the raw,
                           -- immortal region.  `__alloc` and `__malloc` bump it
                           -- (they are the same allocator: nothing has rewound
                           -- either since the boundary's `__reset` became a
@@ -947,7 +952,16 @@ assemble boundary imports helpers funcs picked statics cHeapBase gcBase typeKeys
                           -- collector's header (class + kind + scan bit), so
                           -- [gcBase, this) is a sequence of class'd blocks.
                           [ 0x7E, 0x01 ] ++ i64c gcBase ++ [ 0x0B ]
+                        -- GC U2: THE STRESS COLLECTOR'S TWELVE WORDS, indices
+                        -- 4..15 — all i32, all zero, all MUTABLE.  Nothing reads
+                        -- them unless `OSIER_JS_GC_STRESS=1` armed the lane
+                        -- (`__gc_stress`), so a default run's emit gains twelve
+                        -- zero-initialised globals and no behaviour: global 4 is
+                        -- the only one on a hot path (`__allocK` reads it to
+                        -- decide whether to record a block start).
                         ]
+                            ++ List.map (\_ -> [ 0x7F, 0x01 ] ++ i32c 0 ++ [ 0x0B ]) (List.range 1 12)
+                        )
                     )
                 ]
 
@@ -3081,7 +3095,13 @@ helperFuncVal fx cell allocCall name =
             Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ gget 0 ++ [ 0x0B ] }
 
         _ ->
-            Err ("wasm: the boundary helper " ++ name ++ " has no body (boundaryHelpers and helperFunc disagree)")
+            -- GC U2: the stress collector's four seats (see the stress section).
+            case stressHelperFunc fx name of
+                Just answer ->
+                    answer
+
+                Nothing ->
+                    Err ("wasm: the boundary helper " ++ name ++ " has no body (boundaryHelpers and helperFunc disagree)")
 
 
 {-| The `osier_out_of_memory` import's index — the seat `__alloc`'s failed
@@ -3231,7 +3251,10 @@ allocKBody fx oom =
             2 * wb
     in
     List.concat
-        [ -- total = 2 + ceil(n / wordBytes)
+        [ -- GC U2: THE STRESS COLLECT, before the block is handed out (so the
+          -- block being allocated is never its own collect's garbage).
+          stressCollectCall fx
+        , -- total = 2 + ceil(n / wordBytes)
           lget 1
         , i64c (wb - 1)
         , [ 0x7C ]
@@ -3281,6 +3304,8 @@ allocKBody fx oom =
           -- stays aligned without the old `(cursor + 7) & -8`)
           gget 3
         , lset 5
+        , -- GC U2: record the block start (armed lanes only)
+          stressStartRecord fx
         , lget 5
         , lget 4
         , [ 0x7C ]
@@ -3310,6 +3335,762 @@ allocKBody fx oom =
           store32 (off (lget 5) wb) (w32 (lget 2) ++ i32c 2 ++ [ 0x6B ])
         , -- the answer: the BODY, two words past the block
           off (lget 5) headerBytes
+        ]
+
+
+-- ==================== GC U2: THE MARK-AND-POISON STRESS COLLECTOR ====================
+-- THE KNOB IS `OSIER_JS_GC_STRESS=1`, read by the HOST at boot and pushed in
+-- through the exported `__gc_stress(flag)` seat: nothing here is armed by
+-- default, and an unarmed run's allocator is exactly U1's bump (one extra
+-- `global.get 4 / i32.eqz / if` on the allocation path, and the block-start
+-- store it guards is skipped).
+--
+-- WHAT IT IS.  At EVERY `__allocK` (and at an explicit `Rt.collect`) the
+-- collector runs, in this order:
+--
+--   1. CLEAR the previous collect's marks.  The marks live in a BYTE MAP, one
+--      byte per granule of the GC heap, beside the heap and OUTSIDE it (a
+--      C-heap block, allocated by the first `__gc_stress(1)`); the heap itself
+--      is never annotated, so a mark can never corrupt a live body.  A byte's
+--      meaning: 0 = not a block start, 1 = start and unmarked, 2 = MARKED this
+--      collect.  (A poisoned block keeps its 1: it is not a state, it is what
+--      the body now holds — `stressPoisonWord`.)
+--   2. MARK from the roots THAT EXIST ON THIS ARM TODAY: the values table
+--      (glob word 3 — 256 rows, 16 B each, the Value at +8: `Rt.boot`'s own
+--      numbers), the root registry (glob words 4/5/6, entries `{kind, slot,
+--      np}` at 24 B each), and the FRAME CHAIN (glob word 1 — which is 0 on
+--      this arm, because no defun has a frame: that is the U3 requirement this
+--      unit MEASURES rather than fixes).  THE GLOB BLOCK IS 8-BYTE-WORDED even
+--      at the 4-byte value word (`wload`/`wstore` lower at `wordWidth`), so
+--      those slots sit at +24/+32/+40/+48 while a GC-heap block's header is
+--      4-byte-worded: `stressCollectBody` keeps the two strides in `gw` and
+--      `wb` and never mixes them.
+--   3. POISON every unmarked block's body with `stressPoisonWord`, on the way
+--      past.  Nothing is freed and no free list is linked (the native
+--      `QBE_MIDGC_NOREUSE` discriminator), so this is a DIAGNOSTIC: a stale
+--      reference reads the poison instead of a plausible object.
+--
+-- WHY A MAP AND NOT THE HEADER'S MARK BIT.  The native marker writes bit 0 of
+-- a block's header, which is sound only because its block map proves the
+-- address IS a block start (`Rt.gcMarkPtr`'s two per-pointer invariants).  This
+-- arm has no block map, so the START BIT is recorded by the allocator itself —
+-- the one place that knows a block began — and the marker's O(1) test is "is
+-- this granule a start", which makes a mark PRECISE: a mark can only ever land
+-- on a real block, so an over-approximated root cannot corrupt anything (it can
+-- only retain garbage, which this collector does not reclaim anyway).
+--
+-- THE GRANULE.  A granule is `stressGranuleWords` value words: 32 B at the
+-- 4-byte word, 64 B at the 8-byte one.  Every class size `__allocK` hands out
+-- is a multiple of it (the sub-page ladder is `cls * 8` words, the page ladder
+-- `4096`-word granules), so "granule" and "block start" are the same address
+-- set, and the map index of a block is `(block - gcBase) >>> granuleShift`.
+--
+-- WHAT THIS UNIT DOES NOT PROVE.  Nothing is reclaimed, so a green run is not a
+-- correctness proof of a collector; the POISON REPORT is the deliverable, and
+-- what it reports is which live blocks the roots that exist today cannot reach.
+-- The census is printed by the host (`$gcCensus`, Mid.Js.Emit) from the twelve
+-- globals below.
+
+{-| The stress collector's twelve globals, indices 4..15 (the module's globals
+0..3 are U1's heap cursors and the depth guard).  `__allocK` reads only the
+FLAG on its hot path.
+-}
+gStressFlag : Int
+gStressFlag =
+    4
+
+
+gStressMap : Int
+gStressMap =
+    5
+
+
+gStressBlocks : Int
+gStressBlocks =
+    6
+
+
+gStressMarked : Int
+gStressMarked =
+    7
+
+
+gStressPoisoned : Int
+gStressPoisoned =
+    8
+
+
+gStressWords : Int
+gStressWords =
+    9
+
+
+gStressFirst : Int
+gStressFirst =
+    10
+
+
+gStressFirstKind : Int
+gStressFirstKind =
+    11
+
+
+gStressCollects : Int
+gStressCollects =
+    12
+
+
+gStressRoots : Int
+gStressRoots =
+    13
+
+
+gStressFrames : Int
+gStressFrames =
+    14
+
+
+gStressPoisonTotal : Int
+gStressPoisonTotal =
+    15
+
+
+{-| The map's granule, in value words (see the section note).
+-}
+stressGranuleWords : Int
+stressGranuleWords =
+    8
+
+
+{-| The word every poisoned body is filled with: the repo's own POISON (15) —
+tag 7, the reserved "a collect found this body dead" tag the runtime's
+`gcMarkValue` dies on by name.  A stale reader gets a word the value dispatch
+refuses, never a plausible object.
+-}
+stressPoisonWord : Int
+stressPoisonWord =
+    15
+
+
+{-| The four helper names this section adds.  APPENDED to `helperNames`, so
+every existing helper's function index, export and type index is unchanged.
+-}
+stressHelpers : List String
+stressHelpers =
+    [ "__gc_stress", "__gc_stress_stats", "__gcStress", "__gcMark" ]
+
+
+{-| The byte size of the granule map: one byte per granule of the WHOLE GC heap
+the module can ever map (the memory ceiling minus `gcBase`), so the map never
+has to grow and an index can never fall outside it.
+-}
+stressMapBytes : Fx -> Int -> Int
+stressMapBytes fx granule =
+    ((pinnedMaxPages * 65536) - fx.gcBase) // granule + 1
+
+
+{-| i32 locals: `localGroups` declares i64 groups, and every counter, index and
+address this section derives is an i32 (all of them are below 2^31).
+-}
+localGroupsI32 : List Int -> Bytes
+localGroupsI32 groups =
+    Bin.vec (List.map (\n -> Bin.u32 n ++ [ 0x7F ]) groups)
+
+
+{-| An i32 expression as the i64 the memory operators and the ABI take.
+-}
+i64e : Bytes -> Bytes
+i64e b =
+    b ++ [ 0xAD ]
+
+
+{-| `address + k` from an i32 base expression.
+-}
+addr32 : Bytes -> Int -> Bytes
+addr32 base k =
+    i64e base ++ i64c k ++ [ 0x7C ]
+
+
+{-| `if (cond) { body }` at the void type.
+-}
+ifVoid : Bytes -> Bytes -> Bytes
+ifVoid cond body =
+    cond ++ [ 0x04, 0x40 ] ++ body ++ [ 0x0B ]
+
+
+{-| This section's four bodies, or `Nothing` for every other name.  A `Maybe`
+rather than more arms of `helperFuncVal`'s case, so the two additions this unit
+makes to that function are one line each.
+-}
+stressHelperFunc : Fx -> String -> Maybe (Result String Helper)
+stressHelperFunc fx name =
+    let
+        granule =
+            stressGranuleWords * fx.layout.wordBytes
+    in
+    if name == "__gc_stress" then
+        Just (Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ stressSetterBody fx (stressMapBytes fx granule) ++ [ 0x0B ] })
+
+    else if name == "__gc_stress_stats" then
+        Just (Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ stressStatsBody ++ [ 0x0B ] })
+
+    else if name == "__gcStress" then
+        Just
+            (Result.map
+                (\markIdx ->
+                    { name = name, arity = 0, results = 0, body = localGroupsI32 [ 22 ] ++ stressCollectBody fx markIdx ++ [ 0x0B ] }
+                )
+                (stressMarkIndex fx)
+            )
+
+    else if name == "__gcMark" then
+        Just
+            (Result.map
+                (\markIdx ->
+                    { name = name, arity = 2, results = 1, body = localGroupsI32 [ 10 ] ++ stressMarkBody fx markIdx ++ [ 0x0B ] }
+                )
+                (stressMarkIndex fx)
+            )
+
+    else
+        Nothing
+
+
+{-| The recursive marker's own index (`__gcMark`), which its body calls; absent
+only in a module emitted without the boundary helpers, where nothing calls it
+either.
+-}
+stressMarkIndex : Fx -> Result String Int
+stressMarkIndex fx =
+    case Dict.get "__gcMark" fx.helpers of
+        Just i ->
+            Ok i
+
+        Nothing ->
+            Err "wasm: the stress collector needs its marker (__gcMark) in the helper set"
+
+
+{-| `__gc_stress(flag)`: arm or disarm the lane and answer the map's base.  The
+FIRST arming allocates the map from the C heap (`__malloc`), which is immortal
+and outside the walked region, and leaves it zeroed — memory a monotone bump
+allocator hands out for the first time is zeroed by the engine.
+-}
+stressSetterBody : Fx -> Int -> Bytes
+stressSetterBody fx mapBytes =
+    let
+        allocMap =
+            case Dict.get "__malloc" fx.helpers of
+                Just mi ->
+                    i64c mapBytes ++ callIdx mi ++ [ 0xA7 ] ++ gset gStressMap
+
+                Nothing ->
+                    i32c 0 ++ gset gStressFlag
+    in
+    List.concat
+        [ w32 (lget 0)
+        , [ 0x45 ]
+        , [ 0x04, 0x40 ]
+        , i32c 0
+        , gset gStressFlag
+        , [ 0x05 ]
+        , i32c 1
+        , gset gStressFlag
+        , ifVoid (gget gStressMap ++ [ 0x45 ]) allocMap
+        , [ 0x0B ]
+        , gget gStressMap
+        , [ 0xAD ]
+        ]
+
+
+{-| `__gc_stress_stats(which)`: the host's read door for the twelve globals (the
+wasm side has no printer of its own that is always in reach).
+-}
+stressStatsBody : Bytes
+stressStatsBody =
+    let
+        rows =
+            [ ( 0, gStressMap )
+            , ( 1, gStressBlocks )
+            , ( 2, gStressMarked )
+            , ( 3, gStressPoisoned )
+            , ( 4, gStressWords )
+            , ( 5, gStressFirst )
+            , ( 6, gStressFirstKind )
+            , ( 7, gStressCollects )
+            , ( 8, gStressRoots )
+            , ( 9, gStressFrames )
+            , ( 10, gStressPoisonTotal )
+            , ( 11, gStressFlag )
+            ]
+    in
+    List.concatMap
+        (\( which, g ) ->
+            w32 (lget 0) ++ i32c which ++ [ 0x46, 0x04, 0x7E ] ++ gget g ++ [ 0xAD, 0x05 ]
+        )
+        rows
+        ++ i64c 0
+        ++ List.repeat (List.length rows) 0x0B
+
+
+{-| `__gcMark(word, mode)`: mark the block a WORD names, and (if the block is
+scanned) recurse into its body.
+
+`mode` is the caller's statement about the word:
+  * 0 — a legal Value word: tag 1 (`heapPtrTag`) is `body + 1`, everything else
+    is an immediate and names nothing.  This is the root sets' and the scanned
+    kinds' rule (`RtLayout`'s scanned-body invariant).
+  * 1 — ALSO accept a RAW body address (`w & 1 == 0`).  Two seats in this
+    backend store one: a code-6 closure cell's body word 0 is its DESCRIPTOR
+    block's address (`__box_lambda`) and a code-1/2 string/symbol body word 0 is
+    its BYTE block's address (`Rt.allocRaw`).  THE LAMBDA-DESCRIPTOR DECISION,
+    stated: such a block is LIVE when its owner is, so it is marked from its
+    owner — and it is never SCANNED, because its header's scan bit is 0 (a kind-0
+    block's words are raw).  That is the whole of the decision: mark, do not
+    scan, and only where a raw word is legal.
+
+A candidate that is out of the region, off the granule grid, or not a recorded
+block start is IGNORED — never a mark, never a die: a false candidate is a
+fixnum that happened to land in range, and ignoring it is what keeps the walk
+sound in the direction that matters (it can retain garbage; it cannot free or
+corrupt a live block).
+
+Locals: 2 = tag, 3 = candidate, 4 = block, 5 = granule index, 6 = map byte,
+7 = header, 8 = kind, 9 = count, 10 = j, 11 = body.
+-}
+stressMarkBody : Fx -> Int -> Bytes
+stressMarkBody fx markIdx =
+    let
+        l =
+            fx.layout
+
+        wb =
+            l.wordBytes
+
+        granule =
+            stressGranuleWords * wb
+
+        gshift =
+            if wb == 8 then
+                6
+
+            else
+                5
+
+        hdrBytes =
+            2 * wb
+
+        ret0 =
+            i64c 0 ++ [ 0x0F ]
+
+        -- `map[gi]` and `store8 map[gi] v`.
+        mapAt =
+            gget gStressMap ++ lget 5 ++ [ 0x6A ]
+
+        -- mark the kind-6/1/2 "unit 0 is a raw body address" edge.
+        rawEdge =
+            load32 (addr32 (lget 11) 0) ++ [ 0xAD ] ++ i64c 1 ++ callIdx markIdx ++ [ 0x1A ]
+
+        -- the scanned-body walk: every word as a Value (mode 0).
+        -- `br_if 1` exits the enclosing block when the index reaches the count
+        -- and `br 0` is the back edge (label 0 is the LOOP): the label numbers
+        -- are the whole correctness of a wasm loop and getting them wrong is a
+        -- hang, not an error.
+        scanLoop =
+            i32c 0
+                ++ lset 10
+                ++ [ 0x02, 0x40, 0x03, 0x40 ]
+                ++ lget 10
+                ++ lget 9
+                ++ [ 0x4E, 0x0D, 0x01 ]
+                ++ (i64e (lget 11)
+                        ++ i64e (lget 10)
+                        ++ i64c wb
+                        ++ [ 0x7E, 0x7C ]
+                        |> load32
+                   )
+                ++ [ 0xAD ]
+                ++ i64c 0
+                ++ callIdx markIdx
+                ++ [ 0x1A ]
+                ++ lget 10
+                ++ i32c 1
+                ++ [ 0x6A ]
+                ++ lset 10
+                ++ [ 0x0C, 0x00, 0x0B, 0x0B ]
+    in
+    List.concat
+        [ -- candidate = 0
+          i32c 0, lset 3
+        , -- tag = word & 7
+          w32 (lget 0), i32c 7, [ 0x71 ], lset 2
+        , -- if (tag == heapPtrTag) { candidate = word - 1 } else { if (mode != 0 && word even) candidate = word }
+          lget 2
+        , i32c (RtLayout.heapPtrTag l)
+        , [ 0x46, 0x04, 0x40 ]
+        , w32 (lget 0), i32c 1, [ 0x6B ], lset 3
+        , [ 0x05 ]
+        , ifVoid (w32 (lget 1))
+            (ifVoid (w32 (lget 0) ++ i32c 1 ++ [ 0x71, 0x45 ]) (w32 (lget 0) ++ lset 3))
+        , [ 0x0B ]
+        , -- a candidate of 0 names nothing
+          ifVoid (lget 3 ++ [ 0x45 ]) ret0
+        , -- block = candidate - 2 words
+          lget 3, i32c (0 - hdrBytes), [ 0x6A ], lset 4
+        , -- range and grid guards
+          ifVoid (lget 4 ++ i32c fx.gcBase ++ [ 0x48 ]) ret0
+        , ifVoid (lget 4 ++ w32 (gget 3) ++ [ 0x4E ]) ret0
+        , -- off the granule grid: not a block start (a fixnum that landed in
+          -- range is the case this guard exists for)
+          ifVoid (lget 4 ++ i32c fx.gcBase ++ [ 0x6B ] ++ i32c (granule - 1) ++ [ 0x71 ]) ret0
+        , -- granule index
+          lget 4, i32c fx.gcBase, [ 0x6B ], i32c gshift, [ 0x76 ], lset 5
+        , -- the map byte must be exactly 1 (a start, unmarked)
+          mapAt, [ 0x2D, 0x00, 0x00 ], lset 6
+        , ifVoid (lget 6 ++ i32c 1 ++ [ 0x47 ]) ret0
+        , -- mark it
+          mapAt, i32c 2, [ 0x3A, 0x00, 0x00 ]
+        , gget gStressMarked, i32c 1, [ 0x6A ], gset gStressMarked
+        , load32 (addr32 (lget 4) 0), lset 7
+        , -- a RAW body's words are not Values: mark the block, scan nothing
+          ifVoid (lget 7 ++ i32c 1 ++ [ 0x76 ] ++ i32c 1 ++ [ 0x71, 0x45 ]) ret0
+        , lget 7
+        , i32c l.heapKindShift
+        , [ 0x76 ]
+        , i32c l.heapKindMask
+        , [ 0x71 ]
+        , lset 8
+        , load32 (addr32 (lget 4) wb), lset 9
+        , lget 4, i32c hdrBytes, [ 0x6A ], lset 11
+        , -- the raw edge, for the three codes whose unit 0 is an address
+          lget 8
+        , i32c RtLayout.tagString
+        , [ 0x46 ]
+        , lget 8
+        , i32c RtLayout.tagSymbol
+        , [ 0x46, 0x6A ]
+        , lget 8
+        , i32c RtLayout.tagLambda
+        , [ 0x46, 0x6A ]
+        , [ 0x04, 0x40 ]
+        , rawEdge
+        , [ 0x05 ]
+        , scanLoop
+        , [ 0x0B ]
+        , ret0
+        ]
+
+
+{-| The collect call `__allocK` (and the synthesized `Rt.collect`) makes when
+the lane is armed: one `if (flag)`.  An unarmed allocation pays the global read
+and nothing else.
+-}
+stressCollectCall : Fx -> Bytes
+stressCollectCall fx =
+    case Dict.get "__gcStress" fx.helpers of
+        Just i ->
+            ifVoid (gget gStressFlag) (callIdx i)
+
+        Nothing ->
+            []
+
+
+{-| `__allocK`'s BLOCK-START RECORD — the one place in the module that knows a
+block began, and therefore the only source of the map's "this granule is a
+block start" bit.  `local 5` is the block (the cursor the allocator just took).
+-}
+stressStartRecord : Fx -> Bytes
+stressStartRecord fx =
+    let
+        gshift =
+            if fx.layout.wordBytes == 8 then
+                6
+
+            else
+                5
+    in
+    ifVoid (gget gStressFlag)
+        (gget gStressMap
+            ++ w32 (lget 5)
+            ++ i32c fx.gcBase
+            ++ [ 0x6B ]
+            ++ i32c gshift
+            ++ [ 0x76, 0x6A ]
+            ++ i32c 1
+            ++ [ 0x3A, 0x00, 0x00 ]
+        )
+
+
+{-| `__gcStress()`: ONE collect — clear, mark from the roots that exist, poison
+everything unmarked, count.  Called from `__allocK` before it hands a block out
+(so the block being allocated is never its own collect's garbage) and from the
+synthesized `Rt.collect`.
+
+Locals: 1 = cursor, 2 = i, 3 = n, 4 = block, 5 = granule index, 6 = map byte,
+7 = header, 8 = count, 9 = j, 10 = glob, 11 = registry base, 12 = root kind,
+13 = root slot, 14 = root np, 15 = frame, 16 = class, 17 = body, 18 = entry,
+19 = next (frames), 20 = values table, 21 = a nested count.
+-}
+stressCollectBody : Fx -> Int -> Bytes
+stressCollectBody fx markIdx =
+    let
+        l =
+            fx.layout
+
+        wb =
+            l.wordBytes
+
+        -- THE GLOBALS BLOCK AND ITS TABLES ARE 8-BYTE-WORDED ON THIS LANE,
+        -- whatever the value word is.  `runtime.mid`'s slot arithmetic is
+        -- `wload`/`wstore`, and THIS EMITTER lowers those at `wordWidth` — the
+        -- MODULE constant (8) — because a `.bss` slot is host data, not a Value
+        -- (`wordWidth`'s own note: "the UnitMachine half ... reads the module
+        -- constant").  So `Rt.boot` puts the values table at
+        -- `rt_glob_addr() + 24`, not +12, and the registry at +32/+40/+48.
+        -- MEASURED, not inferred: an emitted `Rt.boot` is `call rt_glob_addr;
+        -- i64.const 3; i64.const 8; i64.mul; i64.add; i64.store`, and reading
+        -- the slot at 3*4 answered 0 on every artifact this unit ran.
+        gw =
+            wordWidth
+
+        granule =
+            stressGranuleWords * wb
+
+        gshift =
+            if wb == 8 then
+                6
+
+            else
+                5
+
+        hdrBytes =
+            2 * wb
+
+        zero g =
+            i32c 0 ++ gset g
+
+        localZero i =
+            i32c 0 ++ lset i
+
+        -- `block { loop { if (!done) { <body>; br 0 } } }` — label 0 is the
+        -- LOOP and label 1 the enclosing block, which is why the exit is
+        -- `br_if 1` on the NEGATED condition and the back edge is `br 0`.
+        loopWhile done body =
+            [ 0x02, 0x40, 0x03, 0x40 ] ++ done ++ [ 0x0D, 0x01 ] ++ body ++ [ 0x0C, 0x00, 0x0B, 0x0B ]
+
+        ifElseVoid cond thenB elseB =
+            cond ++ [ 0x04, 0x40 ] ++ thenB ++ [ 0x05 ] ++ elseB ++ [ 0x0B ]
+
+        -- `__gcMark(word, mode)`, its answer dropped.
+        markCall wordBytes mode =
+            wordBytes ++ i64c mode ++ callIdx markIdx ++ [ 0x1A ]
+
+        -- `count` slots at `base` (an i64 address expression), each a Value.
+        -- The stride is the caller's: a GC-heap BODY's units are `wb` bytes
+        -- (the emitter's own cells), a FRAME's slots and a registry VALUE
+        -- ARRAY's elements are `gw` (the runtime text's 8-byte host words).
+        scanWords stride base count =
+            localZero 9
+                ++ loopWhile
+                    (lget 9 ++ count ++ [ 0x4E ])
+                    (markCall (i64e (load32 (base ++ i64e (lget 9) ++ i64c stride ++ [ 0x7E, 0x7C ]))) 0
+                        ++ lget 9
+                        ++ i32c 1
+                        ++ [ 0x6A ]
+                        ++ lset 9
+                    )
+
+        -- 1. THE CLEAR: a mark byte set last collect goes back to "start".
+        clearMarks =
+            localZero 2
+                ++ loopWhile
+                    (lget 2 ++ lget 3 ++ [ 0x4E ])
+                    (gget gStressMap
+                        ++ lget 2
+                        ++ [ 0x6A, 0x2D, 0x00, 0x00 ]
+                        ++ lset 6
+                        ++ ifVoid (lget 6 ++ i32c 2 ++ [ 0x46 ])
+                            (gget gStressMap ++ lget 2 ++ [ 0x6A ] ++ i32c 1 ++ [ 0x3A, 0x00, 0x00 ])
+                        ++ lget 2
+                        ++ i32c 1
+                        ++ [ 0x6A ]
+                        ++ lset 2
+                    )
+
+        -- 2a. THE VALUES TABLE (glob word 3): 256 entries, stride 4 words, the
+        -- Value at +8 — the w32 walker's own numbers (`gcMarkValuesTab`).
+        valuesTab =
+            (load32 (addr32 (lget 10) (3 * gw)) ++ lset 20)
+                ++ ifVoid (lget 20)
+                    (localZero 2
+                        ++ loopWhile
+                            (lget 2 ++ i32c 256 ++ [ 0x4E ])
+                            ((lget 20 ++ lget 2 ++ i32c (2 * gw) ++ [ 0x6C, 0x6A ])
+                                ++ lset 18
+                                ++ ifVoid (load32 (addr32 (lget 18) 0))
+                                    (gget gStressRoots
+                                        ++ i32c 1
+                                        ++ [ 0x6A ]
+                                        ++ gset gStressRoots
+                                        ++ markCall (i64e (load32 (addr32 (lget 18) gw))) 0
+                                    )
+                                ++ lget 2
+                                ++ i32c 1
+                                ++ [ 0x6A ]
+                                ++ lset 2
+                            )
+                    )
+
+        -- 2b. THE ROOT REGISTRY (glob words 4/5/6): `{kind, slot, np}`, three
+        -- words an entry, dispatched exactly as `Rt.gcMarkRoots` dispatches.
+        registry =
+            (load32 (addr32 (lget 10) (4 * gw)) ++ lset 11)
+                ++ (load32 (addr32 (lget 10) (5 * gw)) ++ lset 3)
+                ++ localZero 2
+                ++ loopWhile
+                    (lget 2 ++ lget 3 ++ [ 0x4E ])
+                    ((lget 11 ++ lget 2 ++ i32c (3 * gw) ++ [ 0x6C, 0x6A ])
+                        ++ lset 18
+                        ++ (load32 (addr32 (lget 18) 0) ++ lset 12)
+                        ++ (load32 (addr32 (lget 18) gw) ++ lset 13)
+                        ++ (load32 (addr32 (lget 18) (2 * gw)) ++ lset 14)
+                        ++ gget gStressRoots
+                        ++ i32c 1
+                        ++ [ 0x6A ]
+                        ++ gset gStressRoots
+                        ++ ifVoid (lget 12 ++ [ 0x45 ])
+                            (markCall (i64e (load32 (addr32 (lget 13) 0))) 1)
+                        ++ ifVoid (lget 12 ++ i32c 1 ++ [ 0x46 ])
+                            (markCall (i64e (load32 (addr32 (lget 13) 0))) 0)
+                        ++ ifVoid (lget 12 ++ i32c 3 ++ [ 0x46 ])
+                            (markCall (i64e (load32 (addr32 (lget 13) 0))) 0)
+                        ++ ifVoid (lget 12 ++ i32c 2 ++ [ 0x46 ])
+                            ((load32 (addr32 (lget 14) 0) ++ lset 21)
+                                ++ scanWords gw (i64e (lget 13)) (lget 21)
+                            )
+                        ++ lget 2
+                        ++ i32c 1
+                        ++ [ 0x6A ]
+                        ++ lset 2
+                    )
+
+        -- 2c. THE FRAME CHAIN (glob word 1).  EMPTY on this arm — no defun has
+        -- a frame block at all — and that is the MEASUREMENT this unit reports:
+        -- every Value a defun holds in a wasm local is unreachable from here.
+        frames =
+            (load32 (addr32 (lget 10) gw) ++ lset 15)
+                ++ loopWhile
+                    (lget 15 ++ [ 0x45 ])
+                    (gget gStressFrames
+                        ++ i32c 1
+                        ++ [ 0x6A ]
+                        ++ gset gStressFrames
+                        ++ (load32 (addr32 (lget 15) gw) ++ lset 19)
+                        ++ (load32 (addr32 (lget 15) 0) ++ lset 21)
+                        ++ scanWords gw (i64e (lget 15) ++ i64c 24 ++ [ 0x7C ]) (lget 21)
+                        ++ (lget 19 ++ lset 15)
+                    )
+
+        -- 3. THE POISON WALK: every block from `gcBase` to the cursor, once.
+        poisonWalk =
+            (i32c fx.gcBase ++ lset 4)
+                ++ loopWhile
+                    (lget 4 ++ lget 1 ++ [ 0x4E ])
+                    ((lget 4 ++ i32c fx.gcBase ++ [ 0x6B ] ++ i32c gshift ++ [ 0x76 ] ++ lset 5)
+                        ++ (gget gStressMap ++ lget 5 ++ [ 0x6A, 0x2D, 0x00, 0x00 ] ++ lset 6)
+                        ++ (load32 (addr32 (lget 4) 0) ++ lset 7)
+                        ++ (load32 (addr32 (lget 4) wb) ++ lset 8)
+                        ++ (lget 4 ++ i32c hdrBytes ++ [ 0x6A ] ++ lset 17)
+                        ++ (gget gStressBlocks ++ i32c 1 ++ [ 0x6A ] ++ gset gStressBlocks)
+                        ++ ifElseVoid (lget 6 ++ i32c 2 ++ [ 0x47 ])
+                            (gget gStressPoisoned
+                                ++ i32c 1
+                                ++ [ 0x6A ]
+                                ++ gset gStressPoisoned
+                                ++ gget gStressPoisonTotal
+                                ++ i32c 1
+                                ++ [ 0x6A ]
+                                ++ gset gStressPoisonTotal
+                                ++ ifVoid (gget gStressFirst ++ [ 0x45 ])
+                                    ((lget 4 ++ gset gStressFirst)
+                                        ++ (lget 7
+                                                ++ i32c l.heapKindShift
+                                                ++ [ 0x76 ]
+                                                ++ i32c l.heapKindMask
+                                                ++ [ 0x71 ]
+                                                ++ gset gStressFirstKind
+                                           )
+                                    )
+                                ++ (gget gStressWords ++ lget 8 ++ [ 0x6A ] ++ gset gStressWords)
+                                ++ localZero 9
+                                ++ loopWhile
+                                    (lget 9 ++ lget 8 ++ [ 0x4E ])
+                                    (store32
+                                        (i64e (lget 17) ++ i64e (lget 9) ++ i64c wb ++ [ 0x7E, 0x7C ])
+                                        (i32c stressPoisonWord)
+                                        ++ lget 9
+                                        ++ i32c 1
+                                        ++ [ 0x6A ]
+                                        ++ lset 9
+                                    )
+                            )
+                            (gget gStressMap ++ lget 5 ++ [ 0x6A ] ++ i32c 1 ++ [ 0x3A, 0x00, 0x00 ])
+                        ++ (lget 7 ++ i32c 2 ++ [ 0x76 ] ++ i32c 4194303 ++ [ 0x71 ] ++ lset 16)
+                        ++ (lget 16
+                                ++ i32c 512
+                                ++ [ 0x4A, 0x04, 0x7E ]
+                                ++ (lget 16
+                                        ++ i32c 512
+                                        ++ [ 0x6B ]
+                                        ++ i32c (4096 * wb)
+                                        ++ [ 0x6C ]
+                                        ++ i32c (4096 * wb)
+                                        ++ [ 0x6A, 0xAC ]
+                                   )
+                                ++ [ 0x05 ]
+                                ++ (lget 16 ++ i32c (8 * wb) ++ [ 0x6C, 0xAC ])
+                                ++ [ 0x0B, 0xA7 ]
+                                ++ lget 4
+                                ++ [ 0x6A ]
+                                ++ lset 4
+                           )
+                    )
+    in
+    List.concat
+        [ -- the gates: an unarmed lane costs one global read
+          ifVoid (gget gStressFlag ++ [ 0x45 ]) [ 0x0F ]
+        , ifVoid (gget gStressMap ++ [ 0x45 ]) [ 0x0F ]
+        , zero gStressBlocks
+        , zero gStressMarked
+        , zero gStressPoisoned
+        , zero gStressWords
+        , zero gStressFirst
+        , zero gStressFirstKind
+        , zero gStressRoots
+        , zero gStressFrames
+        , -- the cursor, and the used region's granule count
+          w32 (gget 3)
+        , lset 1
+        , lget 1
+        , i32c fx.gcBase
+        , [ 0x6B ]
+        , i32c gshift
+        , [ 0x76 ]
+        , lset 3
+        , clearMarks
+        , -- the globals block (absent -> no roots at all: every block poisons)
+          (case Dict.get "rt_glob_addr" fx.imports of
+            Just gi ->
+                callIdx gi ++ [ 0xA7 ] ++ lset 10
+
+            Nothing ->
+                i32c 0 ++ lset 10
+          )
+        , ifVoid (lget 10) (List.concat [ valuesTab, registry, frames ])
+        , poisonWalk
+        , gget gStressCollects
+        , i32c 1
+        , [ 0x6A ]
+        , gset gStressCollects
         ]
 
 
@@ -4104,7 +4885,11 @@ collectCore fx =
         -- J4b: at w32 `mknil` IS the `tagNil` immediate — there is no cell to
         -- allocate and no payload word to zero, and a 4-byte cell with an
         -- 8-byte payload store is exactly the corruption this port removes.
-        Ok (i64c fx.layout.tagNil)
+        --
+        -- GC U2: an EXPLICIT collect runs the stress collector when the lane is
+        -- armed (the runtime's own trigger calls `Rt.collect`, and a diagnostic
+        -- that only collected on allocation would answer a different question).
+        Ok (stressCollectCall fx ++ i64c fx.layout.tagNil)
 
     else
         let
