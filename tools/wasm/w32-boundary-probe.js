@@ -235,23 +235,23 @@ ok(num(E.__unbox_int(W(boxed))) === 123456789, '__unbox_int reads the boxed i32 
 //     `__host_call` with the handle, the argument count and the VALUE WORDS.
 const HANDLE = 7;
 const ARITY = 2;
-const lam = num(E.__box_lambda(W(HANDLE), W(ARITY)));
+// GC U6: the third argument is the number of FOLDED capture words (0 here —
+// the capture array is exercised by the fixtures' stress pins, not this probe).
+const lam = num(E.__box_lambda(W(HANDLE), W(ARITY), W(0)));
 const lamBody = (lam - 1) | 0;
 const lamHdr = mem.getInt32(lamBody - 8, true);
-// GC U4 RESIDUE (w741): THE HEADER SAYS **UNSCANNED**, AND THE BLOCK GREW.
-// This cell is the runtime's closure DESCRIPTOR, not an array of Values: body 2
-// is `handle + 1` (the runtime strips it with `payload(f,2) - 1`), so a handle
-// with `handle & 7 == 6` made a word whose low bits are 7 — the runtime's
-// RESERVED "dead body" tag — and `Rt.gcMarkValue` died on it by name (MEASURED
-// on `setops`, heap offset 5464, collect 1951).  The scan bit is therefore
-// CLEARED after the allocation (`Rt.gcAlloc` derives it from kind 6, which is
-// right for the runtime's own closure and wrong for this one), and the
-// descriptor now lives INSIDE the cell's block (body + 16) instead of in a
-// second, unrooted block that the sweep reclaimed under a live closure: body =
-// [desc, arity<<3, handle+1, 0 | marker, arity, cache] = 4 cell words + 24
-// descriptor bytes = 10 body words.
-ok((lam & 7) === 1 && ((lamHdr >>> 24) & 15) === 6 && ((lamHdr >>> 1) & 1) === 0 && mem.getInt32(lamBody - 4, true) === 10,
-  '__box_lambda builds a tag-6 heap word (UNSCANNED header, count 10: 4 cell words + the 24-byte desc)',
+// GC U6: THE HEADER SAYS **SCANNED**, AND THE WALKED WORD COUNT IS 4 + cnt.
+// The cell carries the closure's captured heap words FOLDED into its body, so a
+// live cell roots them (w741 cleared this scan bit because the body was a raw
+// descriptor; every walked word is a legal Value now — the descriptor address
+// and both counts are fixnums, the handle is `handle + 1` with `$fnIdOf`
+// skipping every id ≡ 6 (mod 8), and the captures are tagged pointers).  The
+// allocator still sizes the class from the full byte size (4 + cnt cell words
+// PLUS the 24-byte descriptor), and `__box_lambda` rewrites the count word to
+// `4 + cnt` so the walk reads exactly the words that are Values: body =
+// [desc, arity<<3, handle+1, 0 | capture words… | marker, arity, cache].
+ok((lam & 7) === 1 && ((lamHdr >>> 24) & 15) === 6 && ((lamHdr >>> 1) & 1) === 1 && mem.getInt32(lamBody - 4, true) === 4,
+  '__box_lambda builds a tag-6 heap word (SCANNED header, count 4 = the four cell words; captures would follow)',
   'w&7=' + (lam & 7) + ' kind=' + ((lamHdr >>> 24) & 15) + ' scan=' + ((lamHdr >>> 1) & 1) + ' count=' + mem.getInt32(lamBody - 4, true));
 
 const lamDesc = mem.getInt32(lamBody, true);
