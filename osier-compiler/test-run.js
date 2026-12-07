@@ -28,7 +28,7 @@ const { Elm } = require('./test-compiler.js');
 // bytes the one-file runtime.mid used to be.  The S3 rows in TestMain build
 // their own two-part texts with `Rt.loadArmParts`; this flag stays one text
 // because `Rt.loadArm` does.  THE LIST is `tools/rt-split.py`'s cut, in order.
-const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid', 'runtime-3.mid', 'runtime-4.mid', 'runtime-5.mid', 'runtime-6.mid', 'runtime-7.mid', 'runtime-8.mid', 'runtime-9.mid', 'runtime-10.mid'];
+const RUNTIME_PARTS = ['runtime.mid', 'runtime-literals.mid', 'runtime-registry.mid', 'runtime-boot.mid', 'runtime-alloc.mid', 'runtime-nursery.mid', 'runtime-float.mid', 'runtime-roots.mid', 'runtime-apply.mid', 'runtime-effect.mid'];
 const runtimeMid = RUNTIME_PARTS
   .map((n) => fs.readFileSync(path.join(__dirname, n), 'utf8'))
   .join('');
