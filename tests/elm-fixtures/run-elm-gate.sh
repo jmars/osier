@@ -3347,6 +3347,26 @@ runmid() {
 runmid w32vunit main "$(read_expected w32vunit)" W32VUnitMid.mid
 runmid w32biglit main "$(read_expected w32biglit)"
 
+# --- W3 (js lane): the lifted helper's self-call is a LOOP ---
+# `liftselfloop` pins the self-tail rewrite over the shape `Frontend.Lift`
+# actually produces: captures threaded as LEADING params, so the call site is
+# the curried `$app($app(go, [captures]), [own params])` and not a bare `GRef`.
+# The native lane already flattens that spine (`Lower.spine`), so this is the
+# NATIVE oracle for the js row beside it in the JSROWS list: the in-place blit
+# net (`walk`), a sibling capture (`sibling`) and 50000 iterations with a
+# capture (`deep`), which through `$app`/`$part` needs ~46 MiB of JS stack and
+# dies on the artifact's own 8192 KiB pin.
+#
+# WHY A `runmid` ROW (and not a `run` row, as the plan's S1(1) spelled it): the
+# row is registered for BOTH lanes, so it must be a no-arg `natrun` twin above
+# the JSROWS block — and a `run` row would add a compile group to PHASE 2's
+# batch, moving BOTH frozen baselines (the corpus `.ssa` sha256s and the midcval
+# frame-contract baseline) for an artifact the native lane already covers.  A
+# `runmid` row builds its binary on demand (PHASE 2.5), so the corpus stays at
+# its 199 artifacts and the js arm compiles the fixture in its own batch.  Same
+# shape, same reason, as the `wasm2string` row above.
+runmid liftselfloop main "$(read_expected liftselfloop)"
+
 # ============ THE 64-BIT SHIFT FAMILY (W8) ==================================
 #
 # `<< >> >>>` are WORD ops, so their operand is the whole 64-bit word and their
@@ -3455,6 +3475,14 @@ runmid wasm2string main "$(read_expected wasm2string)"
 #     a host-seat gap at ANY width.
 # WIDENING IS A MEASUREMENT: re-run the sweep, register the rows it calls MATCH,
 # and keep this paragraph true.
+#
+# THE TWO `lift*` ROWS (W3, todo #88) joined for a CODE PATH the canary does not
+# reach: none of the rows above emits a `Frontend.Lift`-lifted local, and the
+# lifted self-call is a curried spine the js emitter had to learn to flatten
+# before it was a loop — `liftself` (one capture, a fold) and `liftselfloop`
+# (three captures INCLUDING a sibling alias, an in-place-blit net, and 50000
+# iterations that die by stack through `$app`) were measured green at
+# `QBE_WORDWIDTH=32` before they were registered.
 JGOUT=(); JGSRC=(); JGENTRY=()
 jngroup=0
 JS_FIRST=-1
@@ -3507,6 +3535,8 @@ sh64cnt main
 sh64shl main
 sh64sign main
 wasm2string main
+liftself main
+liftselfloop main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROW (U4b, a canary since 2026-12-06) ===
