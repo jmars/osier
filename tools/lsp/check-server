@@ -24,8 +24,10 @@
 #
 # THE COST: this mode pays the corpus check per invocation (~40 s MEASURED,
 # tools/lsp/parity.py --oneshot). The long-lived session mode (no argument;
-# `Q<path>` lines) pays it once — the plan's S2 shape, which needs the
-# spawn-with-a-pipe seat the runtime does not have yet (plan F-E).
+# `Q<path>` lines) pays it once, and since S3 closed plan F-E (`Io.spawn` /
+# `Io.ask` in osier-compiler/runtime-effect.mid) tools/lsp/check-session is the
+# DEFAULT peer; this script is the OSIER_LSP_PER_REQUEST=1 fallback and the
+# parity oracle's per-request arm.
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
 

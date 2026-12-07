@@ -1,0 +1,39 @@
+#!/bin/sh
+# check-session — the CHECK SERVER as the S3 front end spawns it: ONE process,
+# one `Q<path>` request line per answer, for the whole session.
+#
+#   tools/lsp/osier-lsp's Io.spawn/planFor run THIS file with no arguments.
+#
+# The host wires its stdin and stdout to pipes (osier-compiler/runtime-effect.mid,
+# the S3 seat), so this script must NOT capture or filter either stream: it
+# `exec`s the server and gets out of the way.  The server reads `Q<path>` lines
+# (LspServer.elm's session mode), checks the corpus ONCE at startup (~39 s at the
+# default heap) and then answers each line in ~21 ms.
+#
+# WHY A LAUNCHER AND NOT THE BINARY DIRECTLY:
+#   * the by-name driver takes the ENTRY NAME as argv[1] (Rt.main resolves it
+#     against qbe_meta) — `LspServer.main` below;
+#   * AOTRUN_ARGV=1 keeps argv[2:] STRINGS (without it the driver parses each as
+#     an int|float entry argument, runtime-roots.mid), and with NO argv[2:] the
+#     server takes its SESSION arm (`Runtime.argv () == []`, LspServer.elm).
+#
+# THE MODEL PRINT: a Platform.program prints its final model on stdout before it
+# exits (the plan's F4/F-F). The server drops the corpus at end-of-stream and
+# prints `[vector 1]`; the front end has already stopped reading by then, so the
+# line never reaches the wire.
+set -eu
+ROOT=$(cd "$(dirname "$0")" && pwd)
+
+BIN="$ROOT/out/LspServer"
+if [ ! -x "$BIN" ]; then
+  echo "check-session: no server binary at $BIN (build it: bash tools/lsp/build-check.sh)" >&2
+  exit 1
+fi
+
+# THE HEAP KNOB: the corpus check is 60% GC at the 64 MiB default (39 s; w732's
+# measurement), and 23 s at 256 MiB.  The plan's Q2 budget is 30 s, so the
+# launcher picks the size that meets it; an operator can override.
+: "${QBE_HEAP_MB:=256}"
+export QBE_HEAP_MB
+
+exec env AOTRUN_ARGV=1 QBE_HEAP_MB="$QBE_HEAP_MB" "$BIN" LspServer.main

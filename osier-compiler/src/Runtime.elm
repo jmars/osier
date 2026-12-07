@@ -42,6 +42,16 @@ type Task x a
     | TaskQuit
     | TaskListDir String : Task x (List { name : String, isDir : Bool })
     | TaskStat String : Task x { size : Int, mode : Int, mtimeMs : Int, isDir : Bool, isFile : Bool }
+      -- S3 (the F-E seat): a child that OUTLIVES the task that started it.  The
+      -- payload of TaskSpawn is the same exec plan TaskExec takes (`a` for the
+      -- same reason: HM cannot express "List", and the host reads the runtime
+      -- tagged list), the result is the child's pid (0 = it never started), and
+      -- TaskAsk is one request line out / one answer line in with "" meaning
+      -- the child is gone.  TaskStdinReady is a zero-timeout readiness poll,
+      -- which is what a client needs to coalesce a burst before one round trip.
+    | TaskSpawn a : Task x Int
+    | TaskAsk Int String : Task x String
+    | TaskStdinReady : Task x Bool
 
 
 type alias Cmd msg = List (Task Never msg)
@@ -194,6 +204,20 @@ runTask task =
         TaskStat _ ->
             Ok { size = 0, mode = 0, mtimeMs = 0, isDir = False, isFile = False }
 
+        -- S3's three: the SYNCHRONOUS interpreter has no second process, so
+        -- these are the "no seat on this lane" answers, exactly as
+        -- TaskNow/TaskSleep/TaskListDir/TaskStat above are (the honest no-op
+        -- arms — the effect host is the lane that forks, and it dispatches on
+        -- the ctor names in osier-compiler/runtime-effect.mid).
+        TaskSpawn _ ->
+            Ok 0
+
+        TaskAsk _ _ ->
+            Ok ""
+
+        TaskStdinReady ->
+            Ok False
+
 
 cmdNone : List (Task Never msg)
 cmdNone = []
@@ -342,6 +366,24 @@ taskListDir path =
 taskStat : String -> Task x { size : Int, mode : Int, mtimeMs : Int, isDir : Bool, isFile : Bool }
 taskStat path =
     TaskStat path
+
+
+-- S3 (the F-E seat).  Same note as taskExec: the ADT's per-ctor result
+-- annotations carry the real types, so each body checks against its own
+-- annotation.
+taskSpawn : a -> Task x Int
+taskSpawn plan =
+    TaskSpawn plan
+
+
+taskAsk : Int -> String -> Task x String
+taskAsk pid request =
+    TaskAsk pid request
+
+
+taskStdinReady : Task x Bool
+taskStdinReady =
+    TaskStdinReady
 
 
 subNone : ()

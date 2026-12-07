@@ -7,13 +7,14 @@ the corpus environment held in its MODEL.
 TWO WAYS IN, one answer. The answer is always ONE JSON array of LSP diagnostics
 (LspCheck.diagnostics), stripped of framing:
 
-1. PER REQUEST — the landed S1 front end's contract (tools/lsp/Lsp.elm's
-   `checkRun`): `<this program> <document path>`, the array on stdout, exit. One
-   `Io.exec` per request (there is no spawn-with-a-pipe seat, the plan's F-E), so
-   the S1 client points `OSIER_LSP_MOCK` at tools/lsp/check-server, which is the
+1. PER REQUEST — the S1 front end's original contract: `<this program>
+   <document path>`, the array on stdout, exit. One `Io.exec` per request, so the
+   client points `OSIER_LSP_MOCK` at tools/lsp/check-server, which is the
    launcher this mode needs (the by-name driver's entry argument, AOTRUN_ARGV=1,
    and the model line stripped — see that script). THE COST IS THE FINDING: this
-   mode pays the corpus check per invocation (~40 s MEASURED).
+   mode pays the corpus check per invocation (~40 s MEASURED), and S3's seat
+   (Io.spawn/Io.ask, the F-E gap closed in osier-compiler/runtime-effect.mid) is
+   what let the front end stop using it: mode 2 below is now the default.
 
 2. AS A SESSION — the plan's S2 shape: one process, one request line per answer.
    `Q<path>` in, the array + newline out; an empty line is end-of-stream (the

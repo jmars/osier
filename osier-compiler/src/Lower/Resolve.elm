@@ -485,6 +485,9 @@ platformTable =
     , ( "Io.quit", "Runtime.taskQuit" )
     , ( "Io.listDir", "Runtime.taskListDir" )
     , ( "Io.stat", "Runtime.taskStat" )
+    , ( "Io.spawn", "Runtime.taskSpawn" )
+    , ( "Io.ask", "Runtime.taskAsk" )
+    , ( "Io.stdinReady", "Runtime.taskStdinReady" )
 
     , ( "Plan.str", "Runtime.tStr" )
     , ( "Plan.num", "Runtime.tNum" )

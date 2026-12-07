@@ -381,23 +381,22 @@ checks rt rawMidText =
       -- load of runtime.mid).  If test-run.js (or run.js) ever stops reading
       -- the file, the flag text is empty, `Rt.load` would parse nothing, and
       -- every `rtProgram`-derived row could pass VACUOUSLY over an empty
-      -- program.  This row pins the full surface program (388 defuns — the
+      -- program.  This row pins the full surface program (399 defuns — 388 on main f9cb8c7 plus S3's eleven; the
       -- MEASURED `defun` count of `spliceArm 64`'s text: 406 `defun` lines in
       -- runtime.mid + runtime-literals.mid (324 + 82) minus the 18 inside QBE_W32-ONLY
       -- regions; GC U4/PART A added the 406th, the region seat `Rt.gcInitJs`),
       -- so an empty or truncated load turns it RED, loudly, before any vacuous
       -- row can.
-      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 388 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE. MEASURED (w679, the dual-string tree): 405 `defun` lines in the file, 18 of them inside QBE_W32-ONLY regions, so the width-64 splice parses 405 - 18 = 387; the pre-dual-string file had 402 (402 - 18 = 384), so the 384 -> 387 step is exactly those three. The `405 - 21` arithmetic is wrong as an explanation — the W32-only defun count is 18, not 21."
+      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program — the WORD arm's 399 defuns, which is the number of `defun` declarations in `spliceArm True 64`'s text (re-derivable: it is the whole file minus the W32-only regions and the markers; do NOT read the 387 as a pasted expected value, it is the file's own count). THIS is the row that makes every other census row's green mean something: if the file is not read, the flag text is empty, `Rt.loadArm` parses nothing and a `rtProgram`-derived row would pass VACUOUSLY over an empty program, so an empty or truncated load turns this RED, loudly, before any vacuous row can. HISTORY: it pinned 367 while the suite's base was the VAL arm's splice; that arm and its defuns went with VAL-REMOVAL 0.3, and the 16-defun difference is the val/wordval twins it carried. 383 -> 384 is U5a (w650, cnc/wt/w656): the static partial-application unit added `Rt.applyStatic` to runtime.mid, and this row counts the FILE, so the file's own count moved with it. 384 -> 387 is DUAL-STRING (w666): runtime.mid gained the code-point seats `Rt.cp-length` / `Rt.cp-index` / `Rt.cp-slice` (three `defun` declarations), and this row counts the FILE. MEASURED (w679, the dual-string tree): 405 `defun` lines in the file, 18 of them inside QBE_W32-ONLY regions, so the width-64 splice parses 405 - 18 = 387; the pre-dual-string file had 402 (402 - 18 = 384), so the 384 -> 387 step is exactly those three. The `405 - 21` arithmetic is wrong as an explanation — the W32-only defun count is 18, not 21."
     (\() ->
         (case rt.parsedSource of
             Ok ast ->
-                List.length ast == 388
+                List.length ast == 399
 
             Err _ ->
                 False
         ))
-    
-    
+
     -- ===== S3 (mid-c modules): THE RUNTIME AS PARTS =====
     -- One module `Rt` in N files: each part is spliced for the width and parsed
     -- on its OWN, the parts are UNIONED into the module-level judgments, and
@@ -3534,7 +3533,7 @@ checks rt rawMidText =
     -- WOULD FAIL: a second defun leaving `allocating` (any of the three
     -- assertions moves), the assert ceasing to be what moves these keys, or a
     -- classifier edit that declassifies anything else.
-    , check "THE WORD ARM'S `allocating` SET IS 309, ITS `QBE_NOMKASSERT` TWIN IS 341, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below. GC U4c RE-PIN (w735): the twin reads 342 and the diff is 32 names because `Rt.gcClearClasses` left the twin's set — w730's loop removed the ONLY expression that put it there (`mknum!(iW + 1)`, an assert the hatch rewrites to a box); the assert arm is UNCHANGED at 310, no allocating site lost a box, and the defun makes no call at all, so frame-free is correct. MEASURED A/B: pre-U4c body -> 310/343 + the 33 names. CLOSURE-FILL HOIST RE-PIN (w748): 309/341 with the SAME 32 names — `Rt.closureFill` left BOTH sides, because w745's loop deleted the recursive call that carried the two `mknum(<computed word>)` boxed-int args (`return mknil` is not a boxing seat: `wordMkAllocSeat tagNil` is `Nothing`), so the two SIZES catch what the diff cannot and the REVERSE diff is EMPTY; MEASURED A/B: pre-hoist body -> 310/342 + the same 32 "
+    , check "THE WORD ARM'S `allocating` SET IS 320, ITS `QBE_NOMKASSERT` TWIN IS 352, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys. RE-PINNED on main 49e93df: the sizes were 307/339 (they were 318/350), and DUAL STRING moved them to 310/342 (the three code-point seats join — see the comment above). The -11 on EACH side moved together and the 32-NAME DIFF BELOW IS UNCHANGED, so the assert still moves exactly the same keys; the sizes moved because the libc sweep (w649) retargeted seat bodies to `rawcall memcpy/strcmp/...`, and a RawCallRaw is never a safepoint, so those bodies left `allocating`. WHICH eleven they are is NOT re-derived here (that needs the pre-sweep tree); the pinned facts are the two sizes, the unchanged diff, and the per-key membership rows below. GC U4c RE-PIN (w735): the twin reads 342 and the diff is 32 names because `Rt.gcClearClasses` left the twin's set — w730's loop removed the ONLY expression that put it there (`mknum!(iW + 1)`, an assert the hatch rewrites to a box); the assert arm is UNCHANGED at 310, no allocating site lost a box, and the defun makes no call at all, so frame-free is correct. MEASURED A/B: pre-U4c body -> 310/343 + the 33 names. CLOSURE-FILL HOIST RE-PIN (w748): 309/341 with the SAME 32 names — `Rt.closureFill` left BOTH sides, because w745's loop deleted the recursive call that carried the two `mknum(<computed word>)` boxed-int args (`return mknil` is not a boxing seat: `wordMkAllocSeat tagNil` is `Nothing`), so the two SIZES catch what the diff cannot and the REVERSE diff is EMPTY; MEASURED A/B: pre-hoist body -> 310/342 + the same 32 "
 
     (\() ->
         (case
@@ -3543,10 +3542,20 @@ checks rt rawMidText =
             )
          of
             ( Ok assertRt, Ok boxRt ) ->
+                -- S3 (the persistent-child seat) adds ELEVEN defuns to this
+                -- set and to nothing else: each of the eleven calls an
+                -- allocating callee (allocraw/mkstr/hostWriteStr/epProg), so
+                -- the fixed point takes all of them, and the named diff below
+                -- is byte-for-byte unchanged.  MEASURED by the row itself at
+                -- 320/352: main f9cb8c7 reads 309/341 (w745's hoist took
+                -- `Rt.closureFill` out of BOTH sets — w748's pin) and S3's
+                -- eleven put it back on the S3 count, which is 310 + 10 = 320
+                -- rather than w740's own 321 because the base it was measured
+                -- on still had the pre-hoist `Rt.closureFill`.
                 Set.size assertRt.allocating
-                    == 309
+                    == 320
                     && Set.size boxRt.allocating
-                    == 341
+                    == 352
                     && Set.diff boxRt.allocating assertRt.allocating
                     == Set.fromList
                         [ "Rt.allocCons"
@@ -10759,20 +10768,21 @@ checks rt rawMidText =
                       , "Rt.hostClearGo", "Rt.hostCloseFd", "Rt.hostCompleteErr", "Rt.hostCompleteOk"
                       , "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver"
                       , "Rt.hostDieErr", "Rt.hostDirIsDir", "Rt.hostDirRecord", "Rt.hostDispatch"
-                      , "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
+                      , "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEmptyStr", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
                       , "Rt.hostExErrEof", "Rt.hostExErrGrow", "Rt.hostExOutEof", "Rt.hostExOutGrow"
                       , "Rt.hostExecChild", "Rt.hostExecComplete", "Rt.hostExecDrainErr", "Rt.hostExecDrainErrGo"
                       , "Rt.hostExecDrainOut", "Rt.hostExecDrainOutGo", "Rt.hostFlushExpiredSleeps", "Rt.hostInit"
-                      , "Rt.hostIsProgram", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile"
-                      , "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain"
-                      , "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd"
+                      , "Rt.hostIsProgram", "Rt.hostKidChild", "Rt.hostKidFind", "Rt.hostKidFree", "Rt.hostKidShutdown"
+                      , "Rt.hostKidShutdownGo", "Rt.hostLeafAsk", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile"
+                      , "Rt.hostLeafSpawn", "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain"
+                      , "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd", "Rt.hostPollRevent"
                       , "Rt.hostPollTimeout", "Rt.hostPushFrame", "Rt.hostReadFileComplete", "Rt.hostReadFileDrain"
-                      , "Rt.hostReadLine", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking"
+                      , "Rt.hostReadLine", "Rt.hostReadLineFd", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking"
                       , "Rt.hostReapChildren", "Rt.hostReapGo", "Rt.hostRebuildPollGo", "Rt.hostRebuildPollfds"
                       , "Rt.hostRegisterChild", "Rt.hostRfGrow", "Rt.hostRun", "Rt.hostRunLoop"
                       , "Rt.hostRunnableScan", "Rt.hostSetNonblocking", "Rt.hostSingleCommandArgv", "Rt.hostSleepComplete"
                       , "Rt.hostSleepScan", "Rt.hostSpawn", "Rt.hostSpawnAt", "Rt.hostSpawnFind"
-                      , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll"
+                      , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStdinReady", "Rt.hostStep", "Rt.hostStepAll"
                       , "Rt.hostStepAllGo", "Rt.hostStepGo", "Rt.hostWriteAll", "Rt.hostWriteFileLeaf"
                       , "Rt.hostWriteStr", "Rt.intBytesEq", "Rt.intFindGo", "Rt.intGrow"
                       , "Rt.intInsert", "Rt.intInsertAt", "Rt.intInsertGo", "Rt.intPairsCopy"
@@ -10883,7 +10893,7 @@ checks rt rawMidText =
     -- is now the append below; the loud Err moved to the key-agreement walk
     -- (row C), which is the collision/rename class the orphan check guarded.
     , check
-        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-seventy-eight appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units = 174, plus DUAL STRING's three code-point seats = 177, plus GC U4/PART A's one region seat Rt.gcInitJs = 178 — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set. DUAL STRING added THREE appended keys — Rt.cp-length/Rt.cp-index/Rt.cp-slice (the code-point seats have no DSL position) — 174 -> 177, MEASURED (w679) on all 8 flag combos: 177 appended, 204 DSL union keys, 381 spliced keys"
+        "T25 splice identity (the byte-identity precondition the corpus proves at the byte level): the empty surface splices to the DSL list UNCHANGED, and with the SHIPPED surface exactly the one-hundred-and-eighty-nine appended keys (measured on main 49e93df: 157 keys the row pinned + 17 added by the landed units = 174, plus DUAL STRING's three code-point seats = 177, plus GC U4/PART A's one region seat Rt.gcInitJs = 178, plus S3's persistent-child seat's eleven defuns (Rt.hostKidFree/hostKidFind/hostKidChild/hostLeafSpawn/hostEmptyStr/hostLeafAsk/hostStdinReady/hostPollRevent/hostKidShutdownGo/hostKidShutdown/hostReadLineFd) = 189 — Rt.allocCons/allocFloat/allocKind/allocRecord/allocSym (the allocation seats), Rt.applyStatic (U5a), Rt.boxInt, the seven census seats censBump/censDump/censInit/censKind/censSeat/censSeatLine/censTick (apply-census U0), Rt.kindHdr, Rt.mkStream, Rt.recEqGo) (U3b removed THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo) (ZIGHOST Z1 added its eight root-registry defuns, Z4a its eight float-text defuns, Z4b its eight printer defuns, Z5 its boot pair) (the twenty stage-6 ABI keys + the fifty-three host defuns of stages 7A/7B/7C + stage 7 O3-fix's Rt.applyPartGo + O5's five string-stream registry defuns + O5 seat 2's nine intern-table defuns + O5 seat 3's Rt.valScanGo + O5 seat 4b's twelve entry-arg-parser/*argv* defuns) (Rt.apply, Rt.apply-tail, Rt.applyGo, Rt.applyTailGo, Rt.bounce, Rt.bounceGo, Rt.cStrEq, Rt.cStrEqGo, Rt.callArity, Rt.copyWords, Rt.copyWordsGo, Rt.die, Rt.frame-enter, Rt.frame-leave, Rt.frameBlock, Rt.halt, Rt.main, Rt.metaGo, Rt.parseArgsGo, Rt.tail-known) are appended — for all 8 flag combos the spliced program's key ORDER is the DSL union list's ++ the sorted append set. DUAL STRING added THREE appended keys — Rt.cp-length/Rt.cp-index/Rt.cp-slice (the code-point seats have no DSL position) — 174 -> 177, MEASURED (w679) on all 8 flag combos: 177 appended, 204 DSL union keys, 381 spliced keys"
     (\() ->
         (let
             d0 k =
@@ -10925,20 +10935,21 @@ checks rt rawMidText =
                                                  , "Rt.hostClearGo", "Rt.hostCloseFd", "Rt.hostCompleteErr", "Rt.hostCompleteOk"
                                                  , "Rt.hostCompleteReady", "Rt.hostCompleteReadyGo", "Rt.hostDeactivate", "Rt.hostDeliver"
                                                  , "Rt.hostDieErr", "Rt.hostDirIsDir", "Rt.hostDirRecord", "Rt.hostDispatch"
-                                                 , "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
+                                                 , "Rt.hostDrainReady", "Rt.hostDrainReadyGo", "Rt.hostEmptyStr", "Rt.hostEpCbuf", "Rt.hostEpFreePlan"
                                                  , "Rt.hostExErrEof", "Rt.hostExErrGrow", "Rt.hostExOutEof", "Rt.hostExOutGrow"
                                                  , "Rt.hostExecChild", "Rt.hostExecComplete", "Rt.hostExecDrainErr", "Rt.hostExecDrainErrGo"
                                                  , "Rt.hostExecDrainOut", "Rt.hostExecDrainOutGo", "Rt.hostFlushExpiredSleeps", "Rt.hostInit"
-                                                 , "Rt.hostIsProgram", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile"
-                                                 , "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain"
-                                                 , "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd"
+                                                 , "Rt.hostIsProgram", "Rt.hostKidChild", "Rt.hostKidFind", "Rt.hostKidFree", "Rt.hostKidShutdown"
+                                                 , "Rt.hostKidShutdownGo", "Rt.hostLeafAsk", "Rt.hostLeafExec", "Rt.hostLeafListDir", "Rt.hostLeafReadFile"
+                                                 , "Rt.hostLeafSpawn", "Rt.hostLeafStat", "Rt.hostLineGrow", "Rt.hostListDirChunk", "Rt.hostListDirDrain"
+                                                 , "Rt.hostNearestSleep", "Rt.hostNowMs", "Rt.hostPollEntry", "Rt.hostPollFd", "Rt.hostPollRevent"
                                                  , "Rt.hostPollTimeout", "Rt.hostPushFrame", "Rt.hostReadFileComplete", "Rt.hostReadFileDrain"
-                                                 , "Rt.hostReadLine", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking"
+                                                 , "Rt.hostReadLine", "Rt.hostReadLineFd", "Rt.hostReadLineLoop", "Rt.hostReapBlockGo", "Rt.hostReapBlocking"
                                                  , "Rt.hostReapChildren", "Rt.hostReapGo", "Rt.hostRebuildPollGo", "Rt.hostRebuildPollfds"
                                                  , "Rt.hostRegisterChild", "Rt.hostRfGrow", "Rt.hostRun", "Rt.hostRunLoop"
                                                  , "Rt.hostRunnableScan", "Rt.hostSetNonblocking", "Rt.hostSingleCommandArgv", "Rt.hostSleepComplete"
                                                  , "Rt.hostSleepScan", "Rt.hostSpawn", "Rt.hostSpawnAt", "Rt.hostSpawnFind"
-                                                 , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll"
+                                                 , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStdinReady", "Rt.hostStep", "Rt.hostStepAll"
                                                  , "Rt.hostStepAllGo", "Rt.hostStepGo", "Rt.hostWriteAll", "Rt.hostWriteFileLeaf"
                                                  , "Rt.hostWriteStr", "Rt.intBytesEq", "Rt.intFindGo", "Rt.intGrow"
                                                  , "Rt.intInsert", "Rt.intInsertAt", "Rt.intInsertGo", "Rt.intPairsCopy"
@@ -18024,12 +18035,12 @@ spliceRegionOut src =
     String.join "\n" (List.reverse (Tuple.second (List.foldl step ( False, [] ) (String.lines src))))
 
 
-{-| The host's 82 REACHABLE defun keys — the enumeration `Rt.hostSeeds` must
+{-| The host's 92 REACHABLE defun keys — the enumeration `Rt.hostSeeds` must
 close over.  (27 from stage 7A + stage 7B's 12 leaf/deadline defuns + stage 7C's
 14 fd-table/poll defuns + stage 7D's 23 exec defuns + stage 7E's 7 dir/stat
 defuns, MINUS `Rt.hostDieUnported`: 7E implemented the last two Task ctors and
-DELETED that seat, so the count is 76 - 1 + 7 = 82.)
-
+DELETED that seat, so the count is 76 - 1 + 7 = 82, and S3's eleven (the ten
+persistent-child seats + `Rt.hostReadLineFd`) take it to 82 + 10 = 92.)
 `Rt.hostSetNonblocking` JOINS the list in stage 7D: 7C declared it uncalled (the
 readFile leaf asks `openat` for O_NONBLOCK itself) and left it out for exactly
 that reason — the row below is an EQUALITY, so an uncalled seat is RED.  7D's
@@ -18120,6 +18131,20 @@ hostDefunKeys =
     , "Rt.hostDirRecord"
     , "Rt.hostLeafStat"
     , "Rt.hostStatRecord"
+      -- S3 persistent-child seat (the F-E gap): ten new seats plus the
+      -- fd-parameterised reader `Rt.hostReadLine` now delegates to.  The row
+      -- above is the closure EQUALITY, so an S3 defun with no `rtDeps` edge is RED.
+    , "Rt.hostReadLineFd"
+    , "Rt.hostKidFree"
+    , "Rt.hostKidFind"
+    , "Rt.hostKidChild"
+    , "Rt.hostLeafSpawn"
+    , "Rt.hostEmptyStr"
+    , "Rt.hostLeafAsk"
+    , "Rt.hostStdinReady"
+    , "Rt.hostPollRevent"
+    , "Rt.hostKidShutdownGo"
+    , "Rt.hostKidShutdown"
     ]
 
 
