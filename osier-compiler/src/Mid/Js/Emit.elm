@@ -784,10 +784,26 @@ altIds alt =
 
 
 {-| The frame's binder -> slot map, and the slot count is the list's length.
+
+THE PAIR IS `(id, slot)`, NOT `Tuple.pair`'s `(slot, id)` — and that direction
+is the whole of GC U4c's recycled-slot defect.  `mirror` looks a binder UP by
+its id (`Dict.get binder.id ctx.slotOf`) and expects a SLOT back, so the map
+has to be keyed by id; `List.indexedMap Tuple.pair ids` keys it by POSITION, and
+the two readings agree only for a defun whose binder ids are `0..n-1` in order.
+A LIFTED LAMBDA's ids start where the enclosing defun left off (`1..6` for
+`Dict_fromList`'s `g`), so the transposed map answered `id + 1` — the binder was
+mirrored into the NEXT binder's slot, the last one fell off the map entirely
+(`ABSENT`, so that binder was never mirrored at all), and a mirror at the last
+id wrote PAST the frame into the following frame's header.
+
+MEASURED (dictbasic's `$Dict_fromList` lambda, a temporary `/* MAP … */`
+comment in `mirror`): `k=6`, map `0>1,1>2,2>3,3>4,4>5,5>6` — i.e. six slots
+numbered 1..6 with slot 0 unused and slot 6 out of frame.  14 mirrors across
+dictbasic's frames landed out of frame before this line changed.
 -}
 slotMap : List Int -> ( Dict Int Int, Int )
 slotMap ids =
-    ( Dict.fromList (List.indexedMap Tuple.pair ids), List.length ids )
+    ( Dict.fromList (List.indexedMap (\i id -> ( id, i )) ids), List.length ids )
 
 
 {-| The frame's prologue: bump a block, publish it as the chain's head, and
@@ -3237,6 +3253,18 @@ frameText layout =
         , "  v.setInt32(base + 12, 0, true);"
         , "  v.setInt32($frHeadAt(), base, true);"
         , "  v.setInt32($frHeadAt() + 4, 0, true);"
+        , "  // GC U4c: THE SLOTS ARE ZEROED AT PUSH, as the MODULE side already does"
+        , "  // (`Mid.Wasm.Emit`'s `framePushBytes` emits one `frameSlotStore i 0` per"
+        , "  // slot).  The region is LIFO — `$rtPop` restores `$frCur` — so a frame is"
+        , "  // re-issued at the SAME address on the next activation, and a slot this"
+        , "  // activation never writes (a binder in a branch that was not taken) would"
+        , "  // otherwise still hold the PREVIOUS activation's word.  The walk scans"
+        , "  // `live` slots, so that word is offered as a root: MEASURED, it is a"
+        , "  // pointer to a block a later sweep freed, and `Rt.gcMarkPtr`'s FREED arm"
+        , "  // dies on it (dictbasic's first VERIFY at collect 30 named a slot at"
+        , "  // `fr_base + 516`; with the zeroing the same run reaches collect 298)."
+        , "  // ZERO IS THE SAFE WORD: it is a fixnum, which `gcMarkValue` ignores."
+        , "  for (var $z = 0; $z < $k; $z = $z + 1) { v.setInt32(base + 24 + 4 * $z, 0, true); }"
         , "  $frSp.push($fr, $frCur);"
         , "  $fr = base;"
         , "  $frCur = end;"
