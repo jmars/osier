@@ -1,0 +1,1252 @@
+// ==================== GC U4/PART A: THE JS LANE'S REGION SEAT ====================
+// `Rt.gcInitJs` is the js/wasm lane's `Rt.gcInit`.  `Mid.Wasm.Emit` replaces
+// `Rt.gcInit` with a one-instruction thunk that calls THIS defun (the emitter's
+// `synthesizedKeys` stop is what keeps the body above — and its `mmap` — out of
+// an artifact), and nothing on the native lane reaches it: `Rt.gcInit`'s own
+// text is what the native lane runs, `Mid.WasmModule.bootSeeds` is the only
+// seed, and it is the wasm host's boot that carries it.
+//
+// WHAT IT DOES, AND WHY THERE IS NO ARITHMETIC: the wasm emitter owns the
+// region's layout (it is the side that knows `gcBase`, the module's ceiling and
+// therefore the only free space), so it PUBLISHES the numbers as a data segment
+// in the globals block, at words 40..52, and this seat INSTALLS them into the
+// Region.  The agreement is therefore structural rather than duplicated: one
+// derivation (`Mid.Wasm.Emit.gcLayoutFor`), one reader (here), and no way for
+// the two lanes' numbers to drift apart — the native lane never reads these
+// words, and this lane never derives one.
+//
+//   word 40 base        the Region struct's own address (the GC region's base)
+//   word 41 heapStart   the first object body (the struct + tables are below)
+//   word 42 heapEnd     the CURRENT limit; js starts it at the ceiling
+//   word 43 capEnd      the ceiling's end
+//   word 44 classTab    the per-class free-list heads
+//   word 45 bmPtr       the block map (one byte per 32-byte granule)
+//   word 46 markEnd     the mark stack's end (markTop starts at 64)
+//   word 47 rsBase      the remembered set (reserved, never used: no nursery)
+//   word 48 rsEnd
+//   word 49 numClass
+//   word 50 heapBytes   the budget number the ceiling die prints
+//   word 51 frameChain  the MODULE FRAME CHAIN's head word address
+//   word 52 regionSize  base..capEnd (informational; the seat checks capEnd)
+//
+// THE KNOBS, read once here exactly as the native seat reads them:
+// QBE_MIDGC_STATS (glob word 8: one stats line per collect), QBE_MIDGC_VERIFY
+// (region slot 27: the post-sweep invariant walk), OSIER_JS_GC_STRESS (region
+// slot 42: collect at EVERY allocation — the U2/U3 stress harness is now THIS
+// collector's cadence, not a second walker).
+defun Rt.gcInitJs(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word region = wload(glob, 0);
+  if (mkbool(region != 0)) {
+    return mknum!(region);
+  } else {
+    word base = wload(glob, 40);
+    if (mkbool(base == 0)) {
+      call Rt.die(rawstr("qbe-rt: midgc: the js lane has no GC layout published (the emitter's data segment is missing)"));
+      return mknil;
+    } else {
+      word statsKnob = rawcall getenv(rawstr("QBE_MIDGC_STATS"));
+      word verifyKnob = rawcall getenv(rawstr("QBE_MIDGC_VERIFY"));
+      word stressKnob = rawcall getenv(rawstr("OSIER_JS_GC_STRESS"));
+      word capEnd = wload(glob, 43);
+      wstore(glob, 8, statsKnob);
+      *Region r = base;
+      r->magic = 1229211459 + 77 * 1073741824 * 4;
+      r->classTab = wload(glob, 44);
+      r->heapStart = wload(glob, 41);
+      r->cursor = wload(glob, 41);
+      r->heapEnd = capEnd;
+      r->markTop = 64;
+      r->markEnd = wload(glob, 46);
+      r->noreuse = 0;
+      r->heapBytes = wload(glob, 50);
+      r->allocated = 0;
+      r->numClass = wload(glob, 49);
+      r->capEnd = capEnd;
+      r->bmPtr = wload(glob, 45);
+      r->freedN = 0;
+      r->verify = payload((verifyKnob != 0) ? mknum!(1) : mknum!(0), 0);
+      r->frameChain = wload(glob, 51);
+      r->stress = payload((stressKnob != 0) ? mknum!(1) : mknum!(0), 0);
+      r->young = 0;
+      r->youngStart = capEnd;
+      r->youngEnd = capEnd;
+      r->youngCursor = capEnd;
+      r->rsBase = wload(glob, 47);
+      r->rsTop = 0;
+      r->rsEnd = wload(glob, 48);
+      wstore(glob, 0, base);
+      // THE INITIAL HEAP (the plan's `OSIER_JS_GC_MB`, default = the whole
+      // ceiling), read AFTER the region word is published and that ordering is
+      // load-bearing: `Rt.gcEnvNum` is not frame-free at this width (its loop
+      // needs an auto-cell, i.e. an ALLOCATION), and an allocation before the
+      // region word is set re-enters `Rt.gcInit` -> this seat -> the env read
+      // again, forever (MEASURED: the depth guard fired at 2000 frames on
+      // everything, knob or no knob, which is how this ordering was found).
+      // With the word published, a re-entry answers the half-built region and
+      // returns, and the knob then only RAISES the limit below the ceiling.
+      word mbP = rawcall getenv(rawstr("OSIER_JS_GC_MB"));
+      // The env reader has one twin per width (`Rt.gcInit`'s own two spellings):
+      // the 8-byte arm boxes the pointer, the 4-byte arm takes it raw.
+      // >>> QBE_W64-ONLY
+      val mbArgV = call Rt.gcEnvNum(mknum!(mbP), mknum!(0));
+      word mbArg = payload(mbArgV, 0);
+      // <<< QBE_W64-ONLY
+      // >>> QBE_W32-ONLY
+      word mbArg = call Rt.gcEnvNum(mbP, 0);
+      // <<< QBE_W32-ONLY
+      word limByMb = wload(glob, 41) + mbArg * 1048576;
+      word heapEndW = payload((mkbool(mbArg == 0) || mkbool(limByMb > capEnd)) ? mknum!(capEnd) : mknum!(limByMb), 0);
+      r->heapEnd = heapEndW;
+      return mknum!(base);
+    }
+  }
+}
+// <<< THE REGION SEAT
+// THE REGION WITHOUT THE CALL (perf U3).  `Rt.gcInit`'s early exit tests
+// exactly ONE predicate — `wload(rt_glob_addr(), 0) != 0`, the region word —
+// and that word is written exactly once (gcInit's own `wstore(glob, 0, base)`)
+// and cleared by nothing, so fetching it here is the SAME value for one load
+// instead of a call plus a frame and that frame's zeroed block, on every
+// allocation after the first.  The CALL stays on the null path: the region is
+// legitimately absent at boot and in the window before the first allocation
+// (Rt.vecStoreYoung documents the same lazy region — a vecstore can precede
+// it).  Nothing downstream moves: Rt.gcAlloc receives the identical word, so
+// the bump, the class, the collect trigger and the scavenge decision are the
+// same arithmetic on the same input.
+//
+// THE PREDICATE, STATED SO IT CANNOT DRIFT: gcInit's guard is
+//   `if (mkbool(region != 0)) { return mknum(region); } else { ...map... }`
+// — there is no second condition (no flag, no generation, no heap-mode
+// toggle) between "the word is non-null" and "return it".  If that ever gains
+// one, this fast path must carry it too; probe-midgc-guards.sh's stress-preinit
+// arm is the probe that keeps the null path exercised.
+//
+// THE SPELLING IS A DEAD BIND, NOT A SELECT (perf U-P2 alloc-slim).  It used to
+// be `(mkbool(regionW != 0)) ? mknum(regionW) : call Rt.gcInit(..)`, and a
+// select materialises its CONDITION as a Value in a slot, dispatches that
+// Value's tag, runs the taken arm through `mknum` and joins in another slot:
+// ~20 instructions, on EVERY allocation, to choose between a word the caller
+// already holds and a call.  The dead bind below takes the chosen arm's value
+// and continues (gcAlloc's trigger note's idiom) with the CONDITION a bare word
+// compare, so the fast arm is a load, a compare, a branch and the one `mknum`
+// the `val` parameter needs.  The WORD dead bind frameBlock uses is not
+// available here — a `return <word>` in a `-> val` defun is a loud checker
+// reject ("return is word but '-> val' is declared", MEASURED), which is the
+// same class boundary that keeps the seats `val`-returning.  The null arm is
+// the boot window and pays exactly what it did before.
+defun Rt.allocVector(count : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  word countW = payload(count, 0);
+  // A VECTOR BODY IS ZERO AT BIRTH ON BOTH ARMS (handoff vecfill; the WHY is
+  // allocKind's note — this is the second, code-fixed seat, reached by the
+  // `allocvec` prim: `Rt.cons`, the record paths and every user array).
+  //   val arm:  the block is `count` 40-byte Values (gcAlloc's `2 + count +
+  //             4*count*1` words), scanned as Values by the mark and by the
+  //             scavenge drain, so every element cell is zeroed.
+  //   word arm: code 10, `count` body words, one Value word each.
+  // The count is the ELEMENT count on both arms, which is why the byte size
+  // differs and the arithmetic does not.
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 1, this entry point.
+  // The byte figure is the seat's own block — 2 header words + `count` body
+  // words — so it is exact without re-reading gcAlloc's `phys`.
+  val censSeat1 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(1), mknum!((2 + countW) * 8)) : mknil;
+  val body = call Rt.gcAlloc(region, mknum!(10), mknum!(countW));
+  rawcall memset(payload(body, 0), 0, countW * VALBYTES);
+  return body;
+}
+defun Rt.allocRaw(nbytes : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  word nbytesW = payload(nbytes, 0);
+  // THE CELL COUNT IS ceil(bytes / THE VALUE WORD'S BYTES) (VAL-REMOVAL
+  // V1/U1c-2b): the buffer is a VALUE-UNIT body, so at 4 bytes a
+  // `(nbytes + 7) / 8` cell count is HALF the block the bytes need and every
+  // fill runs past the block into the NEXT block's header — MEASURED as the w32
+  // corruption: a garbage class in the sweep (`Rt.gcSweep: mknum!` assert) and
+  // a garbage tag in the mark walk.
+  // >>> QBE_W64-ONLY
+  word bodyWords = (nbytesW + 7) / 8;
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  word bodyWords = (nbytesW + 4 - 1) / 4;
+  // <<< QBE_W32-ONLY
+  // A WORD-ARM BYTE BUFFER IS A STRING CELL WITH ITS BYTES INLINE (perf
+  // word-arm-rawroot item 1).  It used to be a code-1 block of BYTES ONLY,
+  // wrapped by `mkstr` in a SECOND code-1 block holding `[byte pointer, length]`
+  // — and that pointer was the whole problem twice over: the byte block was
+  // reachable ONLY through a body the collector never walks (raw bodies are not
+  // scanned), and the pointer was a RAW WORD held across `mkstr`'s own
+  // allocation, so the bytes could be reclaimed BOTH during construction and at
+  // the first collection afterwards.  MEASURED, silently, rc=0: 154 of 6000
+  // surviving `String.join` strings at QBE_HEAP_MB=1, 5699 at DEFAULT knobs.
+  //
+  // ONE BLOCK, so there is nothing to keep alive: body unit 0 = the byte
+  // pointer, unit 1 = the length (`lenFieldWord`, where every reader already
+  // looks), units 2.. = the bytes.  Unit 0 names the cell's OWN bytes, so it is
+  // written here, once, and re-derived on promotion (Rt.gcScavPtr) — the bytes
+  // cannot outlive or precede their cell because they ARE the cell.
+  //
+  // THE RETURN IS THE BYTE BASE (body + 2 units), NOT the body: every caller of
+  // `allocraw(...)` fills bytes, and `mkstr` tags the block it is handed (the
+  // emitter's `storeWordStringCell`).  A caller that never calls `mkstr` (a
+  // scratch buffer: getenv, the stream registry, glob) simply wastes the two
+  // units and holds a well-formed zero-length string cell.
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 2, this entry point —
+  // the block is `2 + bodyWords` body units plus the 2-word header.
+  val censSeat2 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(2), mknum!((4 + bodyWords) * 8)) : mknil;
+  val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));
+  word cell = payload(cellV, 0);
+  vstore(cell, 0, cell + HDRBYTES);
+  vstore(cell, 1, 0);
+  return mknum!(cell + HDRBYTES);
+}
+// ==================== THE WORD ARM'S ALLOCATION SEATS (VR3c AREA 2) ============
+// On the val arm `allocvec(n)` + the Value's tag word said everything: the cell
+// held n 40-byte Values and the tag named the constructor.  On the word arm the
+// tag is `...001` for every heap object, so the constructor has to be named AT
+// ALLOCATION TIME — it becomes the header's KIND CODE (bits 24..27) and decides
+// the scan bit.  EVERY seat passes a NON-ZERO code on the word arm, because
+// code 0 has exactly one owner (see the KIND-CONTRACT block above: 0 means NO
+// CODE — a val-arm header — and nothing on this arm writes it):
+//
+//   Rt.allocCons(dummy)     a 2-value cons cell: code 4, count 2, 32 B (the
+//                           dummy is not decoration: the lean ABI passes 1..3
+//                           pointer args, so a 0-arity defun cannot be CALLED —
+//                           MEASURED the moment Rt.cons's word-arm twin reached
+//                           it: "rawCall to Rt.allocCons stages arity 0")
+//   Rt.allocKind(code, n)   the general seat: code `code`, n body words/Values
+//   Rt.allocVector(n)       a vector of n Values: code 10
+//   Rt.allocRaw(bytes)      a STRING CELL: code 1, `2 + ceil(bytes/8)` body
+//                           words, and it returns the BYTE BASE (body + 2
+//                           units) — see the seat's own body above
+//
+// WHY allocRaw IS CODE 1 AND NOT 0 (the reviewer's SHOULD-FIX 2): every caller
+// of it — the emitter's string-cell writers and every `allocraw(...)` in this
+// file (substring, concat, argv, read-file, glob) — is building a STRING, so
+// `string 1 raw` is the honest code and code 0 stays free to mean "no code".  A
+// caller that wants a DIFFERENT constructor (a float cell = 12, a prim = 8, a
+// stream = 11) uses allocKind.
+// WHERE A WORD-ARM STRING KEEPS ITS LENGTH IS NOW SETTLED (perf
+// word-arm-rawroot item 1): body unit `lenFieldWord` (= 1), and the BYTES are
+// inline in the same block, so this seat's `count` moved by the two units and
+// the whole two-block shape is gone.  The length is a body word, as the val arm
+// keeps it in payload word 1 — one number, two encodings, no third statement.
+//
+// The body is `2 + count` words in every case (gcAlloc's `total`), so a cons is
+// 4 words and a vector 2 + n — the body-size rule RtLayout.bodyWords states.
+defun Rt.allocCons(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 0, this entry point.
+  // 2 body words + the 2-word header = 32 B, the cons's whole block.
+  val censSeat0 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(0), mknum!(32)) : mknil;
+  return call Rt.gcAlloc(region, mknum!(4), mknum!(2));
+}
+// THE RECORD BLOCK (perf word-arm-records R2).  A word-arm record is ONE
+// code-14 block whose body is `[data_0 .. data_{n-1} | namesBase]`: the field
+// VALUES in canonical order, then ONE raw word — the address of the field-NAMES
+// array.  NAMES LAST IS LOAD-BEARING: it keeps `vecload(vecbody(rec), i)`
+// meaning `data[i]` on BOTH arms, so the emitter's positional read needs no
+// fork.  The price is that the header count is `n + 1`, so EVERY record-length
+// reader must answer `veclen - 1` (see `Rt.pvRec` and `Rt.recEqGo`); a bare
+// `veclen` bound reads the names word as a value and, on a write, runs into the
+// NEXT heap block.
+//
+// THE `+ 1` LIVES HERE, in the seat and in its name's meaning, so no call site
+// can allocate `n` and store `n + 1` words.
+defun Rt.allocRecord(count : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 3, this entry point —
+  // `count + 1` body words (the names word is the `+ 1`) plus the header.
+  val censSeat3 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(3), mknum!((payload(count, 0) + 3) * 8)) : mknil;
+  return call Rt.gcAlloc(region, mknum!(14), mknum!(payload(count, 0) + 1));
+}
+// THE SYMBOL CELL (perf word-arm-records R1).  A word-arm SYMBOL is a code-2
+// block whose body is ONE raw word — the NUL-terminated name's `char*` — so
+// `payload(v, 0)` IS the name (what `symEq`/`pvZ`/`strbyte` walk, unchanged).
+// THERE IS NO LENGTH WORD, and this comment used to claim one (an R1-era
+// description of a two-word `[byte pointer, length]` body that no producer ever
+// built; the R3/R4 review caught the comment and the one producer that had
+// followed it).  A future length reader must walk the bytes — `Rt.cStrLenGo` —
+// exactly as `symEq` does.
+//
+// WHY ITS OWN SEAT AND NOT `allocRaw`: the CODE IS THE CONSTRUCTOR on this arm,
+// and a symbol is code 2 while `allocRaw` is the string's code 1.  A symbol
+// allocated as code 1 would be indistinguishable from a string to `tagis(v, 2)`
+// — the mixed-representation read this arm exists to prevent — so the code
+// cannot be the caller's afterthought.  `count` is the BODY word count (2).
+defun Rt.allocSym(count : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 4, this entry point —
+  // a code-2 block of `count` body words (one: the name's `char*`).
+  val censSeat4 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(4), mknum!((2 + payload(count, 0)) * 8)) : mknil;
+  return call Rt.gcAlloc(region, mknum!(2), mknum!(payload(count, 0)));
+}
+defun Rt.allocKind(code : val, count : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // THE REGION WORD, NO SELECT (perf U-P2 alloc-slim; see Rt.allocVector's note).
+  word rw0 = wload(glob, 0);
+  val region = if (rw0 != 0) {
+    return mknum!(rw0);
+  } else {
+    return call Rt.gcInit(mknum!(0));
+  };
+  word codeW = payload(code, 0);
+  // CODE 0 IS NOT A CONSTRUCTOR (perf VR3c FIX 2): it means NO CODE — a
+  // val-arm header — and it is the one code the word arm's readers will refuse.
+  // A general seat is the only place a caller could still ask for it, so the
+  // refusal lives HERE, loudly, instead of in prose.
+  if (mkbool(codeW == 0)) {
+    call Rt.die(rawstr("qbe-rt: midgc: allocKind(0): code 0 means NO CODE (a val-arm header); every word-arm object names its constructor"));
+    return mknil;
+  }
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 5, this entry point —
+  // the general seat, so its row is EVERY code-carrying allocation and the
+  // nested rows (Rt.con, Rt.absvector, Rt.closureCaps, Rt.closureBody) are the
+  // parts of it that came from those defuns.
+  val censSeat5 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(5), mknum!((2 + payload(count, 0)) * 8)) : mknil;
+  val body = call Rt.gcAlloc(region, code, count);
+  // A CODE-10 BODY IS ZERO AT BIRTH (handoff vecfill).  This seat, not the
+  // caller, because it is the ONE general code-carrying allocation: `Rt.absvector`
+  // (Array.initialize's `vectorMake`), `Rt.con` and `Rt.closure`'s capture
+  // array all arrive here, so a future code-10 birth is covered by construction
+  // rather than by remembering.  WHY IT IS REQUIRED: the collector scans a
+  // code-10 body as Values (`gcScavValue`/`gcDrain`), and an object can be
+  // ROOTED AND SCANNED BEFORE IT IS FILLED — `Array.initialize` roots the
+  // vector as a parameter and fills one cell per step, each after an arbitrary
+  // `fn` that may allocate.  A scavenge in that window promotes the vector with
+  // its unfilled cells holding the previous occupant's words, including a
+  // forwarded young body's POISON 15, and the drain dies ("scavenge read a
+  // POISONED (forwarded young) body", MEASURED on tests/elm-fixtures/vecfill.elm
+  // at n = 1,000,000 and under QBE_HEAP_MB=1/2).  0 is a legal Value word
+  // (immediate tag 0, the collector's own contract), so a zeroed cell is inert
+  // to both walks instead of fatal.  THE COST is one compare on EVERY
+  // allocKind call and one libc memset of `count` words on a code-10 birth;
+  // nothing on the other codes.
+  if (mkbool(codeW != 10)) {
+    return body;
+  } else {
+    // THE ZEROING RUNS OVER THE BODY IN VALUE UNITS (U1c-2b): `count * 8` at 4
+    // bytes would zero TWICE the block and walk into the NEXT block's header.
+    rawcall memset(payload(body, 0), 0, payload(count, 0) * VALBYTES);
+    return body;
+  }
+}
+// ==================== THE GC-HEADER KIND CONTRACT (perf VR3c AREA 1) ============
+// THE DEFINITION IS `Mid/RtLayout.elm`'s "THE GC-HEADER KIND CONTRACT"
+// section.  This block is the runtime's own statement of the same numbers, and
+// TestMain parses the rows below and compares them with RtLayout — a stale
+// duplicate on either side FAILS a test instead of linking cleanly and reading
+// another object's bytes at the wrong offset.
+//
+// Under the word arm EVERY heap object's value tag is `...001`, so WHICH object
+// a pointer names is read from its 2-word GC header, whose fields do not move:
+//
+//   bit 0      mark          set by the marker, cleared by the sweep
+//   bit 1      scan kind     1 = the body is `count` Values, 0 = raw words
+//   bits 2..23 class          the size class (the ladder's own packing)
+//   bits 24..27 KIND CODE     this contract
+//   bit 61     RS            the remembered set
+//   bit 62     FORWARDED     the young space's evacuation mark
+//
+// THE KIND CODE IS THE OBJECT'S VALTAG INTEGER — the same numbering the val arm
+// writes into a Value's tag word — so a word-arm `tagis(v, 4)` is "read the
+// header, compare the code with 4".
+//
+// CODE 0 HAS EXACTLY ONE OWNER: NO CODE.  The val arm writes nothing into bits
+// 24..27, so a header whose code is 0 is a VAL-ARM header, and NO word-arm
+// allocator writes it (allocVector 10, allocCons 4, allocRaw 1, allocKind
+// caller-supplied — see the seats block below; the allocation writers inline
+// `kindHdr`'s arithmetic, so the code is decided at the seat and nowhere else).
+// The refusal itself is a PROMISSORY NOTE, stated as such: no runtime reader
+// tests for code 0 yet, because the only reader that will is the word arm's
+// `tagis`, which is the emitter's (VR3b3).  What IS landed and checkable here
+// is that no word-arm allocator can produce code 0 — that is what makes the
+// future refusal sound rather than aspirational.
+//
+// THE SCAN BIT IS DERIVED FROM THE CODE (Rt.kindHdr below): the codes with
+// Value bodies are cons, lambda, error, vector and record; strings, symbols,
+// prims, streams and float cells have raw bodies.
+//
+// AND THE SCAN BIT IS A PROMISE THE BODY MUST KEEP: **A SCANNED BODY HOLDS ONLY
+// LEGAL VALUES.**  The drain reads the bit and then walks EVERY body word as a
+// Value (`gcScavDrain` -> `gcScavValueArray` -> `gcScavValue`), so a RAW word in
+// a scanned body is not a layout detail, it is a collector input: a word ≡ 7
+// (mod 8) IS the reserved poison tag and the collect reports a forwarded body, a
+// word ≡ 1 (mod 8) is read as a pointer and silently no-op'd.  The one seat that
+// got this wrong is stated at `Rt.closure` (a word-arm closure body stores its
+// two COUNTS as fixnums, `count * 8`, and its five readers divide by 8) —
+// MEASURED there and by `tools/qbe/word-arm-gcchurn/closchurn.elm`.  A new
+// writer into a body of code 4, 6, 9, 10 or 14 must therefore store a Value, or
+// store a fixnum and own its readers' scaling.
+//
+// ==================== CODE 1 CARRIES TWO MEANINGS, AND THE SECOND ONE IS A
+// NAMING LIE THAT IS SOUND (perf names-contract) ====================
+// This is a CONTRACT, not a local choice at one call site, so it is stated here
+// once and pointed at from the site rather than argued there.  `Rt.recAppend`
+// (word arm) builds a record's field-NAMES array — a block of raw `char*` name
+// words — and the only code it can allocate that block under is 1.
+//
+// WHY 1 AND NOT A CODE OF ITS OWN: the rows below are the VALTAG set, and the
+// ValTag numbering has no integer meaning "raw word array".  `allocRaw` cannot
+// stand in — its cell reserves body unit 0 for its own byte self-address and
+// unit 1 for the length, so it cannot BE a word array — `allocSym` is ONE word
+// and is the symbol's code, `allocFloat`/`boxInt` are one word each under their
+// own codes, and `allocKind(0, ..)` is REFUSED by that seat because 0 means NO
+// CODE.  So the choice is a code from the set below or no block at all, and 1
+// is the set's only unscanned code that is not a fixed-shape cell.
+//
+// THE TWO MEANINGS IT NOW CARRIES, and they are not the same object:
+//   1. A STRING CELL — `Rt.allocRaw`'s block: body unit 0 the cell's own byte
+//      self-address, unit 1 the length, the bytes inline from unit 2.
+//   2. A RAW WORD ARRAY — a runtime-built record names block: EVERY body word
+//      is a name pointer.  Nothing reads the two through one accessor; the
+//      only thing they share is this code and, with it, the scan bit.
+//
+// WHY THE REUSE IS SOUND — TWO PROPERTIES, AND BOTH ARE LOAD-BEARING:
+//   a. THE SCAN BIT IS THE ONLY PROPERTY THE COLLECTOR READS.  `gcScavDrain`
+//      dispatches on header bit 1 and on nothing else, and code 1 derives it
+//      RAW (`heapKindScanned`).  Raw is CORRECT for a names array: its words are
+//      static/C-heap name addresses, never Values, so the collector's behaviour
+//      is exactly the behaviour the array needs.
+//   b. NO `tagis` CAN SEE THE BLOCK.  A names block is never in a Value
+//      position: it is reached ONLY through the record's LAST body word, which
+//      holds it TAGGED (`base + 1`), and EVERY reader unmasks with
+//      `nw - (nw & 7)` — the identity on a literal's static `...000` blob, the
+//      untag on the heap block.  The tag is there for the COLLECTOR, not for
+//      dispatch: `gcScavValue` does NOTHING for tag 0, so an untagged base would
+//      be reclaimed and the record left with a dangling names base, SILENTLY.
+//
+// THE TRAP, AND IT IS MEASURED RATHER THAN ARGUED: A SCANNED CODE ON THESE
+// BLOCKS CORRUPTS THEM.  With the block allocated under code 10 the scavenge
+// WALKS every body word as a Value — `gcScavValue` reads a name pointer's low
+// three bits, and a name is not a Value-shaped word — and the record churn
+// SEGFAULTS at QBE_HEAP_MB=1 (perf word-arm-records R4).  The same reason
+// forbids reusing a scanned code for ANY future raw word array, so this is a
+// rule about the SHAPE, not about this one block.
+//
+// THE STANDING INSTRUCTION: A CODE OF ITS OWN IN BITS 24..27 IS THE HONEST FIX,
+// AND A SECOND CONSUMER IS THE TRIGGER.  It is not a local edit: a new code
+// means changing the literal a seat passes to `allocKind`, that literal is in
+// THIS file, and this file is spliced into every corpus program — so every
+// corpus emit moves and `tools/osier-corpus-baseline.ssa.sha256` needs an
+// OWNER-LEVEL re-freeze.  That price is why the lie is confined to three
+// statements in `Rt.recAppend` instead of being paid today.
+// AS OF THIS WRITING THERE IS EXACTLY ONE CONSUMER, so the trigger has NOT
+// fired: this block is the only GC-heap raw word array in the tree.  The
+// neighbours that look like one are not — the emitter's `recnames:` blob is
+// `.data` (no header, no code, a `...000` address), `Rt.intTab`'s table,
+// `Rt.hostInit`'s slot array and `Rt.globalClosure` are C `malloc` (outside the
+// collector's range test), `Rt.allocSym`/`allocFloat`/`boxInt` are ONE raw word
+// under their own codes, and `Rt.mkStream` is a two-word PAIR under code 11 with
+// no array and no mask.  The day a second raw word array appears: add the code
+// and its row BELOW, take the re-freeze to the owner — and do NOT let this
+// block's reuse carry a third meaning.
+//
+// KIND-CONTRACT: shift 24
+// KIND-CONTRACT: mask 15
+// KIND-CONTRACT: string 1 raw
+// KIND-CONTRACT: symbol 2 raw
+// KIND-CONTRACT: cons 4 scanned
+// KIND-CONTRACT: lambda 6 scanned
+// KIND-CONTRACT: prim 8 raw
+// KIND-CONTRACT: error 9 scanned
+// KIND-CONTRACT: vector 10 scanned
+// KIND-CONTRACT: stream 11 raw
+// KIND-CONTRACT: float 12 raw
+// KIND-CONTRACT: bigint 13 raw
+// KIND-CONTRACT: record 14 scanned
+//
+// THE BODY-SIZE RULE IS `2 + count` WORDS.  A body unit is ONE word, so a cons
+// is 2 + 2 = 4 words = 32 B (16 B of 2-word header plus 16 B of body), a
+// vector 2 + n, a string 2 + (bytes+7)/8, a float cell 2 + 1.  The val arm's
+// unit is `1 + 4*kind` words (a 40-byte Value), i.e. the SAME expression with
+// the layout's `valuePayloadWords` folded in — which is why gcAlloc's two
+// spellings below differ by exactly that term and nothing else.
+// THE HEADER WORD, WORD ARM (perf VR3c AREA 2; the arithmetic inlined at the
+// hot writers by perf U-P2 alloc-slim).  `Rt.kindHdr` below is the contract's
+// REFERENCE statement of the number; the allocation path's writers (gcAlloc's
+// young and bump paths, gcAllocGo's free-list pop, gcPromoteAlloc's three)
+// spell the SAME arithmetic inline, because the defun call was a boxed `:val`
+// call — a whole frame per allocation — for a five-compare, two-shift sum.  The
+// cold writers (Rt.boot's three cells, Rt.globalClosure) still call it, so the
+// defun has live callers and its rows stay honest.  EVERY writer stores the
+// SAME word:
+//
+//   bit 1      SCAN KIND  DERIVED from the kind code (the five-code set the
+//                         KIND-CONTRACT block above names) — never carried
+//                         twice, so the two statements cannot drift
+//   bits 2..23 CLASS      the size ladder's packing, unmoved
+//   bits 24..27 KIND CODE the object's ValTag integer
+//
+// `16777216` is 2^24 = Mid/RtLayout.elm's `heapKindShift`; the shift is written
+// as the product of a power of two for the reason this file's other big
+// constants are (the surface's integer literals are exact, but a bare 2^24
+// literal in a SHIFT would hide which layout number it is).
+//
+// A change to that set or to the shift is a change in BOTH places: the defun
+// and the three inlined sites.  TestMain's VR3c AREA 2 row parses the defun
+// (`defun Rt.kindHdr`, its `scan` line and its `return mknum(...)`), which is
+// why the defun is kept as the statement rather than deleted.
+defun Rt.kindHdr(kind : val, cls : val) -> val {
+  word k = payload(kind, 0);
+  word c = payload(cls, 0);
+  word scan = (k == 4) + (k == 6) + (k == 9) + (k == 10) + (k == 14);
+  return mknum(scan * 2 + c * 4 + k * 16777216);
+}
+// ==================== WHAT IS NOT TWINNED YET (VR3c's honest frontier) ==========
+// Every stride this unit owns is twinned: gcAlloc's body size and the six
+// header writers, gcPromoteAlloc, the scavenge copiers and value walks, BOTH
+// vec-store seams (vecStorePlain and vecStoreYoung), the values table and argv,
+// and the frame slots.  THREE stride families are deliberately NOT twinned, and
+// in each case a twin here would be WRONG rather than merely absent — plus one
+// thing that LOOKS like a stride and is not:
+//
+//  1. ~~THE CALL STAGING~~ — PORTED (perf word-arm-closures).  This entry said
+//     the staging buffers (`Rt.stage-apply`'s block, `args + rem * 40`, the
+//     `copyWords(.., rem * 5)` blits) could not be twinned until the argument
+//     ABI flipped, and that VR3d owned the flip.  MEASURED: the ABI half was
+//     ALREADY done — `rt_callN`/`rt_call2r` load each pointer and pass the word
+//     (VR3b2), `RtGeneric`'s prologue stores the incoming word
+//     (`paramWords`), and the closure ENTRY already reads captures at
+//     `valSizeBytes * j`.  So the staging was the whole of what was left, and
+//     a closure could not RUN without it; there is no VR3d, and this unit took
+//     it.  The flip is five sites and one shape guard, each twinned in place.
+//  2. THE EXEC-PLAN / EFFECT-HOST BLOB (`Rt.hostInit`'s
+//     `8 + (33031 * 40) + ...` and every `h + 8 + base * 40`): the slot array's
+//     stride is `sizeof(val)` AS THE .mid FRONT END COMPUTES IT, and
+//     `Mid.RtLang.Check` sizes `val` at 40 bytes under ANY knob (`TVal ->
+//     Ok ( 40, 8 )`, no layout parameter — VR3a's finding; LowerToIr runs
+//     BEFORE Lower).  Twinning the malloc literal while the checker keeps
+//     emitting 40-byte field offsets would produce a blob SMALLER than the
+//     offsets written into it — a silent overrun, not a port.
+//  AND ONE THING THAT IS NOT A STRIDE: the exec-plan DECODE records
+//     (`struct CmdState`, 40 bytes; `struct Redir`, 48 bytes; the `cmdsW`/
+//     `redirsW` arrays and their `i * 40` / `j * 48` indexing).  Those are plain
+//     C records of WORDS and pointers — no `val` field, nothing the
+//     representation sizes — so 40 and 48 there are the STRUCT sizes and must
+//     NOT be twinned.  (The `h + 8 + base * 40` sites in the effect host ARE
+//     Value strides; they are item 2.)
+//
+//  3. THE PRINTER (`Rt.pvV`/`pvS`/`pvRec`/`numText`): it walks values entirely
+//     through the layout-derived prims (`payload`, `payload32`, `vecload`,
+//     `reclen`, `tagis`), so it carries no stride of its own.  Its tag
+//     DISPATCH is still the val arm's, because `tagis` is lowered by the .mid
+//     front end, which bakes the val arm's tag integers under any knob — that
+//     is VR3b3's lane (the surface lane's RawTagIs).
+defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
+  word kindW = payload(kind, 0);
+  word countW = payload(count, 0);
+  *Region regionW = payload(region, 0);
+  word total = 2 + countW;
+  // THE CLASS LADDER AND ITS BYTE SIZE, BRANCHLESS (perf U-P2 alloc-slim).
+  // These were two boxed SELECTS, and each cost the same ~20 instructions on
+  // EVERY allocation: the condition materialised as a Value in a slot, the
+  // taken arm boxed through `mknum`, the join reloaded the slot, and `payload`
+  // re-dispatched the tag to get the word back.  Both arms of each select are
+  // exact arithmetic identities over the SAME predicate, so the select becomes
+  // a mask:
+  //   total <= 4096  ->  cls = (total + 7) >>> 3           (the word ladder)
+  //   total >  4096  ->  cls = 512 + ((total - 1) >>> 12)  (the page ladder)
+  // `total - 4096 + 4095` IS `total - 1`; the low arm answers at most 512 and
+  // the high arm at least 513, so the second select's `cls <= 512` is the FIRST
+  // predicate again — one compare picks both.  Both divisors are powers of
+  // two, so each is a shift — and they are SHIFTS, not `/`: this comment said
+  // "each is a shift" from U-P2 until w631 while the text kept `/`, and the
+  // emit paid for the divergence (`%t =l div` lowers to `cqto` + `idivq`, ~20
+  // cycles of latency on EVERY allocation, twice).  MEASURED on the fib emit
+  // (w631): `div` sites in `q_Rt_x2egcAlloc` 7 -> 4 (this pair gone; the
+  // trigger's `/ 4` became the scaling form below).  The two `/ 1048576`
+  // die-arm prints stay divides; the two `>> 6` block-map offsets below are
+  // shifts since the 64-bit shift lift (W8).
+  // W631 BOUNDED THIS PAIR'S SHIFTS AT 2^32 because Mid lowered a bitwise node
+  // at `w` (2^32 cells is a whole 32768 MB heap, so the two spellings could not
+  // part on any allocation that succeeds).  W8 lifted the shift family to the
+  // word's own class (`=l sar`/`=l shr`), so `>>> 3`/`>>> 12` are exact for
+  // EVERY non-negative word and that bound is no longer needed.  The masked arm
+  // stays for the SELECT's sake, not the shift's.
+  word small = total <= 4096;
+  word clsLo = (total + 7) >>> 3;
+  word clsHi = 512 + ((total - 1) >>> 12);
+  word cls = clsHi + small * (clsLo - clsHi);
+  word physLo = cls * 8;
+  word physHi = (cls - 511) * 4096;
+  word phys = physHi + small * (physLo - physHi);
+  // THE ALLOCATION CENSUS'S ONE BUMP SITE (QBE_ALLOC_CENSUS).  Every seat
+  // funnels through this line before any arm forks, so a nursery bump, a
+  // free-list pop, an old-path bump and a post-collect retry are all charged
+  // exactly once, at the block's PHYSICAL byte size (`phys`, the same number
+  // the collector advances by).  KNOB-OFF COST, MEASURED on the word arm
+  // (fib.ssa's gcAlloc): `mul 8,7` / `add $rt_glob` / `loadl` / `cnel 0` /
+  // `extsw` / `jnz` / the `mknil` store — six instructions and NO call, no
+  // allocation, no dispatch: the table word is 0 in every other run, so the
+  // ternary takes its `mknil` arm.  `rawsym("rt_glob")` (the `rawsym("qbe_meta")`
+  // precedent, :9334) rather than `rawcall rt_glob_addr()` is what keeps the
+  // guard call-free; do not "tidy" it back into the accessor.
+  word censTab = wload(rawsym("rt_glob"), 7);
+  val cens = (censTab != 0) ? call Rt.censBump(mknum!(kindW), mknum!(phys * VALBYTES)) : mknil;
+  // THE HEADER WORD, BUILT ONCE (perf U-P2 alloc-slim): Rt.kindHdr's arithmetic
+  // — the scan-kind sum, the class shift and the code shift — inlined at the
+  // allocation path's header writes, so a fresh header no longer costs a boxed
+  // `:val` CALL (which paid a whole frame: frameBlock, the memset, the root
+  // push, frame-leave) once per allocation.  `Rt.kindHdr` KEEPS its body: it is
+  // the contract's single statement, TestMain parses its rows, and the cold
+  // writers (Rt.boot, Rt.globalClosure) still call it — so this is one spelling
+  // of a number, kept in one file, with the defun as the reference.
+  word scanK = (kindW == 4) + (kindW == 6) + (kindW == 9) + (kindW == 10) + (kindW == 14);
+  word hdrW = scanK * 2 + cls * 4 + kindW * 16777216;
+  word heapBytes = regionW->heapBytes;
+  word allocated = regionW->allocated;
+  regionW->kind = kindW;
+  regionW->count = countW;
+  // THE COLLECT TRIGGER FOLLOWS THE HEAP (unit 4): `limit/4`, where limit is
+  // heapEnd - heapStart.  At init that is exactly heapBytes/4 — the number
+  // every fixture's collect count was measured at — and after a growth it keeps
+  // the same 4-collects-per-heap cadence instead of collecting more often
+  // against a bigger region (a fixed heapBytes/4 would multiply the O(heap)
+  // sweep by the growth factor).
+  // THE TRIGGER, AS A CONDITIONAL VALUE (GC ARC unit 1b).  This site read
+  //   if (over) { collect; allocated = 0; return mknil; } else { return mknil; }
+  // and it worked ONLY because a both-diverging statement `if` is a DEAD BIND
+  // in this language: the lowerer evaluates the chosen arm's value and
+  // CONTINUES (`LowerToIr.elm`'s `thenDiv && elseDiv` arm).  Under the obvious
+  // reading — a `return` exits — that code collects and then RETURNS mknil
+  // WITHOUT ALLOCATING: every allocation that crosses the trigger yields nil,
+  // a silent-wrong answer rather than a crash.
+  //
+  // Neither spelling J7 admits can express "conditionally do something, then
+  // carry on": a both-falling mid-block `if` is REJECTED (Mid has no join) and
+  // a one-sided `if` splices the continuation into its FALSE path, so its then
+  // arm would return.  The language's join-free conditional effect is the
+  // conditional VALUE — the ternary the runtime already uses freely
+  // (Rt.recAppendDataGo's `? vecstore(..) : ..`) — with the effect in one arm
+  // and `mknil` in the other, read back through `payload` for its class.
+  // Rt.collect resets `allocated` itself, so the bound word is discarded.
+  // THE `/ 4` IS GONE TOO, BY SCALING (w631): `allocated > limit / 4` and
+  // `allocated * 4 > limit` are the same predicate over non-negative integers
+  // (allocated > floor(limit/4) iff 4*allocated > limit), and the multiply is
+  // exact where a shift is not — the operand `heapEnd - heapStart` is a BYTE
+  // LIMIT, not a cell count, and at QBE_HEAP_MB=32768 it is 2^35, well past
+  // the 32-bit width Mid's `>>>` works at.  This divide sat on the same
+  // per-allocation path as the class ladder's two and cost the same `idivq`.
+  // GC U4/PART A: THE STRESS CADENCE IS THE COLLECTOR'S OWN.  `stress` (region
+  // slot 42) is nonzero when the js lane's `OSIER_JS_GC_STRESS` armed the run —
+  // the U2/U3 harness asked "does every live Value survive a collect at EVERY
+  // allocation", and it is now this ONE collector that answers it.  The native
+  // lane never sets the word (its region is mmap-zeroed), so the extra compare
+  // is inert there; the collect itself resets `allocated`, so a stress run's
+  // cadence is exactly one collect per allocation and a normal run's is the
+  // budget trigger it always was.
+  word trig = payload((mkbool(regionW->stress != 0) || mkbool(allocated * 4 > (regionW->heapEnd - regionW->heapStart))) ? call Rt.collect(mknum!(0)) : mknil, 0);
+  // >>> QBE_MIDGC_YOUNG-ONLY
+  // THE NURSERY PATH (GC NURSERY unit): when the young space is active, every
+  // request that FITS in it bumps there (never the old free lists — the
+  // nursery is a pure bump allocator, its blocks are never in the block map,
+  // and nothing dead is ever walked).  On fill: ONE scavenge empties it
+  // (every live young object is promoted to old space and every root slot
+  // updated), and the retry then always fits — the request was <= youngBytes
+  // by the dispatch test, and the young space is empty again.  Requests
+  // BIGGER than the young space (and every request in a young-OFF run) fall
+  // through to the old path below, untouched.
+  if (mkbool(regionW->young != 0) && mkbool(phys * VALBYTES <= regionW->youngEnd - regionW->youngStart)) {
+    word yc0 = regionW->youngCursor;
+    if (mkbool(yc0 + phys * VALBYTES > regionW->youngEnd)) {
+      call Rt.gcScavenge(mknum!(0));
+      word yc1 = regionW->youngCursor;
+      vstore(yc1, -2, hdrW);
+      vstore(yc1, -1, countW);
+      regionW->youngCursor = yc1 + phys * VALBYTES;
+      regionW->allocated = regionW->allocated + phys * VALBYTES;
+      return mknum!(yc1);
+    } else {
+      vstore(yc0, -2, hdrW);
+      vstore(yc0, -1, countW);
+      regionW->youngCursor = yc0 + phys * VALBYTES;
+      regionW->allocated = regionW->allocated + phys * VALBYTES;
+      return mknum!(yc0);
+    }
+  }
+  // <<< QBE_MIDGC_YOUNG-ONLY
+  val first = call Rt.gcAllocGo(region, mknum!(cls));
+  word firstW = payload(first, 0);
+  if (mkbool(firstW == 0)) {
+    word cursor = regionW->cursor;
+    word heapEnd = regionW->heapEnd;
+    if (mkbool(cursor + phys * VALBYTES < heapEnd)) {
+      vstore(cursor, -2, hdrW);
+      vstore(cursor, -1, countW);
+      // THE BLOCK MAP IS WRITTEN ON THE BUMP PATH ONLY (GC ARC unit 2): a block
+      // start is a PERMANENT property of the address in a non-moving collector,
+      // so a free-list pop (Rt.gcAllocGo) only flips the byte back to LIVE, and
+      // the sweep flips it to FREED.  One shift and one byte store.
+      bytestore(regionW->bmPtr + (((cursor - regionW->heapStart) >> 3) / VALBYTES), 0, 1);
+      regionW->cursor = cursor + phys * VALBYTES;
+      regionW->allocated = regionW->allocated + phys * VALBYTES;
+      return mknum!(cursor);
+    } else {
+      call Rt.collect(mknum!(0));
+      val retry = call Rt.gcAllocGo(region, mknum!(cls));
+      word retryW = payload(retry, 0);
+      if (mkbool(retryW == 0)) {
+        // GROW (GC ARC unit 4).  Reclamation was tried FIRST and returned
+        // nothing for this class, so the only way to satisfy the request is a
+        // bigger heap.  The step is a DOUBLING of the current limit — the Zig
+        // arm's grow_heap rule (heap.zig:683) — raised to the requested block
+        // when one block needs more than a doubling (the Zig's own
+        // max(2 x heappages, allocated + needed + slack) shape), and CLAMPED to
+        // the ceiling.  Nothing moves: a mark-sweep has no forwarding, so a
+        // bigger limit is just a bigger [heapStart, cursor) frontier, and the
+        // marker's bound (heapEnd) grows with it.
+        word heapStart = regionW->heapStart;
+        word capEnd = regionW->capEnd;
+        word needLim = (cursor + phys * VALBYTES) - heapStart;
+        word lim = heapEnd - heapStart;
+        word dbl = lim * 2;
+        word limUp = payload((dbl < needLim) ? mknum!(needLim) : mknum!(dbl), 0);
+        word capLim = capEnd - heapStart;
+        word limCap = payload((limUp < capLim) ? mknum!(limUp) : mknum!(capLim), 0);
+        word newEnd = heapStart + limCap;
+        // THE GROWTH ITSELF IS A CONDITIONAL VALUE (GC ARC unit 1b): the
+        // store and the stats transcript are a multi-statement effect that
+        // must be followed by the bump below, and this language has no
+        // both-falling mid-block `if` (J7) and no statement-position exit — so
+        // the effect lives in Rt.gcGrow and is invoked from a ternary arm.
+        // The old form relied on the dead-bind landmine exactly like the
+        // trigger above did.
+        word grew = payload((newEnd > heapEnd) ? call Rt.gcGrow(region, mknum!(newEnd)) : mknil, 0);
+        if (mkbool(cursor + phys * VALBYTES < regionW->heapEnd)) {
+          vstore(cursor, -2, hdrW);
+          vstore(cursor, -1, countW);
+          bytestore(regionW->bmPtr + (((cursor - regionW->heapStart) >> 3) / VALBYTES), 0, 1);
+          regionW->cursor = cursor + phys * VALBYTES;
+          regionW->allocated = regionW->allocated + phys * VALBYTES;
+          return mknum!(cursor);
+        } else {
+          // THE CEILING, LOUDLY.  `heapEnd` is the ceiling here (the growth
+          // above clamps to capEnd, so a request the ceiling cannot hold leaves
+          // the limit AT it), and the numbers make the case actionable instead
+          // of a bare "out of memory": raise QBE_MIDGC_MAXMB (or QBE_HEAP_MB,
+          // which raises the ceiling with it).
+          call Rt.gcNumOut(mknum!(rawstr("qbe-rt: midgc: out of memory: heap at its ceiling of ")), mknum!(capLim / 1048576), region);
+          call Rt.gcNumOut(mknum!(rawstr(" MB (initial ")), mknum!(heapBytes / 1048576), region);
+          rawcall write(2, rawstr(" MB)\n"), 5);
+          call Rt.die(rawstr("qbe-rt: midgc: out of memory"));
+          return mknil;
+        }
+      } else {
+        regionW->allocated = regionW->allocated + phys * VALBYTES;
+        return mknum!(retryW);
+      }
+    }
+  } else {
+    regionW->allocated = regionW->allocated + phys * VALBYTES;
+    return mknum!(firstW);
+  }
+}
+// Rt.gcGrow: RAISE the limit and, under QBE_MIDGC_STATS, print the growth
+// line.  Extracted from Rt.gcAlloc by GC ARC unit 1b — a conditional effect
+// that must be followed by more work is inexpressible at a mid-block `if`
+// here (see gcAlloc's trigger note), so it is a DEFUN invoked from a ternary
+// arm.  FRAME-FREE by construction (raw words and the region view only), the
+// same class as every other collector leaf.
+defun Rt.gcGrow(region : val, newEnd : val) -> val {
+  // (VAL-REMOVAL V1/U1c-2b) WIDTH-SHARED.  This body is raw words and the
+  // Region view only — no value cell, no stride — so it is the same text at 8
+  // bytes and at 4, and the W32 die that stood here is GONE.
+  *Region regionW = payload(region, 0);
+  word newEndW = payload(newEnd, 0);
+  word oldEndW = regionW->heapEnd;
+  word heapStart = regionW->heapStart;
+  word capLimW = (regionW->capEnd - heapStart) / 1048576;
+  regionW->heapEnd = newEndW;
+  if (mkbool(wload(rawcall rt_glob_addr(), 8) == 0)) {
+    return mknil;
+  }
+  call Rt.gcNumOut(mknum!(rawstr("midgc: grow ")), mknum!((newEndW - heapStart) / 1048576), region);
+  call Rt.gcNumOut(mknum!(rawstr(" MB (was ")), mknum!((oldEndW - heapStart) / 1048576), region);
+  call Rt.gcNumOut(mknum!(rawstr(" MB, ceiling ")), mknum!(capLimW), region);
+  rawcall write(2, rawstr(" MB)\n"), 5);
+  return mknil;
+}
+defun Rt.gcAllocGo(region : val, cls : val) -> val {
+  *Region regionW = payload(region, 0);
+  word table = regionW->classTab;
+  word clsW = payload(cls, 0);
+  word n = regionW->numClass;
+  if (mkbool(clsW >= n)) {
+    return mknum!(0);
+  } else {
+    // QBE_MIDGC_NOREUSE (GC ARC unit 1b): the sweep still LINKS every freed
+    // block, but nothing ever pops one, so the heap only grows.  A stale
+    // pointer then lands on a block whose word 0 is that link — an in-heap
+    // address, not a value tag — which is the M1 discriminator: corruption
+    // that reuse would hide behind a plausible live object becomes loud.
+    // ONE-SIDED on purpose: this is the `thenDiv && not elseDiv` shape, which
+    // the lowerer splices the continuation into the false path — i.e. it means
+    // what it looks like under BOTH readings of a statement-position `return`
+    // (plan §6.4's landmine needs both branches diverging to bite).
+    if (mkbool(regionW->noreuse != 0)) {
+      return mknum!(0);
+    }
+    word head = wload(table, clsW);
+    if (mkbool(head == 0)) {
+      return mknum!(0);
+    } else {
+      word kind = regionW->kind;
+      word count = regionW->count;
+      // THE FREE-LIST LINK IS BODY WORD 0 (a VALUE unit, not a machine word):
+      // 8 bytes at 64, 4 at QBE_WORDWIDTH=32 — `vload`/`vstore` are the identity
+      // at 8 and the 4-byte access at 4 (VAL-REMOVAL V1/U1c-2b).
+      wstore(table, clsW, vload(head, 0));
+      // THE SAME INLINE HEADER as gcAlloc's (perf U-P2 alloc-slim): this is the
+      // free-list POP, the other per-allocation writer, so leaving the boxed
+      // `Rt.kindHdr` call here would have kept the frame it exists to remove on
+      // every reuse.  Identical arithmetic, and `Rt.kindHdr` remains the
+      // contract's reference statement.
+      word scanK = (kind == 4) + (kind == 6) + (kind == 9) + (kind == 10) + (kind == 14);
+      vstore(head, -2, scanK * 2 + clsW * 4 + kind * 16777216);
+      // THE HEADER IS TWO VALUE WORDS (D6): `storel p-16`/`p-8` at 64,
+      // `storew p-8`/`p-4` at 32 — hence `vstore`, whose emit is the identity at 8.
+      vstore(head, -1, count);
+      // the block start is permanent; only its STATE flips (GC ARC unit 2)
+      bytestore(regionW->bmPtr + (head - regionW->heapStart) / 8 / VALBYTES, 0, 1);
+      return mknum!(head);
+    }
+  }
+}
+defun Rt.collect(dummy : val) -> val {
+  // (VAL-REMOVAL V1/U1c-3d) THE FAIL-CLOSED DIE IS GONE — THE 4-BYTE COLLECT
+  // IS PROVEN.  It stood here from U1c-2b until the last width defect on the
+  // collecting path was found, and the defect was NOT in this body: the
+  // emitter staged a constructor's arguments (and a closure's captures) in a
+  // `val`, i.e. a number Value, and at four bytes a 47-bit stack address does
+  // not fit one, so the staged array was garbage for every capturing closure
+  // and, above 2^28, for every constructor.  `lowerCon`/`lowerClosure` now
+  // stage that array in the C heap, register it with the root registry for its
+  // live window and FREE it (`stageCHeapValues`), which is what the old die
+  // was waiting for.  MEASURED on the shipped bytes: vecfill 1000000 answers
+  // 1783293664 (the 32-bit wrapped sum) at BOTH the default heap and
+  // QBE_HEAP_MB=80, 5 runs of 5 each, 54-58 scavenges and 21-29 full collects
+  // per run, QBE_MIDGC_VERIFY=1 green; closchurn answers 6000/0|6000/0 and
+  // arraystress 7947531, both identical to the 8-byte arm.  The rows in
+  // TestMain that pinned this die were reverted in the same commit.
+  //
+  // (W491) THE "HEAP_MB=80 RESIDUAL" ON THE RECORD (ledger #1042) IS A STALE
+  // EMITTER, AND THE CHECK THAT SETTLES IT IS THE EMITTED PROGRAM.  That row
+  // measured 1/5 at QBE_HEAP_MB=80 against this note's 5/5, and the gap is not
+  // ASLR: it is which `compiler.js` ran.  `runtime.mid` is read from DISK at
+  // compile time, so a compiler.js PREDATING `stageCHeapValues` splices THIS
+  // text (dies gone) with the OLD emitter (stage, no register, no free) — the
+  // one combination that corrupts silently.  MEASURED both sides of that
+  // switch, one fixture, one .mid: with the registration+free removed from
+  // `stageCHeapValues` the w32 vecfill 1000000 is 5/5 green at the default heap
+  // and 1/10 at QBE_HEAP_MB=80 (8 `non-exhaustive case`, 1 SEGV) — the
+  // recorded 1/5 — while a compiler.js built from this tree is 85/85 green at
+  // QBE_HEAP_MB=80.  HOW TO TELL BEFORE BELIEVING A RED: the w32 vecfill .ssa
+  // carries 11 `rootPushValueArray` call sites from a fixed emitter and 6 from
+  // the pre-fix one, and `md5sum compiler.js` must equal a fresh build of the
+  // tree being measured (main's is afadcd27afaa1954da6d3da7ae14ffce at 77e5312).
+  //
+  // THE ONE LIVE HAZARD AT THE SEAT IS CLOSED (W497).  The staged base rides
+  // a number Value, so the box is exact only while the C heap stays below
+  // 2^32 (lowerCon's note); glibc can send that malloc to mmap (~0x7f..) when
+  // the brk arena cannot grow or when MALLOC_MMAP_THRESHOLD_ is lowered, and
+  // MEASURED (W491) `MALLOC_MMAP_THRESHOLD_=1` made the green run SEGV 3/3
+  // with the payload truncated and the collector walking a garbage array.
+  // The bound is now a CHECKED PRECONDITION in two places, both refusing by
+  // name (see `stagedBaseRefusal` in Lower.elm and the entry-block guard in
+  // `Rt.main`'s meta setup): the emitter's staging seat compares the
+  // base against 2^32 before its stores, and the driver's first boxed C-heap
+  // seats (mblk, the strdup'd entry name) are guarded in `Rt.main`'s 4-byte
+  // text.  WHY NOT HERE: this seat is shared with the FRAME registrations,
+  // whose bases are mmap'd above 2^32 on the very runs that must stay green
+  // and are stored 8-byte-EXACT — MEASURED, the same test in
+  // `Rt.rootPushValueArray` dies on the w32 vecfill at both the default heap
+  // and QBE_HEAP_MB=80.
+  word glob = rawcall rt_glob_addr();
+  word regionW = wload(glob, 0);
+  if (mkbool(regionW == 0)) {
+    call Rt.die(rawstr("qbe-rt: midgc: collect before init (no region mapped)"));
+    return mknil;
+  } else {
+    *Region region = regionW;
+    if (mkbool(region->magic == (1229211459 + 77 * 1073741824 * 4))) {
+      rawcall clock_gettime(1, [word](region) + 104);
+      region->markTop = 64;
+      region->marked = 0;
+      region->freedN = 0;
+      // THE BUDGET RESET BELONGS TO THE COLLECT (GC ARC unit 1b): every caller
+      // that collects must also start the trigger's window over, and a caller
+      // reaching the collect through a CONDITIONAL VALUE (gcAlloc's trigger)
+      // has no statement position to reset it in.
+      region->allocated = 0;
+      // >>> QBE_MIDGC_YOUNG-ONLY
+      // THE NURSERY FIRST (GC NURSERY unit): every live young object is
+      // promoted BEFORE the mark walk, so the walk sees only old-space
+      // pointers (no old->young edge can survive a scavenge: the remembered
+      // set walk relocated them all) and the sweep below walks the OLD
+      // frontier alone.  Conditional value, the join-free spelling.
+      word scav = payload((region->young != 0) ? call Rt.gcScavenge(mknum!(0)) : mknil, 0);
+      // <<< QBE_MIDGC_YOUNG-ONLY
+      // >>> QBE_W64-ONLY
+      call Rt.gcMarkRoots(mknum!(0));
+      call Rt.gcMarkValuesTab(mknum!(0));
+      // <<< QBE_W64-ONLY
+      // >>> QBE_W32-ONLY
+      call Rt.gcMarkRoots(0);
+      call Rt.gcMarkValuesTab(0);
+      // <<< QBE_W32-ONLY
+      call Rt.gcDrain(mknum!(0));
+      rawcall clock_gettime(1, [word](region) + 120);
+      call Rt.gcClearClasses(mknum!(0));
+      call Rt.gcSweep(mknum!(region->heapStart));
+      // THE POST-COLLECT VERIFIER (GC ARC unit 2, QBE_MIDGC_VERIFY=1): the
+      // O(heap) invariant walk.  Conditional VALUE, the same join-free spelling
+      // as the trigger above — the effect is in one arm, `mknil` in the other.
+      word ver = payload((region->verify != 0) ? call Rt.gcVerify(mknum!(region->heapStart), mknum!(0)) : mknil, 0);
+      rawcall clock_gettime(1, [word](region) + 136);
+      region->collects = region->collects + 1;
+      region->sweptBytes = region->cursor - region->heapStart;
+      region->markUs = (region->ts1s * 1000000 + region->ts1n / 1000) - (region->ts0s * 1000000 + region->ts0n / 1000);
+      region->sweepUs = (region->ts2s * 1000000 + region->ts2n / 1000) - (region->ts1s * 1000000 + region->ts1n / 1000);
+      if (mkbool(wload(glob, 8) != 0)) {
+        word regW = [word](region);
+        word cN = region->collects;
+        word mN = region->marked;
+        word sN = region->sweptBytes;
+        word mU = region->markUs;
+        word sU = region->sweepUs;
+        call Rt.gcNumOut(mknum!(rawstr("midgc: c=")), mknum!(cN), mknum!(regW));
+        call Rt.gcNumOut(mknum!(rawstr(" mark=")), mknum!(mN), mknum!(regW));
+        call Rt.gcNumOut(mknum!(rawstr(" freed=")), mknum!(region->freedN), mknum!(regW));
+        call Rt.gcNumOut(mknum!(rawstr(" swept=")), mknum!(sN), mknum!(regW));
+        call Rt.gcNumOut(mknum!(rawstr(" markUs=")), mknum!(mU), mknum!(regW));
+        call Rt.gcNumOut(mknum!(rawstr(" sweepUs=")), mknum!(sU), mknum!(regW));
+        rawcall write(2, rawstr("\n"), 1);
+        return mknil;
+      }
+      return mknil;
+    } else {
+      call Rt.die(rawstr("qbe-rt: midgc: collect before init (region not initialised)"));
+      return mknil;
+    }
+  }
+}
+// THE STATS PRINTER (GC-ARC F1) — the INSTRUMENT half of the collector, and
+// the reason it is here rather than in the driver: Rt.main is emitted on BOTH
+// routes, so a print there would move the default route's bytes and the corpus
+// baseline with it.  These two defuns are seeded ONLY under QBE_MIDGC=1.
+//
+// FRAME-FREE, hence printable from inside a collect: digits are written into
+// the region's own scratch with `bytestore` and emitted with the `write`
+// RAW-CALL (alloc-free, no safepoint — the same class as Rt.die's message
+// path).  NOTHING here allocates, so `swept`/`markUs` can be reported from
+// inside the walk without re-entering the collector.
+//
+// Rt.gcNum: the decimal digits of n, RIGHT-ALIGNED so the last digit lands at
+// endP-1; returns the address of the first digit.  Unsigned: every caller
+// passes a count or a monotonic duration.
+defun Rt.gcNum(n : val, endP : val) -> val {
+  word v = payload(n, 0);
+  word q = v / 10;
+  word p = payload(endP, 0);
+  bytestore(p - 1, 0, 48 + (v - q * 10));
+  if (mkbool(q == 0)) {
+    return mknum!(p - 1);
+  }
+  recur(mknum!(q), mknum!(p - 1));
+}
+// Rt.gcNumOut: `label` (a NUL-terminated static) then n, both written to stderr.
+defun Rt.gcNumOut(label : val, n : val, region : val) -> val {
+  word end = payload(region, 0) + 320;
+  val start = call Rt.gcNum(n, mknum!(end));
+  val llen = call Rt.cStrLenGo(mknum!(payload(label, 0)), mknum!(0));
+  rawcall write(2, payload(label, 0), payload(llen, 0));
+  rawcall write(2, payload(start, 0), end - payload(start, 0));
+  return mknil;
+}
+// ==================== THE ALLOCATION CENSUS (word arm only) ================
+// WHAT IT IS FOR: sizing the defunctionalize-v1 and inferred-affine units
+// needs the DYNAMIC share of each object kind in a real workload, not a static
+// call count.  QBE_ALLOC_CENSUS=1 makes a native run count, PER GC KIND CODE,
+// the number and the BYTES of every heap allocation — plus the three dispatch
+// entries (Rt.apply, Rt.apply-tail, Rt.closure) — and print the table on
+// stderr at the process's normal exit.
+//
+// WHY THE WORD ARM ALONE: the val arm is the frozen differential oracle, so its
+// emit must stay byte-identical.  Every line of this unit lives in a
+// QBE_WORDVAL-ONLY region for exactly that reason.
+//
+// THE STORE is ONE malloc'd 256-word C-heap block of raw integers: never
+// scanned (the collector walks the GC heap, not the C heap), never freed, and
+// never holding a Value — the same discipline as Rt.main's own mallocs.  Its
+// slots:
+//
+//   words 0..31  per kind k: 2k = allocations, 2k+1 = bytes (k <= 15)
+//   word 32      total allocations
+//   word 33      total bytes
+//   word 34      Rt.apply entries
+//   word 35      Rt.apply-tail entries
+//   word 36      Rt.closure entries
+//   words 64..95   per SEAT s: allocations (the affine U0 attribution below)
+//   words 96..127  per seat s: bytes
+//   words 128..255 reserved (the block was 64 words; the seat half is why it
+//                  grew to 256 — one malloc, one memset, no second table)
+//
+// THE POINTER LIVES IN GLOB WORD 7, the one slot Mid/RtGc.elm's layout table
+// leaves unclaimed (0 region, 1 frame, 2 no_reuse, 3 values table, 4..6 root
+// registry, 8..11 knobs, 12 tsbuf, 13 no_tail_stage, 14/15 string streams,
+// 16..8207 freelist heads, 8208..8210 intern table); the emitted block always
+// covers it.  Word 7 is 0 in every other run — the block is .bss — so 0 is both
+// "knob off" and the value the knob-off path costs.
+//
+// NOTHING HERE ALLOCATES ON THE GC HEAP, so these are frame-free like the
+// gcNum/gcNumOut pair above and safe to call from the collector's neighbourhood.
+defun Rt.censInit(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // the knob, read ONCE per process (gcInit calls this AFTER it publishes the
+  // region word, so no allocation can reach the census before the table exists
+  // and no second gcInit can allocate a second table).
+  word knob = rawcall getenv(rawstr("QBE_ALLOC_CENSUS"));
+  if (mkbool(knob == 0)) {
+    return mknil;
+  } else {
+    word tab = rawcall malloc(2048);
+    rawcall memset(tab, 0, 2048);
+    wstore(glob, 7, tab);
+    return mknil;
+  }
+}
+// Rt.censBump: charge ONE allocation of `bytes` bytes to kind `kind`.  `val`
+// parameters, NOT `word`: MEASURED, a raw word binder passed as a call
+// argument in a value position is a hard lowerer reject ("raw word binder read
+// in a VALUE position"), and the caller's arm is a value position.  The price
+// is two `mknum` ops (a shift and an or) — paid ONLY in the arm where the
+// census is on, because the arm is taken only when the table word is nonzero.
+defun Rt.censBump(kind : val, bytes : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    word k = payload(kind, 0) * 2;
+    word b = payload(bytes, 0);
+    wstore(tab, k, wload(tab, k) + 1);
+    wstore(tab, k + 1, wload(tab, k + 1) + b);
+    wstore(tab, 32, wload(tab, 32) + 1);
+    wstore(tab, 33, wload(tab, 33) + b);
+    return mknil;
+  }
+}
+// Rt.censTick: one entry bump for a dispatch slot (34/35/36).
+defun Rt.censTick(slot : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    word i = payload(slot, 0);
+    wstore(tab, i, wload(tab, i) + 1);
+    return mknil;
+  }
+}
+// Rt.censSeat: charge ONE allocation to a STATIC SEAT (affine U0).  A seat is
+// one construction site — an `Rt.alloc*` entry point, or a runtime-internal
+// site that builds an object of its own — and the question this answers is
+// WHICH static site produces the volume a per-kind table only totals.  The
+// count goes to word `64 + id`, the bytes to word `96 + id`.
+//
+// THE TWO BYTE FIGURES ARE NOT THE SAME NUMBER, and the difference is the
+// allocator's class rounding, so read it before subtracting them:
+//   * THIS seat's `bytes` is the object's EXACT size, `(2 + count) * 8` — the
+//     header plus the body, the number the seat itself allocated.
+//   * the PER-KIND figure (`Rt.censBump`, gcAlloc's common path) charges the
+//     block's PHYSICAL size, which is that size rounded up to the class
+//     ladder — 64 B below 4096 body words (`cls = (total + 7) / 8`, `phys =
+//     cls * 8`), 32 KB above it.  MEASURED on biglist: 10000 cons cells are
+//     320,000 exact bytes but 640,000 kind-4 bytes, because a 4-word block is
+//     ONE 8-word class.  So `sum(seat bytes) <= kind bytes`, always, and the
+//     gap is the rounding — never a missing seat.
+//
+// THE SEATS ARE NOT A PARTITION, and the dump says so by construction: a seat
+// that ROUTES through an `Rt.alloc*` entry (Rt.cons -> Rt.allocCons, Rt.con ->
+// Rt.allocKind) is counted in BOTH, so the entry point's row is the total for
+// everything that used it and the internal row is the part that came from
+// there.  Read a nested row as a SUBSET of the entry point it names — and
+// `Rt.allocKind`'s row is the entry point for EVERY code-carrying object, so a
+// difference between it and the internal rows is the seats not sewn
+// individually (MEASURED: biglist's kind-10 allocations are one more than
+// Rt.con + Rt.closureCaps).
+//
+// THE SEAT IDS ARE HAND-ASSIGNED AND PINNED: TestMain parses the rows below
+// (`SEAT-CONTRACT: <id> <name> <kind>`, the KIND-CONTRACT shape) and each
+// tick site's `mknum(<id>)`, so renumbering one without the other is a RED
+// ROW.  `kind` is the GC kind code the seat allocates (`var` for the general
+// seat, whose code is the caller's).
+//
+// SEAT-CONTRACT: 0 Rt.allocCons 4
+// SEAT-CONTRACT: 1 Rt.allocVector 10
+// SEAT-CONTRACT: 2 Rt.allocRaw 1
+// SEAT-CONTRACT: 3 Rt.allocRecord 14
+// SEAT-CONTRACT: 4 Rt.allocSym 2
+// SEAT-CONTRACT: 5 Rt.allocKind var
+// SEAT-CONTRACT: 6 Rt.allocFloat 12
+// SEAT-CONTRACT: 7 Rt.cons 4
+// SEAT-CONTRACT: 8 Rt.@p 4
+// SEAT-CONTRACT: 9 Rt.con 10
+// SEAT-CONTRACT: 10 Rt.absvector 10
+// SEAT-CONTRACT: 11 Rt.closureCaps 10
+// SEAT-CONTRACT: 12 Rt.closureBody 6
+// SEAT-CONTRACT: 13 Rt.boxInt 13
+defun Rt.censSeat(id : val, bytes : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    word i = payload(id, 0);
+    word b = payload(bytes, 0);
+    wstore(tab, 64 + i, wload(tab, 64 + i) + 1);
+    wstore(tab, 96 + i, wload(tab, 96 + i) + b);
+    return mknil;
+  }
+}
+// Rt.censSeatLine: ONE seat's line, and NOTHING when the seat never fired —
+// so a dump lists exactly the seats this run touched and a diff between two
+// runs is one line per mover.  `name` carries the id, the seat's name and its
+// kind code (the row text in censDump), which is what makes the line
+// self-describing without a second static table to index.
+defun Rt.censSeatLine(id : val, name : val, region : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  word i = payload(id, 0);
+  word n = wload(tab, 64 + i);
+  if (mkbool(n == 0)) {
+    return mknil;
+  } else {
+    call Rt.gcNumOut(name, mknum(n), region);
+    call Rt.gcNumOut(mknum(rawstr(" bytes=")), mknum(wload(tab, 96 + i)), region);
+    rawcall write(2, rawstr("\n"), 1);
+    return mknil;
+  }
+}
+// Rt.censKind: ONE kind's line — `name` count, then the byte total.
+defun Rt.censKind(k : val, name : val, region : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  word k2 = payload(k, 0) * 2;
+  call Rt.gcNumOut(name, mknum(wload(tab, k2)), region);
+  call Rt.gcNumOut(mknum(rawstr(" bytes=")), mknum(wload(tab, k2 + 1)), region);
+  rawcall write(2, rawstr("\n"), 1);
+  return mknil;
+}
+// Rt.censDump: the table, one line per kind 1..14 (a used kind and an unused
+// one print the same shape, so a diff between two runs is one line per mover),
+// then the totals, the three dispatch counts and the collector's own counters.
+defun Rt.censDump(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    val region = mknum(wload(glob, 0));
+    *Region regionW = payload(region, 0);
+    call Rt.censKind(mknum(1), mknum(rawstr("alloc-census: kind 1 string count=")), region);
+    call Rt.censKind(mknum(2), mknum(rawstr("alloc-census: kind 2 symbol count=")), region);
+    call Rt.censKind(mknum(4), mknum(rawstr("alloc-census: kind 4 cons count=")), region);
+    call Rt.censKind(mknum(6), mknum(rawstr("alloc-census: kind 6 lambda count=")), region);
+    call Rt.censKind(mknum(8), mknum(rawstr("alloc-census: kind 8 prim count=")), region);
+    call Rt.censKind(mknum(9), mknum(rawstr("alloc-census: kind 9 error count=")), region);
+    call Rt.censKind(mknum(10), mknum(rawstr("alloc-census: kind 10 vector count=")), region);
+    call Rt.censKind(mknum(11), mknum(rawstr("alloc-census: kind 11 stream count=")), region);
+    call Rt.censKind(mknum(12), mknum(rawstr("alloc-census: kind 12 float count=")), region);
+    call Rt.censKind(mknum(13), mknum(rawstr("alloc-census: kind 13 bigint count=")), region);
+    call Rt.censKind(mknum(14), mknum(rawstr("alloc-census: kind 14 record count=")), region);
+    call Rt.gcNumOut(mknum(rawstr("alloc-census: total count=")), mknum(wload(tab, 32)), region);
+    call Rt.gcNumOut(mknum(rawstr(" bytes=")), mknum(wload(tab, 33)), region);
+    rawcall write(2, rawstr("\n"), 1);
+    call Rt.gcNumOut(mknum(rawstr("alloc-census: apply entries=")), mknum(wload(tab, 34)), region);
+    call Rt.gcNumOut(mknum(rawstr(" apply-tail entries=")), mknum(wload(tab, 35)), region);
+    call Rt.gcNumOut(mknum(rawstr(" closure entries=")), mknum(wload(tab, 36)), region);
+    rawcall write(2, rawstr("\n"), 1);
+    // THE SEATS (affine U0): one line per seat that fired, then the collector's
+    // own two.  A nested seat (Rt.cons inside Rt.allocCons) is a SUBSET of the
+    // entry point above it — see Rt.censSeat's note.
+    call Rt.censSeatLine(mknum(0), mknum(rawstr("alloc-census: seat 0 Rt.allocCons(kind 4) count=")), region);
+    call Rt.censSeatLine(mknum(1), mknum(rawstr("alloc-census: seat 1 Rt.allocVector(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(2), mknum(rawstr("alloc-census: seat 2 Rt.allocRaw(kind 1) count=")), region);
+    call Rt.censSeatLine(mknum(3), mknum(rawstr("alloc-census: seat 3 Rt.allocRecord(kind 14) count=")), region);
+    call Rt.censSeatLine(mknum(4), mknum(rawstr("alloc-census: seat 4 Rt.allocSym(kind 2) count=")), region);
+    call Rt.censSeatLine(mknum(5), mknum(rawstr("alloc-census: seat 5 Rt.allocKind(kind var) count=")), region);
+    call Rt.censSeatLine(mknum(6), mknum(rawstr("alloc-census: seat 6 Rt.allocFloat(kind 12) count=")), region);
+    call Rt.censSeatLine(mknum(7), mknum(rawstr("alloc-census: seat 7 Rt.cons(kind 4) count=")), region);
+    call Rt.censSeatLine(mknum(8), mknum(rawstr("alloc-census: seat 8 Rt.@p(kind 4) count=")), region);
+    call Rt.censSeatLine(mknum(9), mknum(rawstr("alloc-census: seat 9 Rt.con(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(10), mknum(rawstr("alloc-census: seat 10 Rt.absvector(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(11), mknum(rawstr("alloc-census: seat 11 Rt.closureCaps(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(12), mknum(rawstr("alloc-census: seat 12 Rt.closureBody(kind 6) count=")), region);
+    call Rt.censSeatLine(mknum(13), mknum(rawstr("alloc-census: seat 13 Rt.boxInt(kind 13) count=")), region);
+    // THE COLLECTOR'S OWN TWO (the same words QBE_MIDGC_STATS reports): the
+    // scavenge count, and the bytes the current collect window has bumped.
+    call Rt.gcNumOut(mknum(rawstr("alloc-census: scavenges=")), mknum(regionW->scavenges), region);
+    call Rt.gcNumOut(mknum(rawstr(" allocated-since-collect=")), mknum(regionW->allocated), region);
+    rawcall write(2, rawstr("\n"), 1);
+    return mknil;
+  }
+}
+// ==================== THE VEC-STORE SEAM (zighost Z2) ====================
+// Lower has ONE RawVecStore arm and it names ONE of these two defuns: the
+// YOUNG barrier when the build carries the nursery, the PLAIN store
+// otherwise.  Before Z2 the writers were two Zig seats
+// (tools/qbe/hostshim.zig rt_vec_store_young / rt_vec_store_plain); they are
+// DELETED, so the seam has one spelling and the Mid heap has one writer.
+// The retired escape route's third spelling (rt_vec_store -> the Zig
+// collector's writeBarrierVectorStore) is dead code on this tree (run.js
+// refuses QBE_MIDGC=0) and goes with the rest of hostshim at Z6.
+//
+// WHY THE STORE IS FIVE WORD STORES, not a struct copy: the DSL's `p[i] = e`
+// on a `*val` IS RawVecStore — i.e. THIS seam — so using it here would be an
+// infinite regress.  A Value is 40 bytes = 5 words (RtLayout.valSizeBytes),
+// the vec index is a VALUE-unit index (Mid.Ir's RawVecStore contract), so the
+// element address is `vec + i * 40` and the store is words 0..4 of it.
+// THE WORD-ARM TWIN (perf VR3c FIX 1 — the reviewer's SHOULD-FIX 1): the element
+// address is `vec + i *` the VALUE WORD's byte count (8, or 4 at
+// QBE_WORDWIDTH=32 — the `VALBYTES` token) and the store is ONE word, because a
+// Value IS one word.  This defun is NOT an edge case: the emitter calls it UNCONDITIONALLY on
+// both record-literal paths (Mid/Qbe/Lower.elm's storeSym) and for every surface
+// `vecstore` in a non-young build, so a 40-byte store here would write past an
+// 8-byte-slotted vector's block on the NORMAL path — the reason it is twinned
+// rather than excused in the frontier list below.
+defun Rt.vecStorePlain(vec : word, i : word, val : word) -> word {
+  word e = vec + i * VALBYTES;
+  vstore(e, 0, vload(val, 0));
+  return 0;
+}

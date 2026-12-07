@@ -30,9 +30,9 @@
 #                            compiled against a runtime with no seats at all
 #
 #   6. a PART absent         (mid-c modules S3) the runtime is a LIST of files:
-#                            part 1 complete and part 2 not there — the LAST
-#                            part is the one a one-path guard cannot see
-#   7. a PART empty          (S3) part 2 truncated to zero bytes
+#                            every part but the LAST present — the last is the
+#                            one a one-path guard cannot see
+#   7. a PART empty          (S3) the LAST part truncated to zero bytes
 #
 # The stat-before-read guards in NativeMain.elm are what turn each into a
 # refusal BY NAME, and this script is the pin that goes red if a guard is
@@ -53,8 +53,8 @@
 #   4. missing manifest src  -- corpus complete, the manifest names a file that
 #                              is not there
 #   5. PART 1 empty          -- corpus complete, part 1 present but 0 bytes
-#   6. PART 2 absent         -- part 1 complete, part 2 not there
-#   7. PART 2 empty          -- part 1 complete, part 2 present but 0 bytes
+#   6. LAST PART absent      -- every other part complete, the last not there
+#   7. LAST PART empty       -- the last part present but 0 bytes
 #
 # For each it asserts: the exact refusal line on STDOUT, the exact `err <msg>`
 # in ./elmc.err, EMPTY stderr, exit 0 (the documented contract), and that the
@@ -133,37 +133,39 @@ expect() { # <label> <want> <got>
   fi
 }
 
-# A corpus root that is PRESENT and readable, minus runtime.mid (and minus
-# runtime.mid's absence when the scenario needs it present — or EMPTY, which is
-# the one absence a stat cannot see).
-# The runtime is a LIST of parts (mid-c modules S3), so a scenario says WHICH
-# part it takes away or truncates: the guard under test must walk every one.
+# THE PARTS, from the driver that declares their ORDER (run.js's
+# RUNTIME_PARTS — the list the other scenarios below also compare against
+# NativeMain.elm's).  Read once here so a re-cut does not need this harness
+# edited: the rows that take a part AWAY name the LAST one, which is the part a
+# one-path guard cannot see.
+PARTS="$(sed -n 's/^const RUNTIME_PARTS = \[\(.*\)\];$/\1/p' "$ROOT/osier-compiler/run.js" | tr -d "'\" ")"
+[ -n "$PARTS" ] || die "could not read RUNTIME_PARTS out of osier-compiler/run.js"
+LAST_PART="${PARTS##*,}"
+
+# A corpus root that is PRESENT and readable, minus the part a scenario takes
+# away or truncates (the one absence a stat cannot see is EMPTY, and the one a
+# one-path guard cannot see is the LAST part).  The runtime is a LIST of parts
+# (mid-c modules S3), so the guard under test must walk every one.
 # `with-runtime` copies them all.
-corpus_root() { # <dir> [with-runtime|empty-first|drop-first|drop-second|empty-second]
+corpus_root() { # <dir> [with-runtime|empty-first|drop-first|drop-last|empty-last]
   mkdir -p "$1/osier-compiler" || die "mkdir $1/osier-compiler"
   ln -s "$ROOT/osier-compiler/src"       "$1/osier-compiler/src"
   ln -s "$ROOT/osier-compiler/core-libs" "$1/osier-compiler/core-libs"
-  local P1="$ROOT/osier-compiler/runtime.mid" P2="$ROOT/osier-compiler/runtime-2.mid"
-  case "${2:-}" in
-    with-runtime)
-      cp "$P1" "$1/osier-compiler/runtime.mid"   || die "cp part 1 into $1"
-      cp "$P2" "$1/osier-compiler/runtime-2.mid" || die "cp part 2 into $1"
-      ;;
-    empty-first)
-      : > "$1/osier-compiler/runtime.mid" || die "truncate part 1 in $1"
-      cp "$P2" "$1/osier-compiler/runtime-2.mid" || die "cp part 2 into $1"
-      ;;
-    drop-first)
-      cp "$P2" "$1/osier-compiler/runtime-2.mid" || die "cp part 2 into $1"
-      ;;
-    drop-second)
-      cp "$P1" "$1/osier-compiler/runtime.mid" || die "cp part 1 into $1"
-      ;;
-    empty-second)
-      cp "$P1" "$1/osier-compiler/runtime.mid" || die "cp part 1 into $1"
-      : > "$1/osier-compiler/runtime-2.mid" || die "truncate part 2 in $1"
-      ;;
-  esac
+  local mode="${2:-}" part dst
+  for part in ${PARTS//,/ }; do
+    case "$mode:$part" in
+      drop-first:runtime.mid|drop-last:"$LAST_PART")
+        continue
+        ;;
+    esac
+    dst="$1/osier-compiler/$part"
+    cp "$ROOT/osier-compiler/$part" "$dst" || die "cp $part into $1"
+    case "$mode:$part" in
+      empty-first:runtime.mid|empty-last:"$LAST_PART")
+        : > "$dst" || die "truncate $part in $1"
+        ;;
+    esac
+  done
 }
 
 scenario() { # <label> <dir> <manifest> <output> <expected message, no prefix>
@@ -196,8 +198,7 @@ scenario() { # <label> <dir> <manifest> <output> <expected message, no prefix>
 #    NativeMain's Elm list: a drifted list is the one divergence the corpus
 #    cannot see (the node lane would emit from one text and the selfhost lane
 #    from another — R1), so it is pinned HERE, as text, before anything builds.
-js_parts="$(sed -n 's/^const RUNTIME_PARTS = \[\(.*\)\];$/\1/p' "$ROOT/osier-compiler/run.js" \
-            | tr -d "' \"" | tr -d ' ') "
+js_parts="$PARTS "
 elm_parts="$(sed -n '/^runtimeParts =$/{n;s/^ *\[\(.*\)\]$/\1/p;}' "$ROOT/osier-compiler/selfhost/NativeMain.elm" \
             | tr -d '"' | tr -d ' ') "
 if [ -z "$js_parts" ] || [ -z "$elm_parts" ]; then
@@ -245,20 +246,22 @@ printf '%s\n' "$ROOT/tools/qbe/word-arm-diff/int7.elm" "-> $D/out.ssa" > "$D/man
 scenario "part 1 empty" "$D" "$D/manifest.txt" "$D/out.ssa" \
          "runtime part is empty: osier-compiler/runtime.mid"
 
-# 6. THE LAST PART IS ABSENT — part 1 is complete.  This is the row a guard
-#    that stats only the FIRST part cannot pass: the runtime loads Ok (half a
-#    runtime) and every group would compile against it and report SUCCESS.
-D="$W/c6"; corpus_root "$D" drop-second
+# 6. THE LAST PART IS ABSENT — every other part is complete.  This is the row a
+#    guard that stats only the FIRST part cannot pass: the runtime loads Ok
+#    (most of a runtime) and every group would compile against it and report
+#    SUCCESS.  THE LIST IS AS LONG AS THE DRIVER SAYS, so a re-cut does not
+#    rotate this row onto a part that is not the last.
+D="$W/c6"; corpus_root "$D" drop-last
 printf '%s\n' "$ROOT/tools/qbe/word-arm-diff/int7.elm" "-> $D/out.ssa" > "$D/manifest.txt"
-scenario "part 2 absent" "$D" "$D/manifest.txt" "$D/out.ssa" \
-         "runtime part not found: osier-compiler/runtime-2.mid"
+scenario "last part absent ($LAST_PART)" "$D" "$D/manifest.txt" "$D/out.ssa" \
+         "runtime part not found: osier-compiler/$LAST_PART"
 
 # 7. THE LAST PART IS EMPTY — the same hole one step further in: the file is
 #    there, so the stat passes, and only the per-part emptiness guard catches it.
-D="$W/c7"; corpus_root "$D" empty-second
+D="$W/c7"; corpus_root "$D" empty-last
 printf '%s\n' "$ROOT/tools/qbe/word-arm-diff/int7.elm" "-> $D/out.ssa" > "$D/manifest.txt"
-scenario "part 2 empty" "$D" "$D/manifest.txt" "$D/out.ssa" \
-         "runtime part is empty: osier-compiler/runtime-2.mid"
+scenario "last part empty ($LAST_PART)" "$D" "$D/manifest.txt" "$D/out.ssa" \
+         "runtime part is empty: osier-compiler/$LAST_PART"
 
 # ---------------------------------------------------------------- verdict ----
 printf 'selfhost refusals: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"

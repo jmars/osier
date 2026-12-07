@@ -98,7 +98,7 @@ const COMPILER_JS = path.join(COMPILER_DIR, 'compiler.js');
 // run.js's RUNTIME_PARTS and NativeMain.elm's runtimeParts (a shell row in
 // tools/qbe/selfhost-refusals.sh compares those two).  A key that hashed part 1
 // only would call two different runtimes the same compile.
-const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid'].map((n) => path.join(COMPILER_DIR, n));
+const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid', 'runtime-3.mid', 'runtime-4.mid', 'runtime-5.mid', 'runtime-6.mid', 'runtime-7.mid', 'runtime-8.mid', 'runtime-9.mid', 'runtime-10.mid'].map((n) => path.join(COMPILER_DIR, n));
 const RUNTIME_MID = RUNTIME_PARTS[0];
 const QBE = path.join(ROOT, 'vendor', 'qbe', 'qbe');
 // CORPUS MODE: the gate OWNS the corpus's group list and the baseline is the

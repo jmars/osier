@@ -1,0 +1,1114 @@
+// ================== THE `Basics` FLOAT KERNEL (16 seats) ==================
+// elm/core's Basics exposes sixteen Math-backed functions and the two
+// constants `e`/`pi`, and every one is a kernel call in real Elm
+// (Elm/Kernel/Basics.js: `_Basics_sqrt = Math.sqrt`, `_Basics_round =
+// Math.round`, ...).  This tree provided NONE of them: the Prelude's
+// `basicsIsNaN` answered a constant `False` and there was no other seat, so a
+// ported module's `sqrt` was an unknown-name error.  These defuns are the
+// kernel's Osier-side half; the Elm half is Prelude.basics*, whose one-line
+// bodies type-check HONESTLY against the prim-wrapper schemes in
+// Type.Builtins (so, unlike basicsToFloat, they need no `trustedBodies`
+// entry), and the wiring is one `impls` row each in Mid.Rt.
+//
+// THE SEMANTICS ARE Basics.js's, NOT "a better C": each body mirrors the JS
+// body it replaces, and where the two differ libm loses:
+//   * `round` is `Math.round`, half toward +Infinity.  libm's round() is half
+//     AWAY from zero, so it answers -1 for `round -0.5` where JS answers -0
+//     (which prints as 0).  The body spells the JS rule in arithmetic:
+//     `f = floor(x)`, then `f + 1` iff `x - f >= 0.5`.  That is exact for
+//     every double (x - floor(x) is a Sterbenz-exact subtraction) and it
+//     keeps the trap input 0.49999999999999994 at 0 — `floor(x + 0.5)` would
+//     answer 1 there, because x + 0.5 rounds UP to 1.0 in binary.
+//   * `logBase base n` is `Math.log(n) / Math.log(base)` — divide the two
+//     logs, never `log(n)/log(base)` routed through libm's log2/pow, and the
+//     argument order is the JS F2's (base first).
+//   * `truncate` truncates TOWARD ZERO, i.e. the `ftoi64` node (an i64: the
+//     Bitwise family's `n | 0` spelling is Rt.toI32's `ftoi32`, a DIFFERENT
+//     node on purpose — ToInt32 wraps at 2^32, Int does not).
+//   * `isNaN`/`isInfinite` are IEEE arithmetic, not libm: `isnan`/`isinf` are
+//     <math.h> MACROS, not symbols, so a rawcall to either cannot link.
+//     `x != x` is NaN's definition; infinity is `x - x != x - x` (inf - inf
+//     is the only non-NaN x with this property) under an `x == x` guard.
+//
+// THE INT FAMILY REFUSES NaN/INFINITY BY NAME.  JS answers NaN from
+// Math.round/floor/ceil/truncate and then USES it as an Int, which prints as
+// "NaN" — a value the Int type cannot hold and every later arithmetic op
+// silently poisons.  That is the wrong-quiet class this runtime removes
+// elsewhere (Rt./'s divzero, Rt.pow's negative exponent), so these four halt
+// through Rt.die with a message naming the function.
+//
+// THE GAP THIS FAMILY USED TO HAVE IS CLOSED (the f64->Int i64 unit).  These
+// four seats once read the f64 -> Int direction through `ftoi32` — the ONE
+// node that existed — so a magnitude past 2^31 landed on INT32_MIN where real
+// Elm's Int (a JS number) keeps going to 2^53.  The wide node now exists
+// (`ftoi64` = RawUn RFToI64 = QBE's `dtosi` at result class `l`: truncate
+// toward zero with no 32-bit narrowing), and these four spell it.  ROUNDING IS
+// NOT A PROPERTY OF THE CONVERSION and never was: `round`/`floor`/`ceiling`
+// round in FLOAT arithmetic first (`floor`/`ceil` rawcalls, and `round`'s
+// exact `x - floor(x) >= 0.5` rule) and reach the conversion on an integral
+// double, where truncate-toward-zero is exact; `truncate` is the only one that
+// leans on the node's own truncation.  `Rt.toI32` KEEPS `ftoi32`: that node's
+// ToInt32 semantics are the Bitwise family's (`n | 0`), not Int's.
+defun Rt.sqrt(a : val) -> val {
+  return mkflt(rawcall sqrt(fload(call Rt.asF(a))));
+}
+defun Rt.log(a : val) -> val {
+  return mkflt(rawcall log(fload(call Rt.asF(a))));
+}
+defun Rt.logBase(base : val, n : val) -> val {
+  return mkflt((rawcall log(fload(call Rt.asF(n)))) f/ (rawcall log(fload(call Rt.asF(base)))));
+}
+defun Rt.sin(a : val) -> val {
+  return mkflt(rawcall sin(fload(call Rt.asF(a))));
+}
+defun Rt.cos(a : val) -> val {
+  return mkflt(rawcall cos(fload(call Rt.asF(a))));
+}
+defun Rt.tan(a : val) -> val {
+  return mkflt(rawcall tan(fload(call Rt.asF(a))));
+}
+defun Rt.asin(a : val) -> val {
+  return mkflt(rawcall asin(fload(call Rt.asF(a))));
+}
+defun Rt.acos(a : val) -> val {
+  return mkflt(rawcall acos(fload(call Rt.asF(a))));
+}
+defun Rt.atan(a : val) -> val {
+  return mkflt(rawcall atan(fload(call Rt.asF(a))));
+}
+defun Rt.atan2(y : val, x : val) -> val {
+  return mkflt(rawcall atan2(fload(call Rt.asF(y)), fload(call Rt.asF(x))));
+}
+defun Rt.round(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: round: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  val f = mkflt(rawcall floor(fload(x)));
+  // 0.5 and 1.0 are spelled as `[float](n)` producers: a FLOAT LITERAL is not
+  // a raw float node, so the lowering refuses one in a float-word position
+  // (MEASURED: "float-word position holds a non-raw expression"), while the
+  // cast of an int literal IS `itof` and 1/2 is exact in binary.
+  if (mkbool((fload(x) f- fload(f)) f>= ([float](1) f/ [float](2)))) {
+    return mknum(ftoi64(fload(f) f+ [float](1)));
+  }
+  return mknum(ftoi64(fload(f)));
+}
+defun Rt.floor(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: floor: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  return mknum(ftoi64(rawcall floor(fload(x))));
+}
+defun Rt.ceiling(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: ceiling: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  return mknum(ftoi64(rawcall ceil(fload(x))));
+}
+defun Rt.truncate(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: truncate: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  return mknum(ftoi64(fload(x)));
+}
+defun Rt.isNaN(a : val) -> val {
+  val x = call Rt.asF(a);
+  return mkbool(fload(x) f!= fload(x));
+}
+defun Rt.isInfinite(a : val) -> val {
+  val x = call Rt.asF(a);
+  return (mkbool(fload(x) f== fload(x)) && mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x))));
+}
+defun Rt.f/(a : val, bb : val) -> val {
+  return mkflt(fload(call Rt.asF(a)) f/ fload(call Rt.asF(bb)));
+}
+// ============= THE COMPARISON FAMILY'S FIXNUM FAST PATH (handoff-rt1-fixnum) ========
+// `Rt.< <= > >=` each open with a fixnum fast path whose block is the slow path's
+// OWN else expression:
+//
+//   if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
+//     return mkbool(payload(a, 0) < payload(bb, 0));
+//   }
+//
+// WHY THAT IS SOUND.  The guard answers TRUE only when both operands are NUMBERS
+// (`numIsFast(v)` is `tagis(v, 0)`, the numeric predicate: the word arm's fixnum
+// OR its code-13 boxed Int; the val arm's tag-word 0), and the block then
+// evaluates EXACTLY the expression the slow path's else arm evaluates for those
+// same operands — no new boxing rule, no new unbox, the same `mkbool`.  So every
+// fixnum answer is IDENTICAL by construction, and the float, string, nil and NaN
+// arms are UNTOUCHED: the guard declines them and the body below runs verbatim.
+//
+// WHY THE GUARD IS STILL BOXED, MEASURED RATHER THAN PREFERRED
+// (handoff-rt2-fixnumis).  A word guard needs no mkbool: `&` is the DSL's WORD
+// and (WBitAnd) and a word producer is a legal `if` condition (Check's J1), so
+// `if (numIsFast(a) & numIsFast(bb))` emits 11 fewer IL ops.  IT IS SLOWER, and
+// the reason is QBE's allocator, not the op count: `&` makes the first operand's
+// tag test result LIVE ACROSS the second operand's blocks, and QBE answers that
+// with spills — the emitted frame goes `subq $88` -> `$216` and the function's
+// static stack refs 50 -> 94.  MEASURED, monoarith, same session, interleaved,
+// 40 runs/side, taskset-pinned: val-`&&` guard 21.44 ms median vs word-`&` guard
+// 21.67 (+1.1%); the SAME pair under the OLD (long) tagis lowering read 20.61 vs
+// 21.44 (+4.0%).  So the boxed shape is kept: its mkbool materialises each
+// result to a slot before the next tree is evaluated, which is exactly what
+// keeps QBE's frame at 88 B.  (`word` binders and two nested `if`s were both
+// tried: the binders also read $216, and the nesting is REFUSED by J7 — a
+// mid-block `if` whose then-block falls through has no join.)
+//
+// WHAT THE UNIT DID LAND is the CHEAPER `tagis(v, 0)` under that guard: Lower's
+// `wordNumberTagIs` is now fixnum-first (the first compare's result IS the
+// answer for a fixnum, so it jumps straight to the join: 4 ops, one branch, and
+// nothing live across a block) instead of computing `isFix`, then `isHeap`,
+// branching on the latter and OR'ing the two at a join (7 ops).  MEASURED on the
+// same instrument: -1.8% median (21.44 -> 21.05).  Every caller of `tagis(v, 0)`
+// gets it, which is why the corpus moves on that spelling and not only here.
+//
+// THE ONE DIVERGENCE FROM THE BRIEF, STATED: a boxed Int (code 13) takes the FAST
+// block, not the slow path.  `tagis(v, 0)` is the only fixnum test the surface
+// language can spell (Check's J10 forbids a `val` <-> `word` cast and the word
+// arm REFUSES `tagof`), and it admits code 13 by design — `payload` then reads
+// the boxed cell's i64, which is what the slow path's else does.  The gate's
+// `cmpfast boxedlt`/`boxfix` rows pin both operands boxed and one boxed.
+//
+// WHY `Rt.+ - * =` DO NOT HAVE ONE, MEASURED RATHER THAN OMITTED: on the word arm
+// `tagis(v, 0)` is `wordNumberTagIs` — the numeric predicate, ~15 machine ops per
+// operand (the heap-kind branch and the boxed-Boolean dance) — against a
+// whole-call budget of ~40 ops that INCLUDES a ~22-op frame.  A comparison body
+// spends ~60 ops on SIX tag tests before it compares, so a 2-test guard pays
+// (-6.0% on monoarith, 30 interleaved runs, same session); `Rt.+`'s body spends ~20 on
+// TWO float-tag tests, so the same guard REPLACES a ~9-op test with a ~15-op one
+// and costs (+34.1% for the full eight, lean spelling).  `Rt.=`'s FIRST arm is
+// already this guard, so a copy of it would be pure duplication.
+defun Rt.<(a : val, bb : val) -> val {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
+    return mkbool(payload(a, 0) < payload(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
+      return mkbool(fload(call Rt.asF(a)) f< fload(call Rt.asF(bb)));
+    } else {
+      return mkbool(payload(a, 0) < payload(bb, 0));
+    }
+  } else {
+    return false;
+  }
+}
+defun Rt.<=(a : val, bb : val) -> val {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
+    return mkbool(payload(a, 0) <= payload(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
+      return mkbool(fload(call Rt.asF(a)) f<= fload(call Rt.asF(bb)));
+    } else {
+      return mkbool(payload(a, 0) <= payload(bb, 0));
+    }
+  } else {
+    return false;
+  }
+}
+defun Rt.>(a : val, bb : val) -> val {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
+    return mkbool(payload(a, 0) > payload(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
+      return mkbool(fload(call Rt.asF(a)) f> fload(call Rt.asF(bb)));
+    } else {
+      return mkbool(payload(a, 0) > payload(bb, 0));
+    }
+  } else {
+    return false;
+  }
+}
+defun Rt.>=(a : val, bb : val) -> val {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
+    return mkbool(payload(a, 0) >= payload(bb, 0));
+  }
+  if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
+    if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
+      return mkbool(fload(call Rt.asF(a)) f>= fload(call Rt.asF(bb)));
+    } else {
+      return mkbool(payload(a, 0) >= payload(bb, 0));
+    }
+  } else {
+    return false;
+  }
+}
+defun Rt.number?(a : val) -> val {
+  return mkbool(tagis(a, 0)) || (mkbool(tagis(a, 12)) || false);
+}
+defun Rt.string?(a : val) -> val {
+  return mkbool(tagis(a, 1)) || false;
+}
+defun Rt.cons?(a : val) -> val {
+  return mkbool(tagis(a, 4)) || false;
+}
+defun Rt.empty?(a : val) -> val {
+  return mkbool(tagis(a, 5)) || false;
+}
+defun Rt.bitwise-and(a : val, bb : val) -> val {
+  return mknum(payload(call Rt.toI32(a), 0) & payload(call Rt.toI32(bb), 0));
+}
+defun Rt.bitwise-or(a : val, bb : val) -> val {
+  return mknum(payload(call Rt.toI32(a), 0) | payload(call Rt.toI32(bb), 0));
+}
+defun Rt.bitwise-xor(a : val, bb : val) -> val {
+  return mknum(payload(call Rt.toI32(a), 0) ^ payload(call Rt.toI32(bb), 0));
+}
+defun Rt.bitwise-not(a : val) -> val {
+  return mknum(bitnot(payload(call Rt.toI32(a), 0)));
+}
+defun Rt.bitwise-shift-left(count : val, value : val) -> val {
+  return mknum(((payload(call Rt.toI32(value), 0) << (payload(call Rt.toI32(count), 0) & 31)) << 32) >> 32);
+}
+defun Rt.bitwise-shift-right(count : val, value : val) -> val {
+  return mknum(((payload(call Rt.toI32(value), 0) << 32) >> 32) >> (payload(call Rt.toI32(count), 0) & 31));
+}
+defun Rt.bitwise-shift-right-zf(count : val, value : val) -> val {
+  return mknum(((payload(call Rt.toI32(value), 0) << 32) >>> 32) >>> (payload(call Rt.toI32(count), 0) & 31));
+}
+defun Rt.c-strlen(s : val) -> val {
+  return mknum(len32(s));
+}
+defun Rt.char-code(s : val, i : val) -> val {
+  if (mkbool(0 <= payload(i, 0)) && mkbool(payload(i, 0) < len32(s))) {
+    return mknum(strbyte(s, payload(i, 0)));
+  } else {
+    return mknum(-1);
+  }
+}
+defun Rt.substring(s : val, st : val, ln : val) -> val {
+  val st0 = mkbool(payload(st, 0) < 0) ? mknum(0) : (mkbool(payload(st, 0) > len32(s)) ? mknum(len32(s)) : st);
+  val ln0 = mkbool(payload(ln, 0) < 0) ? mknum(0) : (mkbool((payload(st0, 0) + payload(ln, 0)) > len32(s)) ? mknum(len32(s) - payload(st0, 0)) : ln);
+  word n = payload(ln0, 0);
+  word buf = allocraw(n + 1);
+  call Rt.byteCopyGo(mknum(buf), mknum(payload(s, 0) + payload(st0, 0)), mknum(n));
+  bytestore(buf, n, 0);
+  return mkstr(buf, n);
+}
+// =================== CODE-POINT STRING SEATS (DUAL-STRING) ==================
+// The owner decision (ledger #1423/#1424): String.* is the elm/core code-point
+// surface, ByteString.* is our byte layer.  These three defuns are the
+// arithmetic the code-point surface needs.  The BYTE seats above are unchanged
+// and ByteString.* keeps pointing at THEM — one body, two namespaces.
+//
+// SEMANTICS: the walk is EXACTLY Prelude's `utf8WidthAt` — one rule on both
+// sides (w680).  A lead's width is 1 for b < 194 (ASCII, a LONE CONTINUATION
+// byte, 0xC0/0xC1, > 0xF4: malformed bytes are bytes, each its own 1-byte code
+// point), else 2/3/4 for b < 224/240/245 CLAMPED to the bytes that remain — a
+// truncated sequence at the end decodes as far as it can, and a continuation
+// byte left over after a complete sequence counts on its own.  Valid UTF-8 is
+// unchanged.  THIS WAS THE DIVERGENCE (reviewer F2, handoff-dual-string-review):
+// the old count was "a code point starts at every non-continuation byte", which
+// skipped a lone continuation byte entirely, so String.length said 2 and
+// List.length (String.toList) said 3 on b"a\x80b" — the seats and the Prelude
+// must agree, or length/slice/uncons/split/toList contradict each other.
+// Chars are UTF-8 strings, so surfaces over ASCII are byte-identical to the old
+// model.
+//
+// SHAPE: the loops are the ones MEASURED in /tmp/cpbench/cpbench.mid on this
+// host (w64): a count scan at 2.2 ns/byte and a walk at 4.6 ns/byte.  They are
+// arm-neutral — len32/strbyte/mknum/payload/allocraw are the same helpers the
+// byte seats above use on both arms.
+defun Rt.cp-length(s : val) -> val {
+  word n = len32(s);
+  word p = 0;
+  word c = 0;
+  while (p < n) {
+    word b = strbyte(s, p);
+    // The lead's width — 1 for b < 194 (ASCII, a lone continuation, 0xC0/0xC1,
+    // > 0xF4), else 2/3/4 — CLAMPED to the bytes that remain.  Raw arithmetic
+    // and NOT a ternary on purpose: a ternary yields a VALUE, and a raw word
+    // binder may not be read in a value position (MEASURED refusal: "raw word
+    // binder read in a VALUE position (binder id 6)").
+    word b1 = (b >= 194);
+    word b2 = (b >= 224);
+    word b3 = (b >= 240);
+    word b4 = (b >= 245);
+    word k = (1 - b1) + b1 * ((1 - b2) * 2 + b2 * ((1 - b3) * 3 + b3 * ((1 - b4) * 4 + b4)));
+    word room = n - p;
+    word w = k - (k - room) * (room < k);
+    c = c + 1;
+    p = p + w;
+  }
+  return mknum(c);
+}
+// The byte offset of the start of code point j (clamped: j <= 0 -> 0, past the
+// end -> len32).  One pass with the SAME width walk as cp-length, so the offset
+// and the count can never disagree.  (The shape /tmp/cpbench/cpbench.mid
+// benchmarks advances only on a counted byte, which is why IT only measures
+// ASCII buffers — on a multi-byte character that shape would stall at the
+// continuation byte.  This one advances by the width, so it never does.)
+defun Rt.cp-index(s : val, j : val) -> val {
+  word n = len32(s);
+  word want = payload(j, 0) * (0 < payload(j, 0));
+  word hit = n;
+  word found = 0;
+  word p = 0;
+  word c = 0;
+  while (p < n) {
+    word b = strbyte(s, p);
+    // The SAME width walk as cp-length (see the comment there for why this is
+    // raw arithmetic rather than a ternary).
+    word b1 = (b >= 194);
+    word b2 = (b >= 224);
+    word b3 = (b >= 240);
+    word b4 = (b >= 245);
+    word k = (1 - b1) + b1 * ((1 - b2) * 2 + b2 * ((1 - b3) * 3 + b3 * ((1 - b4) * 4 + b4)));
+    word room = n - p;
+    word w = k - (k - room) * (room < k);
+    word pick = (1 - found) * (c == want);
+    hit = pick * p + (1 - pick) * hit;
+    found = found + pick;
+    c = c + 1;
+    p = p + w;
+  }
+  return mknum(hit);
+}
+// `st` code points from the start, `ln` code points, as a NEW string (Mid
+// strings are immutable cells, so the copy is the contract).  The byte offsets
+// come from cp-index and the copy from substring — no second loop body.
+defun Rt.cp-slice(st : val, ln : val, s : val) -> val {
+  word from = payload(call Rt.cp-index(s, st), 0);
+  word to = payload(call Rt.cp-index(s, mknum(payload(st, 0) + payload(ln, 0))), 0);
+  return call Rt.substring(s, mknum(from), mknum(to - from));
+}
+defun Rt.cn(a : val, bb : val) -> val {
+  return call Rt.cn2(call Rt.strOf(a), call Rt.strOf(bb));
+}
+defun Rt.repeat(cnt : val, s : val) -> val {
+  if (mkbool(payload(cnt, 0) <= 0) || mkbool(len32(s) <= 0)) {
+    return "";
+  } else {
+    return call Rt.repGo("", s, cnt);
+  }
+}
+// cnt copies of s by DOUBLING (text-fix): `cur` grows s, s+s, s+s+s+s, ... and
+// `acc` collects the binary digits of cnt, so the whole repeat is O(log cnt)
+// Rt.cn2 concatenations — O(total) bytes copied, O(log cnt) allocations —
+// where the old shape built a cons cell per BYTE and reversed the list twice.
+// 3 val params, the LEAN-ABI bound; the recursion is `recur` (depth = the bit
+// count of cnt).
+defun Rt.repGo(acc : val, cur : val, n : val) -> val {
+  if (mkbool(payload(n, 0) == 0)) {
+    return acc;
+  }
+  val bit = mknum(payload(n, 0) - (payload(n, 0) / 2) * 2);
+  val acc2 = mkbool(payload(bit, 0) == 1) ? call Rt.cn2(acc, cur) : acc;
+  recur(acc2, call Rt.cn2(cur, cur), mknum(payload(n, 0) / 2));
+}
+defun Rt.shen.str->bytes(s : val) -> val {
+  if (mkbool(tagis(s, 1))) {
+    return call Rt.bytesBuild(s, mknum(len32(s)), mknil);
+  } else {
+    word h = rawcall rt_halt();
+    return mknil;
+  }
+}
+defun Rt.shen.bytes->string(bs : val) -> val {
+  if (mkbool(tagis(bs, 5)) || mkbool(tagis(bs, 4))) {
+    return call Rt.bytesToStr(bs);
+  } else {
+    word h = rawcall rt_halt();
+    return mknil;
+  }
+}
+// THE WORD-ARM TWIN (perf word-arm-area3rt).  A vector's elements are INLINE,
+// so the "element array" and the vector CELL are the same block: `allocKind`
+// gives a code-10 block of `cnt + 1` body words (the ctor tag, then the
+// arguments), the header's count word carries the length (gcAlloc writes it —
+// the val arm's `mkvec(data, n)` payload word 1 has no word-arm counterpart),
+// and the Value word is `body OR ...001`.
+//
+// WHAT MOVED AND WHY IT IS NOT A STRIDE: the val arm allocates an UNTAGGED
+// array (`allocvec` = code 1 there) and then wraps it in a 40-byte Value; the
+// word arm allocates ONE code-10 object, because a `...001` word names the
+// block itself and the collector's scan kind must say "vector" for the body's
+// Value words to be traced.
+defun Rt.con(tag : val, argsPtr : val, cnt : val) -> val {
+  word cntW = payload(cnt, 0);
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 9 — the ADT cell, a
+  // code-10 block of `cnt + 1` words (the ctor tag, then the arguments).
+  val censSeat9 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(9), mknum((cntW + 3) * 8)) : mknil;
+  word body = vecbody(call Rt.allocKind(mknum(10), mknum(cntW + 1)));
+  vecstore(body, 0, tag);
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-3) THE FIXNUM-ADDRESS RULE: `body` reaches the fill as
+  // a RAW MACHINE WORD.  `mknum(body)` is a FIXNUM at 4 bytes (low three bits
+  // 000), so no tag-1 scan sees it and no scavenge relocates it; the word form
+  // has nothing to box and nothing to lose.  See `Rt.conFill` for the rule.
+  //
+  // (VAL-REMOVAL V1/U1c-3d) `argsPtr` — THE ARGUMENTS ARRAY — STAYS A NUMBER
+  // VALUE, AND THAT IS A MEASURED CONSTRAINT, NOT AN OVERSIGHT.  It cannot
+  // cross as a raw `word` parameter: this defun returns `val`, so it is a
+  // VALUE-ABI defun, and a `word` parameter of one is BOXED by the caller
+  // (Lower's F7 `paramPayload` rule) — the compiler REFUSES a raw read of it
+  // ("value binders cannot appear in raw-argument positions"), MEASURED on
+  // this very edit.  A stack address cannot be boxed at four bytes either
+  // (47 bits into a 4-byte payload), which is why the emitter's array lives in
+  // the C heap, below 2^32, where the box is exact.  What the emitter now does
+  // around this call is ROOT that array and FREE it — see `lowerCon`'s seat.
+  call Rt.conFill(body, payload(argsPtr, 0), cntW);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
+  call Rt.conFill(mknum(body), argsPtr, mknum(cntW));
+  // <<< QBE_W64-ONLY
+  return mkval(10, body);
+}
+
+// >>> QBE_W64-ONLY
+defun Rt.conFill(data : val, argsPtr : val, idx : val) -> val {
+  word dataW = payload(data, 0);
+  word argsW = payload(argsPtr, 0);
+  word idxW = payload(idx, 0);
+  if (mkbool(idxW == 0)) {
+    return mknil;
+  } else {
+    vecstore(dataW, idxW, vecload(argsW, idxW - 1));
+    return call Rt.conFill(mknum(dataW), mknum(argsW), mknum(idxW - 1));
+  }
+}
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+// (VAL-REMOVAL V1/U1c-3) THE FIXNUM-ADDRESS RULE AT THE CON SEAT — the ONLY
+// shape the 4-byte arm has (`Rt.con` calls it from a QBE_W32-ONLY region).
+//
+// THE HAZARD, MEASURED.  At 4 bytes a heap body address inside a `val` is a
+// FIXNUM (`mknum(body)` = `body << 3`, low three bits 000), and a fixnum is
+// invisible to every tag-1 scan and never relocated — so any allocation
+// between the conversion and the use leaves it naming an EVACUATED block
+// (header FWD bit set, body word 0 = the copier's poison 15).  The word form
+// here boxes nothing and has nothing to relocate, which is the same reason the
+// allocation seats hand their address back for an immediate `vecbody`.
+//
+// THE AUDIT (the whole 4-byte text, every `mknum(`/`mkval(` of an address):
+//   RESPELLED to raw words here and in `Rt.closureFill`: the two FILL seats —
+//     the address crossed a CALL inside a val at four sites (`Rt.con`, this
+//     recursion, `Rt.closure`, the closure recursion).
+//   JUSTIFIED, untouched: (a) the ALLOCATION SEATS' `mknum!(cursor)` /
+//     `mknum!(cell + 8)` / `mknum(head)` returns — a val whose address the
+//     caller untags IMMEDIATELY (`vecbody`/`payload`) with no call between;
+//     (b) `mkval(code, body)` — a TAGGED pointer, which every scan relocates,
+//     so it is the representation, not the hazard (Rt.intern's `mkval(2,
+//     symHit)` is this form and needs no change); (c) the string-builder
+//     buffers (`mknum(bufW)` into `Rt.cStrFill` and friends) — the same val
+//     shape, safe only because those helpers are allocation-free by contract;
+//     (d) C-heap and static addresses (`malloc`: the region struct, the host
+//     blob, the intern/stream tables, `rawstr(..)` under `-no-pie`) — they
+//     never move, so boxing them is wasteful but not stale; (e) OFFSETS
+//     (`mknum(ptr - heapStart)`) — numbers, not addresses.
+defun Rt.conFill(dataW : word, argsW : word, idxW : word) -> word {
+  if (idxW == 0) {
+    return 0;
+  } else {
+    vecstore(dataW, idxW, vecload(argsW, idxW - 1));
+    return call Rt.conFill(dataW, argsW, idxW - 1);
+  }
+}
+// <<< QBE_W32-ONLY
+
+// THE WORD-ARM TWIN (perf word-arm-area3rt).  The closure keeps the val arm's
+// FOUR-FIELD shape — [desc, arity|ncaps<<32, caps, ncaps] — because every
+// reader in the apply chain reads exactly those words (`payload(f,0)` is the
+// descriptor, `payload32(f,1)` the arity, `payload(f,2)` the capture array,
+// `payload32(f,3)` its length) and the closure ENTRY reads captures at
+// `env + j * 8` (Lower's capBlitsPro).  What changes is WHERE the fields live
+// and HOW the capture array is named:
+//
+//   * the four fields are the object's BODY (code 6, count 4), so the body's
+//     words ARE the fields and the value word is `body OR ...001`;
+//   * the capture array is its own code-10 block (`allocKind`), and body word 2
+//     holds it TAGGED (`caps + 1`) because a code-6 body is SCANNED: an untagged
+//     raw pointer in it would be read as a fixnum and never marked, i.e. the
+//     captures would be collected while the closure still points at them.  The
+//     apply chain untags it (`payload(f, 2) - 1`) before handing it to
+//     `rt_call2r`, and a closure with NO captures stores the tag alone (1), so
+//     `env == 0` still means "no env" and the loud missing-env die still fires.
+//   * THE TWO COUNTS ARE STORED AS LEGAL FIXNUM VALUES (`count * 8`, i.e.
+//     `mknum`'s `shl 3`), AND THAT IS THE INVARIANT RATHER THAN A CONVENTION:
+//     **A SCANNED BODY HOLDS ONLY LEGAL VALUES.**  This block used to say the
+//     counts "have their low three bits clear ... which is why the body is safe
+//     to scan" — FALSE, and the defect that sentence hid is the reason the
+//     invariant is now spelled here.  A code-6 body is SCANNED, so the drain
+//     walks EVERY body word as a Value (`gcScavDrain` -> `gcScavValueArray` ->
+//     `gcScavValue`): a RAW count ≡ 7 (mod 8) has low bits `111`, i.e. THE
+//     RESERVED POISON TAG, and the collect dies reporting "scavenge read a
+//     POISONED (forwarded young) body" (or "unknown value tag in mark walk"
+//     under `QBE_MIDGC_YOUNG=0`) for what is really the arithmetic
+//     `rem - nargs == 7` or `cnt == 7`; a raw count ≡ 1 (mod 8) was read as a
+//     pointer to a low address and silently no-op'd.  MEASURED, both
+//     fingerprints, by `tools/qbe/word-arm-gcchurn/closchurn.elm`.
+//     SO: the writers store `count * 8` and EVERY reader divides by 8 — the
+//     closure-count accessor is `payload32(f, 1) / 8` (remaining arity) and
+//     `payload32(f, 3) / 8` (capture-vector length), spelled at the five sites
+//     that read them (`Rt.applyGo`, `Rt.applyTailGo`, `Rt.applyPartGo` twice,
+//     and the host applier `Rt.apply-at`) rather than re-derived per site.  The
+//     fixnum range is the bound: a count must be < 2^28 so `count * 8` stays a
+//     positive `payload32` (that read is `loadsw` + `extsw`).  Word 0 (a
+//     descriptor address, 8-aligned) and word 2 (the capture vector, tagged)
+//     were already legal.
+//     THE RULE FOR THE NEXT WRITER: before a `wstore` into the body of a
+//     SCANNED block (codes 4, 6, 9, 10, 14 — `Rt.kindHdr`'s scan set), either
+//     store a Value or store a fixnum and give its readers the `/8`.  A raw
+//     word there is a collector bomb whose fuse is the count's residue mod 8.
+// TWO ALLOCATIONS, SO THERE IS A SAFEPOINT BETWEEN THEM, AND THE FIRST ONE'S
+// RESULT IS A RAW WORD (perf word-arm-closures FIX, review BLOCKER).  `caps` is
+// a BODY address in the young heap; the collector scans only ROOT-REACHABLE
+// objects, and nothing referenced it across the body's `allocKind` — so a
+// scavenge landing on that second allocation (gcAlloc's trigger, or a young
+// fill) FREED it, reset `youngCursor`, and the body was then allocated INTO THE
+// SAME MEMORY: `wstore(body, 2, caps + 1)` wrote a self-reference and the
+// closure's capture array read back whatever reused the block.  SILENT, and at
+// DEFAULT settings (MEASURED: 6000 surviving capturing lambdas answer 19709031
+// on this arm against the val arm's 18003000).
+//
+// THE ROOT IS `withroots`, i.e. the mechanism this file already uses for
+// exactly this shape (`Rt.cons` roots its two Values across its one
+// allocation), and it costs no malloc.  A `rootPushPtr` dance would need a
+// C-heap slot to point at, i.e. a malloc/free pair on every closure creation —
+// the hottest allocation this arm has.  What is rooted is `mkval(10, caps)`,
+// the capture block AS A VALUE: the scavenge relocates a `...001` word and
+// re-tags it in place (`Rt.gcScavValue`'s word arm), so `vecbody(capsV)` after
+// the block IS the moved body.  NOTE THE RE-READ IS LOAD-BEARING — the whole
+// point of a root is that the address may CHANGE, so the old `caps` word is
+// dead from the moment the second allocation can collect.
+defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
+  // THE DISPATCH CENSUS (QBE_ALLOC_CENSUS): one entry bump per closure
+  // creation.  NO SPLICE MARKERS HERE: this whole defun already sits inside a
+  // QBE_WORDVAL-ONLY region, and the splicer tracks ONE region depth (a nested
+  // pair closes the outer region early — MEASURED: the val arm then parses the
+  // rest of this body and dies at `word cntW =`).
+  val censClos = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(36)) : mknil;
+  word cntW = payload(cnt, 0);
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 11 — the CAPTURE
+  // ARRAY, a code-10 block of `cntW` words, allocated BEFORE the body so the
+  // two kind-10 halves of a closure creation are told apart.
+  val censSeat11 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(11), mknum((2 + cntW) * 8)) : mknil;
+  val capsV = mkval(10, vecbody(call Rt.allocKind(mknum(10), mknum(cntW))));
+  return withroots [capsV] {
+    // >>> QBE_W32-ONLY
+    // (VAL-REMOVAL V1/U1c-3) The capture array crosses as a RAW MACHINE WORD —
+    // `Rt.closureFill`'s header carries the rule and the audit.
+    call Rt.closureFill(vecbody(capsV), payload(capBase, 0), cntW);
+    // <<< QBE_W32-ONLY
+    // >>> QBE_W64-ONLY
+    call Rt.closureFill(mknum(vecbody(capsV)), capBase, mknum(cntW));
+    // <<< QBE_W64-ONLY
+    word descW = payload(desc, 0);
+    word arityW = wload(descW, 1);
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 12 — the closure
+    // BODY, a code-6 block of 4 words (desc, arity*8, caps+1, cnt*8).
+    val censSeat12 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(12), mknum(48)) : mknil;
+    word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
+    word caps = vecbody(capsV);
+    vstore(body, 0, descW);
+    vstore(body, 1, (arityW & (2147483647 * 2 + 1)) * 8);
+    vstore(body, 2, caps + 1);
+    vstore(body, 3, cntW * 8);
+    return mkval(6, body);
+  };
+}
+
+// >>> QBE_W64-ONLY
+defun Rt.closureFill(data : val, capBase : val, idx : val) -> val {
+  word dataW = payload(data, 0);
+  word capW = payload(capBase, 0);
+  word idxW = payload(idx, 0);
+  if (mkbool(idxW == 0)) {
+    return mknil;
+  } else {
+    vecstore(dataW, idxW - 1, vecload(capW, idxW - 1));
+    return call Rt.closureFill(mknum(dataW), mknum(capW), mknum(idxW - 1));
+  }
+}
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+// (VAL-REMOVAL V1/U1c-3) THE FIXNUM-ADDRESS RULE AT THE CLOSURE SEAT — see
+// `Rt.conFill` for the rule and the whole-text audit.  BOTH addresses (the
+// capture array being filled and the caller's base) cross as RAW MACHINE
+// WORDS; the 8-byte text keeps the val form above, byte for byte.
+defun Rt.closureFill(dataW : word, capW : word, idxW : word) -> word {
+  if (idxW == 0) {
+    return 0;
+  } else {
+    vecstore(dataW, idxW - 1, vecload(capW, idxW - 1));
+    return call Rt.closureFill(dataW, capW, idxW - 1);
+  }
+}
+// <<< QBE_W32-ONLY
+
+// Rt.globalClosure: THE PER-DESC CLOSURE CACHE (zighost Z3) — the native
+// mirror of the VM's defun table (one closure per defun, built once).  The
+// deleted Zig seat (hostshim.zig rt_global_closure) kept its slot in a
+// page-allocator arena and pushed it on the ZIG shadow stack forever; both are
+// gone with that collector, and NO ROOT IS NEEDED HERE: the slot is a malloc'd
+// 40-byte Value whose payload words are a STATIC descriptor address (code), the
+// descriptor's arity (code_len) and ZERO (env, env_len) — it holds no pointer
+// into either heap, so there is nothing for a collector to update or keep.
+// (Putting the slot in the MID heap instead and relying on `desc.cache` would
+// be a second *argv*-class hole — a reachable object nothing roots; the C-heap
+// slot avoids that BY CONSTRUCTION, not by discipline.)
+//
+// THE CACHE WORD IS desc+16 (RtLayout.descCacheOffset): the emitted descriptor
+// data is `{ l fn, w arity, w ncaps, z 8 }` — 24 bytes, cache at word 2.
+// The fast path is one load + one compare + a 40-byte vecload, which is what
+// makes this affordable at the 832 shipped selfhost call sites: no call, no
+// allocation, no root push on the hit.
+//
+// code_len is the FULL desc word 1 (arity | ncaps<<32) exactly as the sibling
+// seat Rt.closure writes it (mkval's second word); every reader is a
+// payload32, i.e. the low half, and a top-level defun's ncaps is 0.
+// ON THE WORD ARM THE FIELD IS A FIXNUM INSTEAD (`arity * 8`, low half only —
+// ncaps has no reader), because this slot's four body words are read by the
+// SAME five closure-count readers as the heap cells and must answer the same
+// units: the C-heap-ness of the block is about it never being MOVED, not about
+// a different field encoding.  Its capture-vector word is 1 (the tag alone) and
+// its count word is 0 — and `0 * 8 == 0`, so the count needs no spelling.
+defun Rt.globalClosure(desc : word) -> val {
+  word cache = wload(desc, 2);
+  // THE CACHE HOLDS THE BODY, NOT A CELL (perf word-arm-closures).  On the val
+  // arm `cache` is the address of a 40-byte Value, so the hit is a vecload; here
+  // it is the closure's BODY address (see the store below), so the hit rebuilds
+  // the Value from it with the same `mkval(6, body)` the miss path returns.  A
+  // `vecload(cache, 0)` left here would answer the descriptor address — body
+  // word 0 — as the closure.
+  if (cache != 0) {
+    return mkval(6, cache);
+  }
+  // THE WORD-ARM TWIN (perf word-arm-area3rt).  The val arm's slot is a 40-byte
+  // Value in C memory; here the cell is a 2-word HEADER plus a 4-word BODY, and
+  // `slot` is the malloc'd BASE — the header sits at `-2`/`-1` words off the
+  // body, which is the convention every seat and reader already uses (Rt.boot's
+  // streams do the same for the same reason: this block is C-heap, outside
+  // [heapStart, cursor), so the collector's range tests treat it as "not mine").
+  //
+  // THE FOUR BODY WORDS ARE THE CLOSURE'S FOUR FIELDS, and body word 2 holds the
+  // capture array TAGGED — 1 here, i.e. the tag alone, since a global closure
+  // has no captures and `payload(f, 2) - 1` must be 0 so the missing-env die
+  // keeps its meaning.
+  //
+  // THE HEADER SITS AT THE BLOCK'S FIRST TWO WORDS AND THE BODY AT THE THIRD
+  // (perf word-arm-closures, MEASURED).  This read `wstore(slot, -2, ...)` /
+  // `wstore(slot, -1, ...)` with the four fields at `slot + 0..3` and the body
+  // at `slot + 1` — i.e. the header was written EIGHT BYTES BEFORE the body
+  // while every reader (`wordKind`, `wordPayloadWord`) looks at `body - 16` and
+  // `body - 8`, so the kind read landed on the COUNT word and answered KIND
+  // CODE 0 ("this object is not a word-arm block").  It also wrote 16 bytes
+  // BELOW the malloc'd block, i.e. into the allocator's own chunk header.  The
+  // offset is now stated once: `slot` is the base, the header is `slot + 0` /
+  // `slot + 1`, the four fields are `slot + 2 .. slot + 5`, and the body is
+  // `slot + 16` bytes in — the same `[kind | count | fields]` shape the
+  // allocator writes, so a reader cannot tell this block from a GC one by
+  // layout (only by range, which is the point).
+  word slot = rawcall malloc(48);
+  vstore(slot, 0, payload(call Rt.kindHdr(mknum(6), mknum(5)), 0));
+  vstore(slot, 1, 4);
+  vstore(slot, 2, desc);
+  vstore(slot, 3, (wload(desc, 1) & (2147483647 * 2 + 1)) * 8);
+  vstore(slot, 4, 1);
+  vstore(slot, 5, 0);
+  wstore(desc, 2, slot + HDRBYTES);
+  // THE VALUE IS A HEAP OBJECT, NOT A NUMBER (perf word-arm-closures, MEASURED).
+  // This line read `return mknum(slot + 1)` and that is a FIXNUM-SHAPED word:
+  // `mknum` shifts the pointer up into the tag's free bits, so the low three
+  // bits are 000 and every reader of a closure — `tagis(f, 6)`, `payload(f, 0)`,
+  // `payload32(f, 1)` — takes the fixnum arm and REFUSES ("i32 field read on a
+  // word that is not a heap object").  The cell's two sibling twins
+  // (`Rt.closure`, `Rt.applyPartGo`) already answer `mkval(6, body)`; this one
+  // is the C-heap special case and the C-heap-ness is about the block never
+  // being MOVED (it is outside [heapStart, cursor), so the collector's range
+  // tests treat it as "not mine"), not about how the Value is tagged.  The
+  // defect was invisible until this unit: nothing on the word arm could hold a
+  // first-class closure, so the twin was correct-by-unexecuted.
+  return mkval(6, slot + HDRBYTES);
+}
+
+defun Rt.bytesBuild(s : val, i : val, acc : val) -> val {
+  if (mkbool(payload(i, 0) <= 0)) {
+    return acc;
+  } else {
+    return call Rt.bytesBuild(s, mknum(payload(i, 0) - 1), call Rt.cons(mknum(strbyte(s, payload(i, 0) - 1)), acc));
+  }
+}
+
+defun Rt.symLess(a : val, bb : val, i : val) -> val {
+  val ca = mknum(strbyte(a, payload(i, 0)));
+  val cb = mknum(strbyte(bb, payload(i, 0)));
+  if (mkbool(payload(ca, 0) == 0)) {
+    return mkbool(payload(cb, 0) != 0);
+  } else {
+    if (mkbool(payload(cb, 0) == 0)) {
+      return mkbool(0);
+    } else {
+      if (mkbool(payload(ca, 0) < payload(cb, 0))) {
+        return mkbool(1);
+      } else {
+        if (mkbool(payload(ca, 0) > payload(cb, 0))) {
+          return mkbool(0);
+        } else {
+          return call Rt.symLess(a, bb, mknum(payload(i, 0) + 1));
+        }
+      }
+    }
+  }
+}
+
+defun Rt.read-file-as-string(path : val) -> val {
+  word lenW = payload32(path, 1);
+  word bufW = allocraw(lenW + 1);
+  val bufN = mknum(bufW);
+  call Rt.cStrFill(bufN, path, mknum(0));
+  word fdW = rawcall openat(-100, bufW, 0, 0);
+  if (mkbool(fdW < 0)) {
+    val msg = "runtime: cannot open file for read-file-as-string\n";
+    word w12 = rawcall write(2, payload(msg, 0), payload32(msg, 1));
+    return "";
+  } else {
+    *ReadBlk blkW = rawcall malloc(72);
+    val _u42 = if (mkbool(blkW == 0)) {
+      word h = rawcall rt_halt();
+      return mknil;
+    } else {
+      return mknum(0);
+    };
+    val blkN = mknum(blkW);
+    word tmpW = rawcall malloc(65536);
+    val _u43 = if (mkbool(tmpW == 0)) {
+      word f15 = rawcall free(blkW);
+      word h = rawcall rt_halt();
+      return mknil;
+    } else {
+      return mknum(0);
+    };
+    blkW->fd = fdW;
+    blkW->tmp = tmpW;
+    blkW->acc = 0;
+    blkW->len = 0;
+    blkW->cap = 0;
+    call Rt.readFileGo(blkN);
+    word len22 = blkW->len;
+    word accW = blkW->acc;
+    word dstW = allocraw(len22 + 1);
+    wstore(blkW, 6, accW);
+    wstore(blkW, 7, dstW);
+    wstore(blkW, 8, len22);
+    call Rt.memGo(mknum([word](blkW) + 48), mknum(0));
+    bytestore(dstW, len22, 0);
+    word f30 = rawcall free(accW);
+    word f31 = rawcall free(tmpW);
+    word f32 = rawcall free(blkW);
+    word f33 = rawcall close(fdW);
+    return mkstr(dstW, len22);
+  }
+}
+
+defun Rt.readFileGo(blkN : val) -> val {
+  word fdW = [*ReadBlk](payload(blkN, 0))->fd;
+  word tmpW = [*ReadBlk](payload(blkN, 0))->tmp;
+  val nV = call Rt.readFull(mknum(fdW), mknum(tmpW), mknum(65536));
+  if (mkbool(payload(nV, 0) < 0)) {
+    return mknil;
+  }
+  if (mkbool(payload(nV, 0) == 0)) {
+    return mknil;
+  }
+  word lenW = [*ReadBlk](payload(blkN, 0))->len;
+  word capW = [*ReadBlk](payload(blkN, 0))->cap;
+  word neededW = lenW + payload(nV, 0);
+  val growB = if (mkbool(neededW > capW)) {
+    word newcapW = neededW + (capW * 2 - neededW) * (capW * 2 > neededW);
+    word mW = rawcall malloc(newcapW);
+    if (mkbool(mW == 0)) { return mknum(1); }
+    word oldW = [*ReadBlk](payload(blkN, 0))->acc;
+    wstore(payload(blkN, 0), 6, oldW);
+    wstore(payload(blkN, 0), 7, mW);
+    wstore(payload(blkN, 0), 8, lenW);
+    call Rt.memGo(mknum(payload(blkN, 0) + 48), mknum(0));
+    rawcall free(oldW);
+    [*ReadBlk](payload(blkN, 0))->acc = mW;
+    [*ReadBlk](payload(blkN, 0))->cap = newcapW;
+    return mknum(0);
+  } else {
+    return mknum(0);
+  };
+  if (mkbool(payload(growB, 0) == 1)) {
+    return mknil;
+  }
+  word accW = [*ReadBlk](payload(blkN, 0))->acc;
+  wstore(payload(blkN, 0), 6, tmpW);
+  wstore(payload(blkN, 0), 7, accW + lenW);
+  wstore(payload(blkN, 0), 8, payload(nV, 0));
+  call Rt.memGo(mknum(payload(blkN, 0) + 48), mknum(0));
+  [*ReadBlk](payload(blkN, 0))->len = neededW;
+  recur(blkN);
+}
+
+defun Rt.epCmd(e : val, stN : val, cAddrN : val) -> val {
+  [*Scratch](payload(stN, 0))->lim = 8;
+  val cnt = call Rt.epCount(e, stN, mknum(0));
+  word cbufW = [*Scratch](payload(stN, 0))->cbuf;
+  if (mkbool(payload(cnt, 0) != 3)) { return mknum(-1); }
+  val argvv = call Rt.epElem(e, mknum(0), mknum(0));
+  val redirsv = call Rt.epElem(e, mknum(0), mknum(1));
+  val subv = call Rt.epElem(e, mknum(0), mknum(2));
+  [*CmdState](payload(cAddrN, 0))->argv = 0;
+  [*CmdState](payload(cAddrN, 0))->argc = 0;
+  [*CmdState](payload(cAddrN, 0))->redirs = 0;
+  [*CmdState](payload(cAddrN, 0))->nredirs = 0;
+  [*CmdState](payload(cAddrN, 0))->subprog = 0;
+  [*Scratch](payload(stN, 0))->lim = 256;
+  val acnt = call Rt.epCount(argvv, stN, mknum(0));
+  if (mkbool(payload(acnt, 0) < 0) || mkbool(payload(acnt, 0) > 256)) { return mknum(-1); }
+  val ago = if (mkbool(payload(acnt, 0) == 0)) {
+    return mknum(0);
+  } else {
+    word argvW = rawcall malloc(payload(acnt, 0) * 8 + 8);
+    val _u44 = if (mkbool(argvW == 0)) {
+      word h = rawcall rt_halt();
+      return mknil;
+    } else {
+      return mknum(0);
+    };
+    [*CmdState](payload(cAddrN, 0))->argv = argvW;
+    val agoGo = call Rt.epArgvGo(argvv, stN, cAddrN);
+    if (mkbool(payload(agoGo, 0) < 0)) {
+      [*CmdState](payload(cAddrN, 0))->argv = 0;
+      return mknum(-1);
+    }
+    wstore(argvW, payload(acnt, 0), 0);
+    return mknum(0);
+  };
+  if (mkbool(payload(ago, 0) < 0)) { return mknum(-1); }
+  [*Scratch](payload(stN, 0))->lim = 64;
+  val rcnt = call Rt.epCount(redirsv, stN, mknum(0));
+  if (mkbool(payload(rcnt, 0) < 0) || mkbool(payload(rcnt, 0) > 64)) {
+    val _u45 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+      return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+    } else {
+      return mknil;
+    };
+    [*CmdState](payload(cAddrN, 0))->argv = 0;
+    return mknum(-1);
+  } else {
+    val rgo = if (mkbool(payload(rcnt, 0) == 0)) {
+      return mknum(0);
+    } else {
+      word redirsW = rawcall malloc(payload(rcnt, 0) * 48);
+      val _u46 = if (mkbool(redirsW == 0)) {
+        word h = rawcall rt_halt();
+        return mknil;
+      } else {
+        return mknum(0);
+      };
+      [*CmdState](payload(cAddrN, 0))->redirs = redirsW;
+      val rgoGo = call Rt.epRedirsGo(redirsv, stN, cAddrN);
+      if (mkbool(payload(rgoGo, 0) < 0)) {
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u47 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      return mknum(0);
+    };
+    if (mkbool(payload(rgo, 0) < 0)) { return mknum(-1); }
+    val subState = mkbool(tagis(subv, 4) == 0) ? mknum(2) : (mkbool(tagis(vecload(vecbody(subv), 0), 2) == 0) ? mknum(2) : (call Rt.epSymIs(vecload(vecbody(subv), 0), mknum(cbufW), mknum(0)) ? (mkbool(tagis(vecload(vecbody(subv), 1), 5) != 0) ? mknum(0) : (mkbool(tagis(vecload(vecbody(subv), 1), 4) != 0) ? mknum(1) : mknum(2))) : mknum(2)));
+    if (mkbool(payload(subState, 0) == 2)) {
+      val _u48 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+        return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+      } else {
+        return mknil;
+      };
+      val _u49 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+        return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+      } else {
+        return mknil;
+      };
+      [*CmdState](payload(cAddrN, 0))->redirs = 0;
+      val _u50 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+        return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+      } else {
+        return mknil;
+      };
+      [*CmdState](payload(cAddrN, 0))->argv = 0;
+      return mknum(-1);
+    }
+    if (mkbool(payload(subState, 0) == 0)) {
+      if (mkbool([*CmdState](payload(cAddrN, 0))->argv == 0)) {
+        val _u51 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+          return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+        } else {
+          return mknil;
+        };
+        val _u52 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+          return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u53 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      val nstdin = call Rt.epCountStdin(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum([*CmdState](payload(cAddrN, 0))->nredirs), mknum(0));
+      if (mkbool(payload(nstdin, 0) > 1)) {
+        val _u54 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+          return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+        } else {
+          return mknil;
+        };
+        val _u55 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+          return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u56 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      return mknum(0);
+    } else {
+      if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+        val _u57 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+          return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+        } else {
+          return mknil;
+        };
+        val _u58 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+          return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u59 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      word depthW = [*Scratch](payload(stN, 0))->depth;
+      if (mkbool(depthW >= 32)) {
+        val _u60 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+          return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+        } else {
+          return mknil;
+        };
+        val _u61 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+          return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u62 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      [*Scratch](payload(stN, 0))->depth = depthW + 1;
+      val subN = call Rt.epProg(subv, stN);
+      [*Scratch](payload(stN, 0))->depth = depthW;
+      if (mkbool(payload(subN, 0) < 0)) {
+        val _u63 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+          return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+        } else {
+          return mknil;
+        };
+        val _u64 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+          return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u65 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      [*CmdState](payload(cAddrN, 0))->subprog = payload(subN, 0);
+      val nstdin = call Rt.epCountStdin(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum([*CmdState](payload(cAddrN, 0))->nredirs), mknum(0));
+      if (mkbool(payload(nstdin, 0) > 1)) {
+        val _u66 = if (mkbool([*CmdState](payload(cAddrN, 0))->subprog != 0)) {
+          return call Rt.epFreeChains(mknum([*CmdState](payload(cAddrN, 0))->subprog), mknum([*Prog]([*CmdState](payload(cAddrN, 0))->subprog)->chains), mknum(0));
+        } else {
+          return mknil;
+        };
+        val _u67 = if (mkbool([*CmdState](payload(cAddrN, 0))->redirs != 0)) {
+          return call Rt.epFreeRedirs(mknum([*CmdState](payload(cAddrN, 0))->redirs), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->nredirs));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->redirs = 0;
+        val _u68 = if (mkbool([*CmdState](payload(cAddrN, 0))->argv != 0)) {
+          return call Rt.epFreeArgv(mknum([*CmdState](payload(cAddrN, 0))->argv), mknum(0), mknum([*CmdState](payload(cAddrN, 0))->argc));
+        } else {
+          return mknil;
+        };
+        [*CmdState](payload(cAddrN, 0))->argv = 0;
+        return mknum(-1);
+      }
+      return mknum(0);
+    }
+  }
+}
+
+defun Rt.childCd(argvN : val, argcN : val, stN : val) -> val {
+  word cbufW = [*Exec](payload(stN, 0))->cbuf;
+  val dirN = mkbool(payload(argcN, 0) > 1) ? mknum(wload(payload(argvN, 0), 1)) : mknum(0);
+  val dirN = if (mkbool(payload(dirN, 0) == 0)) {
+    return call Rt.envHome(stN);
+  } else {
+    val ln = call Rt.cStrLenGo(dirN, mknum(0));
+    if (mkbool(payload(ln, 0) == 0)) { return call Rt.envHome(stN); }
+    return dirN;
+  };
+  val dirN = mkbool(payload(dirN, 0) == 0) ? mknum(cbufW + 139) : dirN;
+  val ln = call Rt.cStrLenGo(dirN, mknum(0));
+  if (mkbool(payload(ln, 0) >= 4096)) {
+    return mknum(1);
+  }
+  word bufW = rawcall malloc(4096);
+  val _u69 = if (mkbool(bufW == 0)) {
+    word h = rawcall rt_halt();
+    return mknil;
+  } else {
+    return mknum(0);
+  };
+  call Rt.cStrCopyGo(dirN, mknum(bufW), mknum(0));
+  word rc = rawcall chdir(bufW);
+  rawcall free(bufW);
+  if (mkbool(rc == 0)) {
+    return mknum(0);
+  }
+  call Rt.wStr(mknum(2), mknum(cbufW + 240));
+  call Rt.wStr(mknum(2), dirN);
+  call Rt.wRaw(mknum(2), mknum(cbufW + 173), mknum(1));
+  return mknum(1);
+}

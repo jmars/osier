@@ -1,0 +1,1845 @@
+// ===== THE MID-OWNED ROOT REGISTRY (ZIGHOST Z1) =====
+// The precise-root set the collector walks, owned by Mid instead of the Zig
+// Gc struct's shadow stack.  The storage is a malloc'd, grow-by-doubling array
+// of THREE-WORD entries `{kind, slot, np}` — the retired `GcRoot`
+// (vendor/osier-rt/src/gc/roots.zig:35) word for word, so the two walkers'
+// kind dispatch is unchanged and only the SOURCE of (kind, slot, np) moves.
+// base/count/cap live in the globals block words 4/5/6 (RtGc's layout table):
+// HERE and not in the collector's region, because a frame pushes its roots
+// BEFORE the lazy `Rt.gcInit` maps anything — the block is .bss and always
+// emitted, the region is not.
+//
+// THE KINDS (the Zig enum's numeric values, which the walkers dispatch on):
+// 0 = PTR (slot is a one-word pointer variable), 1 = VALUE (slot is a 40-byte
+// Value; interior pointers rewritten in place), 2 = VALUE_ARRAY (slot is the
+// array base, np points at its LIVE count — read AT SCAN TIME, not at push
+// time), 3 = VALUE_VOLATILE (scanned exactly like 1).  Kind 4
+// (CALLFRAME_ARRAY) was VM-only and is unreachable here; the walkers' falling
+// chain names it.
+//
+// ALLOC-FREE BY CONTRACT from the collector's view: a push may GROW the array,
+// and the grow mallocs (libc, which runs no collect) — so a Mid body may call
+// these under RawCallRaw's no-safepoint contract, exactly as the Zig seats'
+// page_allocator grow was (roots.zig:59-83).
+//
+// POP-TO, NEVER A BARE POP: `Rt.rootWatermark` snapshots the depth at frame
+// enter and `Rt.rootPopTo(wm)` truncates back to it at leave.  When anything
+// pushed between enter and leave (a nested frame, an apply arm's env root), a
+// bare pop pops the WRONG entry, the frame's ROOT_VALUE_ARRAY LEAKS, and every
+// later collect scans a freed block's stale slots — the historical qbe-gcbug.
+// Both truncation guards are LOUD: the Zig asserted them in Debug only
+// (roots.zig:149-165), and a lost balance is exactly the class this repo turns
+// from silent corruption into a named fatal.
+defun Rt.rootGrow() -> word {
+  word glob = rawcall rt_glob_addr();
+  word cap = wload(glob, 6);
+  // SHADOW_STACK_INIT_CAP parity (roots.zig:46): 64 entries, then doubling.
+  word nc = payload((cap == 0) ? mknum(64) : mknum(cap * 2), 0);
+  word old = wload(glob, 4);
+  word n = wload(glob, 5);
+  word nb = rawcall malloc(nc * 24);
+  // The old array is COPIED and freed rather than realloc'd: `realloc` is in
+  // no signature table this file may use, and the copy is alloc-free (libc
+  // malloc/free + a word loop — no safepoint), so the contract above holds.
+  word moved = if (old != 0) {
+    call Rt.copyWords(nb, old, n * 3);
+    rawcall free(old);
+    return 0;
+  } else {
+    return 0;
+  };
+  wstore(glob, 4, nb);
+  wstore(glob, 6, nc);
+  return 0;
+}
+// The ONE push body: every push writes its three words at the live index and
+// bumps the count.  Growing FIRST keeps the index in range on the entry that
+// crosses the capacity.
+defun Rt.rootPush(kind : word, slot : word, np : word) -> word {
+  word glob = rawcall rt_glob_addr();
+  word n = wload(glob, 5);
+  word cap = wload(glob, 6);
+  word grown = if (n >= cap) {
+    call Rt.rootGrow();
+    return 0;
+  } else {
+    return 0;
+  };
+  word base = wload(glob, 4);
+  wstore(base, n * 3, kind);
+  wstore(base, n * 3 + 1, slot);
+  wstore(base, n * 3 + 2, np);
+  wstore(glob, 5, n + 1);
+  return 0;
+}
+// `slot` is the ADDRESS of a one-word pointer variable that MUST point at the
+// HEAD of a GC object (gc.h:155-161): the marker reads the header at *(ptr-1),
+// so an interior/tail pointer would read a garbage header.
+defun Rt.rootPushPtr(slot : word) -> word {
+  call Rt.rootPush(0, slot, 0);
+  return 0;
+}
+// A by-value Value root: the walker rewrites the Value's interior pointers in
+// place; the Value itself never moves.
+defun Rt.rootPushValue(slot : word) -> word {
+  call Rt.rootPush(1, slot, 0);
+  return 0;
+}
+// N by-value Values rooted by base + a LIVE count pointer (`np` is the address
+// of the i32 the frame's `hdr->live` / ApplyState's `live` word holds).
+defun Rt.rootPushValueArray(base : word, np : word) -> word {
+  call Rt.rootPush(2, base, np);
+  return 0;
+}
+defun Rt.rootPop() -> word {
+  word glob = rawcall rt_glob_addr();
+  word n = wload(glob, 5);
+  word bad = if (n == 0) {
+    call Rt.die(rawstr("qbe-rt: midgc: root pop on an empty registry"));
+    return 0;
+  } else {
+    return 0;
+  };
+  wstore(glob, 5, n - 1);
+  return 0;
+}
+defun Rt.rootWatermark() -> word {
+  return wload(rawcall rt_glob_addr(), 5);
+}
+defun Rt.rootPopTo(wm : word) -> word {
+  word glob = rawcall rt_glob_addr();
+  word n = wload(glob, 5);
+  word bad = if (wm > n) {
+    call Rt.die(rawstr("qbe-rt: midgc: root pop_to above the registry depth"));
+    return 0;
+  } else {
+    return 0;
+  };
+  wstore(glob, 5, wm);
+  return 0;
+}
+// ===== the stage-6 B0 frame machinery (VERBATIM rt.zig rt_frame_enter/
+// rt_frame_leave, rt.zig:225-321).  The pooled freelist-head ARRAY lives in
+// the U1c globals block (RtGc: words 16..16+8192, indexed by nslots; bound
+// 8192, giants never pooled).  Two further globals are needed that the RtGc
+// layout comment does not name: word 1 = frame_top (the active-frame stack
+// head), word 2 = no_frame_reuse (read ONCE in Rt.main, checked here — the
+// rt.zig:240-249 discipline; a per-call getenv is the measured 8.4% trap).
+// The header is 40 bytes = 5 words and is the file-scoped `struct FrameHdr`
+// above (the ONE name -> slot table: live@0 (i32), wm@1, next@2, freeNext@3,
+// _pad@4 — the rt.zig slots pointer field, which neither shape writes; the
+// slots DATA starts at +40, word 5).  A Value is 40 bytes = 5 words, so
+// zeroing is 5 words per slot.
+// Zero-BEFORE-root: the reused block's stale slots are memset to the
+// number-0 Value (tag 0, payload 0) BEFORE rootPushValueArray — otherwise
+// scanValue chases freed GC pages.
+//
+// perf U-P3 "live-zero" — THE WORD ARM NO LONGER ZEROES THE WHOLE BLOCK, and
+// the contract that replaces the memset is a PAIR (this file + Lower's emit).
+// The memset existed because slot 0 was set to nslots at enter, i.e. the scan
+// covered every slot in the frame, so every slot had to hold a GC-safe word.
+// On the word arm a Value IS one 8-byte word (VR1), so the scan's count can be
+// bumped instead: frame-enter writes `hdr->live = 0` and Lower emits ONE
+// `storel L_i` into this field before every call that can reach a safepoint,
+// L_i being a per-call-site constant (1 + the highest slot that provably holds
+// a Value at that point).  A slot is therefore covered only after the body has
+// stored a Value into it, and a kind-2 scan of the frame can never read a
+// stale slot.  TWO THINGS KEEP IT SOUND AND BOTH LIVE IN LOWER: (a) the bump
+// is emitted at EVERY call site (a call is a safepoint unless proven
+// otherwise — the set is complete by construction, not by enumeration), and
+// (b) the slots BELOW L_i that are not yet written are zeroed at ENTER, one
+// store each, because the scan's coverage is a PREFIX: `%s0` (the result area)
+// and every slot a sibling branch allocated are covered while still unwritten,
+// and covering a stale word would scan a freed pointer.  The val arm keeps the
+// memset and `live = nslots`: a val-arm slot is written tag-word-then-payload,
+// so no single store marks it covered, and the memset is what makes its
+// coverage safe.
+//
+// WHAT THIS DOES *NOT* TOUCH: the root push still happens after the enter-side
+// zeroing on both arms, the registry layout and the kind-2 np contract are
+// unchanged (`np` still points at this field, read AT SCAN TIME), and slot 4
+// now carries nslots for frame-leave's giant/pool decision (see the header
+// table above) — the pool bucket is the frame's SIZE, and slot 0 stopped
+// being it.
+//
+// THE 175x FIX (stage-6 B0perf), THE ~3.4x->~1x CLOSE (stage-6 B0perf-2) and
+// THE BULK-ZERO CLOSE (stage-6 P1e): the original loop stored ONE BYTE per
+// iteration and re-boxed the decremented count (`mknum(...)`) on every `recur`
+// — an ALLOCATION per byte, nslots*40 allocations per frame.  B0perf zeroed a
+// full 40-byte SLOT (5 words) per iteration; B0perf-2 made that loop a rawAbi
+// WORD defun (frameZero) so it allocated NOTHING — but it was still a LOOP,
+// ~8-10 instructions per 40-byte slot.  P1e deletes the loop entirely: ONE
+// `rawcall memset(base, 0, 40 * nslots)` zeroes the whole block — the exact
+// `@memset(hdr.slots[0..nslots], zeroValue())` Zig emits (rt.zig:281).  Byte
+// equivalence: a Value is 5 words, and the loop wrote five zero WORDS per slot
+// (40 zero bytes) — memset writes the same 40*nslots zero bytes in one call.
+// Header word 4 (the rt.zig `slots` pointer field) is written by BOTH shapes
+// again since U-P3: it carries nslots (one store at enter) because slot 0
+// stopped carrying it, and frame-leave's giant/pool decision reads it.  The
+// Mid frame path never READ the word before (Rt.rootPushValueArray takes
+// base+live explicitly), so nothing else changes with the re-tenancy.
+//
+// NOTE (P1e item 2, re-measured by perf U-P1 frame-mech): the `mknum`-to-slot-
+// then-`payload` round-trip IS the word-join-via-memory idiom and it is the
+// LANGUAGE'S FLOOR for a conditional WORD — a rawAbi WORD defun has no word
+// join (`lowerTailWordBranches` rejects a tail If whose two branches both
+// return a word, no phi), a word-valued `?:` is a loud `wordProducerMessage` in
+// a value slot, and a one-sided non-diverging mid-block if is a loud J7 reject,
+// so a conditional EFFECT can only be a dead bind and a conditional VALUE can
+// only be a val select.  What U-P1 therefore removed is every select the floor
+// does NOT force: frameBlock's globals base and bucket head are now word
+// arithmetic (`inPool` and a masked load, no box, no tag dispatch) and only the
+// RESULT still goes through one select; frame-enter and frame-leave each read
+// `rt_glob_addr` ONCE and inline the registry seats they used to call
+// (rootWatermark's word-5 load, rootPopTo's truncation + its loud guard), while
+// frame-enter's root PUSH stays a CALL because TestMain's `P1e zero-BEFORE-root`
+// row keys on the `q_Rt_x2erootPushValueArray` symbol it emits.
+// WORD ARM (perf VR3c AREA 4): the HEADER does not move — 5 words / 40 bytes,
+// `base = hdr + 40`, the pooled-freelist index by `nslots`, and NO anchor words
+// (the P8 invariant).  The SLOT stride flips, 40 -> 8 bytes, in the two places
+// that size a frame: frameBlock's `bytes` and the memset — which U-P3 DELETED
+// on this arm, replacing it with Lower's per-safepoint live bumps plus the
+// enter-side zeroing of exactly the slots the bumps can cover while still
+// unwritten (see the U-P3 NOTE above; the val arm keeps both).
+// Everything BELOW `base` already follows the instance rather than this text:
+// the emitted slot address table, the param/capture/result blits and slot 0/1's
+// materialisation are VR3b2's frame-stride port, and the collector reaches the
+// slots through Rt.rootPushValueArray, whose Value stride is gcScanValueArray's
+// (AREA 3).
+defun Rt.frameBlock(nslots : word) -> word {
+  word bytes = 40 + VALBYTES * nslots;
+  // THE BOUND, BRANCHLESS.  A frame at or above the pool bound (a GIANT) has no
+  // bucket: `inPool` is 0, so its INDEX is 0 (the region word, always a safe
+  // read) and its head is masked to 0 — the pop below cannot run for it and
+  // the malloc'd block is never pooled, which is what keeps frame-leave's
+  // `n >= 8192` free arm its only owner.  Both selects the old spelling made
+  // here (a boxed `mknum`/`payload` pair per word) are gone: the index is word
+  // arithmetic and the head is one masked load.
+  word inPool = nslots < 8192;
+  word g = rawcall rt_glob_addr();
+  *FrameHdr h = inPool * wload(g, inPool * (16 + nslots));
+  // POP: the bucket head becomes the block's freeNext.  A zero head is an
+  // empty bucket (or a giant) — malloc it instead, below.
+  word popped = if (h != 0) {
+    wstore(g, 16 + nslots, h->freeNext);
+    return 0;
+  } else {
+    return 0;
+  };
+  // THE ONE SELECT LEFT, and it is the language's floor: a conditional WORD
+  // has no other spelling — a rawAbi tail If with two word-returning branches
+  // is a loud Err (Lower's lowerTailWord, no phi), so the block comes out
+  // through the box/extract identity the file already uses.  It runs ONCE now
+  // (the old body boxed and re-dispatched THREE words: the globals base, the
+  // bucket head and this result).
+  word r = payload((h != 0) ? mknum(h) : mknum(rawcall malloc(bytes)), 0);
+  return r;
+}
+
+defun Rt.frame-enter(nslots : word) -> word {
+  *FrameHdr hdr = call Rt.frameBlock(nslots);
+  word base = [word](hdr) + 40;
+  // U-P3: the word arm zeroes NOTHING here — a Value is one 8-byte word, so
+  // Lower bumps the scan's count instead (see the family NOTE above) and the
+  // slots it covers are the ones the body already stored.  live starts at 0,
+  // which is also the value frame-leave and the first bump read as "nothing
+  // covered yet".
+  hdr->live = 0;
+  // THE SIZE, for frame-leave's pool decision (header slot 4).  It cannot be
+  // slot 0 any more on the word arm (that is the bumping live count), and the
+  // pool bucket is keyed by the frame's SIZE — a frame pooled under its live
+  // count would be handed out for a different nslots.
+  hdr->_pad = nslots;
+  // ONE globals read for the whole body (the block, the watermark, the frame
+  // chain and the root push all live in it).  The watermark is INLINED
+  // Rt.rootWatermark — a load of word 5, the registry depth — instead of a call
+  // that loaded the same word through its own rt_glob_addr.
+  word glob = rawcall rt_glob_addr();
+  word wm = wload(glob, 5);
+  hdr->wm = wm;
+  hdr->next = wload(glob, 1);
+  wstore(glob, 1, hdr);
+  // THE ROOT PUSH STAYS A CALL, and that is a PIN, not an oversight:
+  // TestMain's `P1e zero-BEFORE-root` row (TestMain.elm:2668, predicate
+  // zeroBeforeRootPush at :17396) reads this defun's IL and requires a
+  // `q_Rt_x2erootPushValueArray` call AFTER the enter-side zeroing.  Inlining
+  // the three wstores would delete the symbol the row keys on and turn it red,
+  // so the push stays spelled as the call the row measures — the ORDER is the
+  // correctness property, and it is unchanged: on the val arm the memset above
+  // runs first, on the word arm Lower's enter-side zero stores do (they are the
+  // prologue's, i.e. this call's caller).
+  call Rt.rootPushValueArray(base, hdr);
+  return base;
+}
+
+defun Rt.frame-leave() -> word {
+  word glob = rawcall rt_glob_addr();
+  *FrameHdr hdr = wload(glob, 1);
+  word bad = if (hdr == 0) {
+    call Rt.die(rawstr("qbe-rt: rt_frame_leave with no frame"));
+    return 0;
+  } else {
+    return 0;
+  };
+  wstore(glob, 1, hdr->next);
+  // POP-TO, INLINED (Rt.rootPopTo's body): truncate the registry back to the
+  // depth this frame took at enter.  NEVER a bare pop — a nested frame or an
+  // apply arm's env root would be the entry a bare pop removed, the frame's
+  // own ROOT_VALUE_ARRAY would leak, and every later collect would scan a freed
+  // block's stale slots (the historical qbe-gcbug).  The truncation guard is
+  // kept LOUD and in the same place: `wm > n` is the lost-balance fatal, now a
+  // bare word compare instead of a call's boxed one.
+  word wm = hdr->wm;
+  word rn = wload(glob, 5);
+  word imbalanced = if (wm > rn) {
+    call Rt.die(rawstr("qbe-rt: midgc: root pop_to above the registry depth"));
+    return 0;
+  } else {
+    return 0;
+  };
+  wstore(glob, 5, wm);
+  // THE FRAME'S SIZE, not its live count: header slot 4 is written by
+  // frame-enter on both arms (U-P3 — slot 0 is a bumping live count on the
+  // word arm and would pool a 24-slot frame in the bucket of whatever was live
+  // in it).  The pool is keyed by SIZE, and the giant cutoff below is the same
+  // 8192 frameBlock bounds.
+  word n = hdr->_pad;
+  word pooled = if (wload(glob, 2) != 0) {
+    // QBE_NO_REUSE: frame-leave never pools here, and this arm is the only
+    // writer of the frame pool, so under the knob the pool stays empty and
+    // every frame is malloc'd — free it, closing the per-enter leak.
+    rawcall free(hdr);
+    return 0;
+  } else {
+    if (n >= 8192) {
+      // Giants are never pooled (frameBlock's g is 0), so they are always
+      // malloc'd — free them, closing the documented no-free path.
+      rawcall free(hdr);
+      return 0;
+    } else {
+      hdr->freeNext = wload(glob, 16 + n);
+      wstore(glob, 16 + n, hdr);
+      return 0;
+    }
+  };
+  return 0;
+}
+
+// A DIAGNOSTIC MUST NOT DEPEND ON THE VALUE WIDTH (native-w32-segv).  `msg` is
+// a RAW C string (`rawstr` data, a `mkstr` body), and the length of a C string
+// is `strlen` on that WORD — so it is computed raw, exactly as `Rt.cStrLenGo`
+// does inside (`payload(i,0) + strlen(payload(ptr,0) + payload(i,0))` with i=0),
+// and ONLY the count is boxed.  The old spelling boxed the POINTER
+// (`call Rt.cStrLenGo(mknum!(msg), ...)`) and at four bytes that is the defect:
+// an address above the i29 fixnum (EVERY PIE link, whose .data sits at 0x55..)
+// fails the assert, whose own failure arm calls THIS defun with another static
+// address, so the diagnostic recursed into itself until the stack faulted —
+// MEASURED rc 139, `#0 q_Rt_x2edie` repeating, and the sentence that names
+// `-no-pie` never printed.  A die path that cannot print is not a fail-fast.
+defun Rt.die(msg : word) -> word {
+  val len = mknum!(rawcall strlen(msg));
+  rawcall write(2, msg, payload(len, 0));
+  rawcall write(2, rawstr("\n"), 1);
+  rawcall exit(1);
+  return 0;
+}
+// The same seat, same reason: `mknum(m)` boxes the static pointer at four bytes
+// (the round trip fails, so the box holds a truncated address and the walk
+// below reads it).  Box the LENGTH instead; halt stays `allocating` (plain
+// `mknum`, which is the fact Mid/Rt's rawAbi row pins).
+defun Rt.halt() -> word {
+  word m = rawstr("qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)");
+  val len = mknum(rawcall strlen(m));
+  rawcall write(2, m, payload(len, 0));
+  rawcall write(2, rawstr("\n"), 1);
+  rawcall exit(1);
+  return 0;
+}
+// THE BOOLEAN PAYLOAD IS A WORD (32 BITS), NOT A PAYLOAD WORD'S 64 BITS.  A
+// bool's payload is declared `i32` in the Zig `Value` union (gc/types.zig:
+// `boolean: i32`) and the Mid writers store it with a 32-bit store
+// (Mid/Qbe/Lower's `lowerLit` LBoolean arm and `reboxBoolean`), so the HIGH
+// HALF of that payload word is whatever the cell held before — undefined for a
+// Zig-allocated Value, and the memset/kernel zeros are the only reason the
+// current emit reads it as 0.  `payload32` is `loadsw`+`extsw` on that word,
+// i.e. exactly the read the checker's own `:val`-cond test emits
+// (Lower's unboxedValBool test: `loadw` of the payload word).  MEASURED in the
+// .ssa: `false` lowers to `storew 0` and every one of these reads was `loadl`
+// of the same word.
+defun Rt.cStrEq(a : word, b : word) -> word {
+  val eq = call Rt.cStrEqGo(mknum(a), mknum(b), mknum(0));
+  return payload32(eq, 0);
+}
+
+// A C-string equality (both sides NUL-terminated raw pointers) is `strcmp`
+// (bulkmem).  The walk stopped at `b`'s terminator and required `a`'s byte there
+// to be 0, which IS `strcmp(..) == 0`.
+defun Rt.cStrEqGo(a : val, b : val, i : val) -> val {
+  return mkbool(rawcall strcmp(payload(a, 0) + payload(i, 0), payload(b, 0) + payload(i, 0)) == 0);
+}
+
+defun Rt.metaGo(blk : val, i : val) -> val {
+  word nW = wload(payload(blk, 0), 2);
+  if (mkbool(payload(i, 0) >= nW)) {
+    return mkbool(0);
+  }
+  word baseW = wload(payload(blk, 0), 0);
+  word entryW = wload(payload(blk, 0), 1);
+  word row = baseW + (payload(i, 0) * 24);
+  word nameW = wload(row, 0);
+  word eq = call Rt.cStrEq(nameW, entryW);
+  if (mkbool(eq != 0)) {
+    wstore(payload(blk, 0), 3, wload(row, 1));
+    wstore(payload(blk, 0), 4, wload(row, 2));
+    return mkbool(1);
+  }
+  recur(blk, mknum(payload(i, 0) + 1));
+}
+
+defun Rt.parseArgsGo(blk : val, j : val) -> val {
+  word nargsW = wload(payload(blk, 0), 2);
+  if (mkbool(payload(j, 0) >= nargsW)) {
+    return mknum(0);
+  }
+  word bufW = wload(payload(blk, 0), 0);
+  word argvW = wload(payload(blk, 0), 1);
+  // THE ENTRY-ARG BUFFER'S PITCH IS THE LAYOUT'S, TWINNED (perf
+  // word-arm-corpusrun).  It used to be a PRIVATE 40 on both arms — "agreed by
+  // writer and reader, so correct" — and that was WRONG IN THE DIRECTION THAT
+  // DROPS LIVE VALUES: `Rt.main` registers the buffer with
+  // `Rt.rootPushValueArray(abuf, abuf + 1280)`, and a kind-2 root's COUNT is the
+  // number of VALUES the collector scans at the layout's stride (8 on the word
+  // arm), so at a 40-byte pitch the scan covered `8 * nargs` bytes of a region
+  // whose args sit at `40 * j` — arg 1 was OUTSIDE the root for any nargs <= 5,
+  // and a float arg is a HEAP cell, so a scavenge in the window between the
+  // registration and `rt_callN` would have handed the entry a stale Value.
+  // Twinning the pitch makes the region exactly `nargs` Values, which is what
+  // the registration already says.  The WRITER below and the READERS in
+  // `Rt.main` (`a1 .. a31`) move TOGETHER or the entry reads its arguments from
+  // the wrong cells — `word-arm-corpusrun.sh` is the row that catches a
+  // one-sided move (120 registered argument vectors, both arms, stdout+rc).
+  // (VAL-REMOVAL V1/U1c-2b-fix PART 4) THE PITCH IS `VALBYTES`, NOT 8.  At 8
+  // bytes the two are the same number, which is why the one-sided 8 survived:
+  // the READER (Rt.main's `a1 .. a31`, `abuf + VALBYTES*j`) and the ROOT
+  // REGISTRATION (`rootPushValueArray(abuf, abuf + 1280)` = `nargs` Values at
+  // the layout's stride) both move with the layout, and only this writer did
+  // not — so at 4 bytes arg `j` was written at `8*j` and read at `4*j`, and
+  // every argument past the first landed outside the registered root.
+  // MEASURED (w455, part 3): the mismatch is unexercised by vecfill (arity 1).
+  word argPtr = bufW + (payload(j, 0) * VALBYTES);
+  // >>> QBE_W64-ONLY
+  word argStr = wload(argvW, 2 + payload(j, 0));
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  // THE SAME LOW COPY FOR EVERY ENTRY ARGUMENT (VAL-REMOVAL V1/U1c-2a): the
+  // argument strings are stack pointers too, and `Rt.parseArg` boxes its `argN`
+  // (it is a `val`), so the pointer has to be below 2^28 before it is boxed.
+  // See Rt.main's note for the measurement.
+  word argStr = rawcall strdup(wload(argvW, 2 + payload(j, 0)));
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W32-ONLY
+  // (W500) THE SAME BOUND AT THE READER'S BOX (the W497 entry guard runs before
+  // any of these allocations exist, so it cannot see them): `argPtr` is inside
+  // `abuf` (malloc(648) in Rt.main) and `argStr` is the strdup above, and BOTH
+  // ride number Values into `Rt.parseArg` on the next line.  A mid-run brk
+  // failure is what makes this a live seat rather than a theoretical one: glibc
+  // falls back to mmap per allocation, so one of these two can land above 2^32
+  // in a run whose entry block did not — the exact per-allocation shape the
+  // W497 row's rationale names.  Checked at the box, which is where the
+  // truncation is.
+  val argsBad = if ((argPtr >= (1073741824 * 4)) + (argStr >= (1073741824 * 4)) != 0) {
+    call Rt.die(rawstr("qbe-rt: an entry-argument pointer is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return mknil;
+  } else {
+    return mknil;
+  };
+  // <<< QBE_W32-ONLY
+  word rc = payload(call Rt.parseArg(mknum(argPtr), mknum(argStr)), 0);
+  if (mkbool(rc != 0)) {
+    return mknum(2);
+  }
+  recur(blk, mknum(payload(j, 0) + 1));
+}
+
+defun Rt.main(argc : word, argv : word) -> word {
+  word usage = rawstr("usage: <prog> <entry-name> [int|float-arg ...]\n");
+  word toomany = rawstr("qbe-rt: >32 entry args not supported\n");
+  word u = if (mkbool(argc < 2)) {
+    val len = call Rt.cStrLenGo(mknum(usage), mknum(0));
+    rawcall write(2, usage, payload(len, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  word nargs = argc - 2;
+  word argvMode = rawcall getenv(rawstr("AOTRUN_ARGV"));
+  word t = if (mkbool(argvMode == 0) && mkbool(nargs > 32)) {
+    val len2 = call Rt.cStrLenGo(mknum(toomany), mknum(0));
+    rawcall write(2, toomany, payload(len2, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  word lim = rawcall malloc(16);
+  word qnl = rawcall getenv(rawstr("QBE_NO_RLIMIT"));
+  word rl = if (mkbool(qnl == 0)) {
+    word rc = rawcall getrlimit(3, lim);
+    word rl2 = if (mkbool(rc == 0)) {
+      word cur = wload(lim, 0);
+      word rl3 = if (mkbool(cur < 67108864)) {
+        wstore(lim, 0, 67108864);
+        rawcall setrlimit(3, lim);
+        return 0;
+      } else {
+        return 0;
+      };
+      return 0;
+    } else {
+      return 0;
+    };
+    return 0;
+  } else {
+    return 0;
+  };
+  // >>> QBE_W64-ONLY
+  word entry = wload(argv, 1);
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  // THE ENTRY NAME IS COPIED INTO THE LOW MALLOC HEAP FIRST (VAL-REMOVAL
+  // V1/U1c-2a).  argv's strings live on the STACK (MEASURED: 0x7ffc...), and
+  // this runtime carries a raw address as an i29 FIXNUM, so `mknum(stack ptr)`
+  // boxes a TRUNCATED pointer and `Rt.cStrEq` then dereferences 0x68b15c75
+  // (MEASURED: SIGSEGV inside cStrEqGo on the first w32 run).  strdup's block
+  // is in the brk heap, which a -no-pie binary keeps just above .bss — below
+  // 2^28, the same range the gc region is reserved in.
+  word entry = rawcall strdup(wload(argv, 1));
+  // <<< QBE_W32-ONLY
+  word base = wload(rawsym("qbe_meta"), 0);
+  word metaN = wload(rawsym("qbe_meta_len"), 0);
+  word mblk = rawcall malloc(40);
+  wstore(mblk, 0, base);
+  wstore(mblk, 1, entry);
+  wstore(mblk, 2, metaN);
+  // >>> QBE_W32-ONLY
+  // (W497) THE SAME BOUND AS THE STAGING SEAT, AT THE FIRST SEAT THAT BOXES A
+  // C-HEAP ADDRESS: `mblk` and `entry` are both handed to `Rt.metaGo` as number
+  // Values (`mknum(mblk)`), and at four bytes that box's payload is 4 bytes, so
+  // a base at or above 2^32 truncates.  MEASURED, and this is the seat the
+  // standard repro actually reaches: `MALLOC_MMAP_THRESHOLD_=1` sends both
+  // mallocs to mmap (~0x7f..) and the run SEGVs inside `q_Rt_x2emetaGo`
+  // (gdb: `#0 q_Rt_x2emetaGo`, `#1 main`) — the collector never runs, so the
+  // death w491 attributed to the staging array is a SECOND seat of the same
+  // class, and guarding only the staging seat would leave this one fail-open.
+  // The advice is the same: put the knob back, or run the arm where an address
+  // above 2^32 is ordinary (8 bytes).
+  word boxed = (mblk >= (1073741824 * 4)) + (entry >= (1073741824 * 4));
+  word boxedBad = if (boxed != 0) {
+    call Rt.die(rawstr("qbe-rt: the driver's entry block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W32-ONLY
+  val found = call Rt.metaGo(mknum(mblk), mknum(0));
+  word nf = if (mkbool(payload32(found, 0) == 0)) {
+    word pre = rawstr("qbe-rt: entry '");
+    val plen = call Rt.cStrLenGo(mknum(pre), mknum(0));
+    rawcall write(2, pre, payload(plen, 0));
+    val elen = call Rt.cStrLenGo(mknum(entry), mknum(0));
+    rawcall write(2, entry, payload(elen, 0));
+    word suf = rawstr("' not in qbe_meta\n");
+    val slen = call Rt.cStrLenGo(mknum(suf), mknum(0));
+    rawcall write(2, suf, payload(slen, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  word code = wload(mblk, 3);
+  // THE ROW'S THIRD 8-BYTE WORD IS TWO 32-BIT FIELDS (RtLayout: arity at
+  // offset 16, the ABI CLASS at offset 20 — the class sits in the 4-byte pad
+  // the row always had, so the 24-byte stride and every offset above it are
+  // unchanged).  Read together, then split.
+  //
+  // THE REFUSE (F1).  This driver passes the caller's argument VALUES in `l`
+  // registers and reads a `:val` result (rt_callN, below).  An entry whose
+  // signature uses a `d` register — a `float` parameter or a `float` result —
+  // is a different ABI, and calling it this way is a SILENT MISCOMPILE, not an
+  // error: MEASURED before this check, `UserMidFlt.half 4` printed 0 and
+  // `UserMidDparam.lt 1.0` SEGFAULTED (rc=139).  The class word is what lets
+  // the driver say so BY NAME, before any rt_callN dispatch and before the
+  // boot.  The message names the entry AND the cause, because the way out is
+  // not obvious from "0" or a segfault.
+  //
+  // THE CLASS HAS FOUR VALUES (F9 widened F1's pair; the fix round split the
+  // word-ABI arm in two): 0 = the VALUE ABI (the rt_callN path below), 1 = a
+  // `d` register somewhere (refused right here), 2 = the WORD ABI (all params
+  // one raw word, the result one raw word — dispatched by the class-2 ladder
+  // further down), 3 = a word RESULT beside a STRUCT VALUE parameter (an
+  // argument no by-name route can build — refused by name below).  This region
+  // refuses ONLY class 1: a word-ABI entry uses no `d`, and on this arm it is
+  // SUPPORTED.
+  word arityRaw = wload(mblk, 4);
+  word arity = arityRaw & (2147483647 * 2 + 1);
+  // THE CLASS IS THE HIGH HALF, and it is tested by COMPARISON rather than by a
+  // shift: Mid's `word` arithmetic is 32-BIT (a `>>> 32` emits `=w shr`, which
+  // x86 masks to a shift of 0 — MEASURED, it read the ARITY back and refused
+  // every entry), while a COMPARE is 64-bit (`cnel`).  The arity is < 2^32, so
+  // `>= 2^32` is "class >= 1" and `>= 2*2^32` is "class >= 2" — i.e. class 1 is
+  // the interval between the two.
+  word ncls = if (mkbool(arityRaw >= (1073741824 * 4)) && mkbool(arityRaw < (1073741824 * 8))) {
+    word cpre = rawstr("qbe-rt: entry '");
+    val cplen = call Rt.cStrLenGo(mknum(cpre), mknum(0));
+    rawcall write(2, cpre, payload(cplen, 0));
+    val celen = call Rt.cStrLenGo(mknum(entry), mknum(0));
+    rawcall write(2, entry, payload(celen, 0));
+    word csuf = rawstr("' takes or returns a float (d register) - the by-name driver passes l registers only\n");
+    val cslen = call Rt.cStrLenGo(mknum(csuf), mknum(0));
+    rawcall write(2, csuf, payload(cslen, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  // CLASS 3 ON THE WORD ARM IS REFUSED BY NAME (F9 fix round).  Its signature
+  // is a word ABI with a STRUCT VALUE parameter: the callee reads a block
+  // ADDRESS for that parameter, and the driver has only the caller's parsed
+  // argument words — `rt_callwN` would pass the word where the address belongs
+  // (MEASURED before this refuse, c789891: a struct-param `-> word` entry named
+  // by name SIGSEGVed, rc=139).  There is no value route for it either (the
+  // entry is not value-ABI), so the only honest answer is this sentence.
+  // NOTE the interval: class 2 is [2^33, 3*2^32) and its ladder below says so,
+  // so a class-3 row never enters it.
+  word n3 = if (mkbool(arityRaw >= (1073741824 * 12))) {
+    word tpre = rawstr("qbe-rt: entry '");
+    val tplen = call Rt.cStrLenGo(mknum(tpre), mknum(0));
+    rawcall write(2, tpre, payload(tplen, 0));
+    val telen = call Rt.cStrLenGo(mknum(entry), mknum(0));
+    rawcall write(2, entry, payload(telen, 0));
+    word tsuf = rawstr("' takes a struct or value parameter with a word result - the by-name driver cannot pass it (word arm: supported for all-word signatures); export a val wrapper\n");
+    val tslen = call Rt.cStrLenGo(mknum(tsuf), mknum(0));
+    rawcall write(2, tsuf, payload(tslen, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  // ZIGHOST Z5: the boot is Mid's.  The old seat returned 1 after
+  // "qbe-rt: gc init failed" when the Zig Gc could not map its reservation;
+  // there is no Zig Gc to fail now, and a Mid malloc has no returnable
+  // failure (a null deref is the failure), so there is no branch to keep.
+  val booted = call Rt.boot(mknil);
+  word nreuse = rawcall getenv(rawstr("QBE_NO_REUSE"));
+  wstore(rawcall rt_glob_addr(), 2, nreuse != 0);
+  word ntailstage = rawcall getenv(rawstr("QBE_NOTTAILSTAGE"));
+  wstore(rawcall rt_glob_addr(), 13, ntailstage != 0);
+  word tsbuf = rawcall malloc(120);
+  wstore(rawcall rt_glob_addr(), 12, tsbuf);
+  word abuf = rawcall malloc(1288);
+  word entry_nargs = payload(mkbool(argvMode != 0) ? mknum(0) : mknum(nargs), 0);
+  word pblk = rawcall malloc(24);
+  wstore(pblk, 0, abuf);
+  wstore(pblk, 1, argv);
+  wstore(pblk, 2, entry_nargs);
+  // >>> QBE_W32-ONLY
+  // (W500) THE THIRD DRIVER SEAT OF THE W497 CLASS: `pblk` is malloc(24) just
+  // above and it is handed to `Rt.parseArgsGo` as a number Value on the next
+  // line, so at four bytes its payload is the low half of the address.  The
+  // entry guard at the top of this defun checks the addresses IT boxes (mblk,
+  // entry) and runs before this allocation exists, so a mid-run brk failure
+  // that sends THIS malloc to mmap truncates here with no die — which is why
+  // the check belongs at the seat.
+  word pblkBad = if (pblk >= (1073741824 * 4)) {
+    call Rt.die(rawstr("qbe-rt: the driver's argument block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W32-ONLY
+  val prc = call Rt.parseArgsGo(mknum(pblk), mknum(0));
+  word pre = if (mkbool(payload(prc, 0) != 0)) { rawcall exit(2); return 0; } else { return 0; };
+  // THE ENTRY-ARG ROOT, AND WHAT IT COVERS (perf word-arm-corpusrun).
+  // A kind-2 registration's COUNT is the number of VALUES the collector scans
+  // at the LAYOUT's stride (`Rt.gcScavRoots`/`gcMarkRoots` read the i32 at `np`
+  // and call `gcScanValueArray`), so the region must be a real Value array: the
+  // args at `a1 .. a31`, one per value word (8 bytes at QBE_WORDWIDTH=64, 4 at
+  // 32).  The count cell (word 160 = byte 1280) is OUTSIDE the scanned region
+  // on BOTH arms — 32 args is the most `Rt.main` admits (`nargs > 32` is the
+  // usage error), so the live region is 32*8 = 256 bytes at 64 and 32*4 = 128
+  // at 32, and 1280 is past 32 cells at ANY cell size this tree has ever
+  // emitted (the retired 40-byte val cell is the widest, 40*32 = 1280, and the
+  // cell starts where that would end).  THAT matters: the cell holds a raw i64
+  // count, not a Value, and a scan that reached it would read it as one.  The
+  // bound is `RtLayout.maxArity`'s (32) and every number here moves with it.
+  wstore(abuf, 160, entry_nargs);
+  call Rt.rootPushValueArray(abuf, abuf + 1280);
+  // >>> QBE_W32-ONLY
+  // (RESIDUALS-A) `argv` IS A C-STACK POINTER AND IS BOXED ON THE NEXT LINE:
+  // copy it (the pointer array AND every string in it) to the low C heap first.
+  // See `Rt.argvLowCopy`'s note for the measurement and the class difference
+  // from the W497/W500 bound, and `Rt.argvInstall`'s `blk` guard for the block
+  // this copy is stored into.
+  word argvLow = call Rt.argvLowCopy(argv, nargs);
+  call Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argvLow));
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
+  call Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argv));
+  // <<< QBE_W64-ONLY
+  word a1 = abuf + VALBYTES;
+  word a2 = abuf + VALBYTES2;
+  word a3 = abuf + VALBYTES3;
+  word a4 = abuf + VALBYTES4;
+  word a5 = abuf + VALBYTES5;
+  word a6 = abuf + VALBYTES6;
+  word a7 = abuf + VALBYTES7;
+  word a8 = abuf + VALBYTES8;
+  word a9 = abuf + VALBYTES9;
+  word a10 = abuf + VALBYTES10;
+  word a11 = abuf + VALBYTES11;
+  word a12 = abuf + VALBYTES12;
+  word a13 = abuf + VALBYTES13;
+  word a14 = abuf + VALBYTES14;
+  word a15 = abuf + VALBYTES15;
+  word a16 = abuf + VALBYTES16;
+  word a17 = abuf + VALBYTES17;
+  word a18 = abuf + VALBYTES18;
+  word a19 = abuf + VALBYTES19;
+  word a20 = abuf + VALBYTES20;
+  word a21 = abuf + VALBYTES21;
+  word a22 = abuf + VALBYTES22;
+  word a23 = abuf + VALBYTES23;
+  word a24 = abuf + VALBYTES24;
+  word a25 = abuf + VALBYTES25;
+  word a26 = abuf + VALBYTES26;
+  word a27 = abuf + VALBYTES27;
+  word a28 = abuf + VALBYTES28;
+  word a29 = abuf + VALBYTES29;
+  word a30 = abuf + VALBYTES30;
+  word a31 = abuf + VALBYTES31;
+  word fslot = rawcall malloc(8);
+  word modelslot = rawcall malloc(40);
+  // >>> QBE_W64-ONLY
+  // CLASS 2 — THE WORD-ABI ENTRY (F9).  Its SIGNATURE is all raw words: every
+  // parameter one `l`, the result one `l` (meta class 2, derived in
+  // `entryAbiClass` from the same ABI table the emitted signature reads).  So
+  // NEITHER of this driver's value transformations may be applied to it: the
+  // arguments arrive TAGGED (the cells hold Values, parsed by Rt.parseArg) and
+  // are untagged here with the arm's own `payload(v, 0)` — the value word read
+  // then untagged at width (U1c-1 R1) — and the result comes back RAW, so it is
+  // BOXED with `mknum` into the very slot the d-arms store a Value in.  That
+  // last point is what leaves the print path below untouched: it reads a Value
+  // from `fslot` whether the entry was value-ABI or word-ABI.
+  //
+  // THE CELLS ARE THE SAME ONES the d-arms use (`abuf` is arg 0, `a<i>` is arg
+  // i — the pitch is the layout's, see Rt.parseArgsGo), so the two ladders
+  // cannot read different arguments.
+  //
+  // THE RESULT IS WRITTEN by `rt_callwN` with the LAYOUT's value-word store and
+  // read back HERE as one MACHINE word (`wload(wout, 0)`): at the 8-byte value
+  // word the two are the same `storel`/`loadl`, which is what the W64 region
+  // says; the W32 twin below refuses BY NAME rather than read a 4-byte word
+  // through an 8-byte load.
+  word wout = rawcall malloc(8);
+  // The cell `fslot` will point at: the print path below reads a VALUE through
+  // that pointer (`vecload(fptr, 0)`), so the boxed word is written HERE with
+  // `vecstore` (the layout's value-word store) and `fslot` carries its address —
+  // exactly the shape the d-arms get for free from an aggregate call result.
+  word rcell = rawcall malloc(8);
+  // THE INTERVAL IS CLASS 2'S ALONE: [2^33, 3*2^32).  Class 3 (a struct-VALUE
+  // parameter beside a word result) is refused above, so it can never reach
+  // this ladder — and the upper bound says so in the code, not just in the
+  // refuse's position.
+  word wsel = if (mkbool(arityRaw >= 8589934592) && mkbool(arityRaw < 12884901888)) {
+    word wa0 = if (mkbool(arity == 0)) {
+      word wr0 = aggcall val rawsym("rt_callw0")(code, 0, wout);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa1 = if (mkbool(arity == 1)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word wr1 = aggcall val rawsym("rt_callw1")(code, 0, wout, x0);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa2 = if (mkbool(arity == 2)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word wr2 = aggcall val rawsym("rt_callw2")(code, 0, wout, x0, x1);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa3 = if (mkbool(arity == 3)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word wr3 = aggcall val rawsym("rt_callw3")(code, 0, wout, x0, x1, x2);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa4 = if (mkbool(arity == 4)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word wr4 = aggcall val rawsym("rt_callw4")(code, 0, wout, x0, x1, x2, x3);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa5 = if (mkbool(arity == 5)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word wr5 = aggcall val rawsym("rt_callw5")(code, 0, wout, x0, x1, x2, x3, x4);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa6 = if (mkbool(arity == 6)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word wr6 = aggcall val rawsym("rt_callw6")(code, 0, wout, x0, x1, x2, x3, x4, x5);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa7 = if (mkbool(arity == 7)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word wr7 = aggcall val rawsym("rt_callw7")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa8 = if (mkbool(arity == 8)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word wr8 = aggcall val rawsym("rt_callw8")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa9 = if (mkbool(arity == 9)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word wr9 = aggcall val rawsym("rt_callw9")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa10 = if (mkbool(arity == 10)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word wr10 = aggcall val rawsym("rt_callw10")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa11 = if (mkbool(arity == 11)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word wr11 = aggcall val rawsym("rt_callw11")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa12 = if (mkbool(arity == 12)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word wr12 = aggcall val rawsym("rt_callw12")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa13 = if (mkbool(arity == 13)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word wr13 = aggcall val rawsym("rt_callw13")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa14 = if (mkbool(arity == 14)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word wr14 = aggcall val rawsym("rt_callw14")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa15 = if (mkbool(arity == 15)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word wr15 = aggcall val rawsym("rt_callw15")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa16 = if (mkbool(arity == 16)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word wr16 = aggcall val rawsym("rt_callw16")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa17 = if (mkbool(arity == 17)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word wr17 = aggcall val rawsym("rt_callw17")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa18 = if (mkbool(arity == 18)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word wr18 = aggcall val rawsym("rt_callw18")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa19 = if (mkbool(arity == 19)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word wr19 = aggcall val rawsym("rt_callw19")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa20 = if (mkbool(arity == 20)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word wr20 = aggcall val rawsym("rt_callw20")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa21 = if (mkbool(arity == 21)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word wr21 = aggcall val rawsym("rt_callw21")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa22 = if (mkbool(arity == 22)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word wr22 = aggcall val rawsym("rt_callw22")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa23 = if (mkbool(arity == 23)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word wr23 = aggcall val rawsym("rt_callw23")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa24 = if (mkbool(arity == 24)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word wr24 = aggcall val rawsym("rt_callw24")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa25 = if (mkbool(arity == 25)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word wr25 = aggcall val rawsym("rt_callw25")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa26 = if (mkbool(arity == 26)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word wr26 = aggcall val rawsym("rt_callw26")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa27 = if (mkbool(arity == 27)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word wr27 = aggcall val rawsym("rt_callw27")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa28 = if (mkbool(arity == 28)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word wr28 = aggcall val rawsym("rt_callw28")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa29 = if (mkbool(arity == 29)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word wr29 = aggcall val rawsym("rt_callw29")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa30 = if (mkbool(arity == 30)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word x29 = payload(vecload(a29, 0), 0);
+      word wr30 = aggcall val rawsym("rt_callw30")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa31 = if (mkbool(arity == 31)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word x29 = payload(vecload(a29, 0), 0);
+      word x30 = payload(vecload(a30, 0), 0);
+      word wr31 = aggcall val rawsym("rt_callw31")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa32 = if (mkbool(arity == 32)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word x29 = payload(vecload(a29, 0), 0);
+      word x30 = payload(vecload(a30, 0), 0);
+      word x31 = payload(vecload(a31, 0), 0);
+      word wr32 = aggcall val rawsym("rt_callw32")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30, x31);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  // A 4-byte VALUE WORD IS NOT PORTED HERE (VAL-REMOVAL U1c's width axis): the
+  // raw result cell is read as one MACHINE word, so at 4 bytes the top half of
+  // the box would be whatever the cell held.  Loud by name, like every other
+  // un-ported seat, instead of a silent wrong number.
+  word w32die = if (mkbool(arityRaw >= (1073741824 * 8))) {
+    call Rt.die(rawstr("qbe-rt: w32: a word-ABI entry is not dispatchable at a 4-byte value word (F9 = W64 only) - the driver reads the raw result as one machine word. Refusing."));
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W32-ONLY
+  // F9: THE VALUE-ABI LADDER TESTS `arityRaw`, NOT `arity`.  `arityRaw` is the
+  // row word: the low half is the arity and the high half the class, so it
+  // equals the arity only for a class-0 entry and matches NO d-arm for class 1
+  // (refused above) or class 2.  That is what keeps a word-ABI entry from being
+  // dispatched twice — a `return` inside one of the class-2 arms is the
+  // enclosing BLOCK's terminator, so it does not leave this defun; the statement
+  // after it runs, and with a bare `arity` the d-arm for the same arity would
+  // call the entry again through `rt_callN` and overwrite the boxed result
+  // (MEASURED: with the box in place `chain 3` printed 5, i.e. the second,
+  // unboxed call's answer).
+  word d0 = if (mkbool(arityRaw == 0)) {
+    word r0 = aggcall val rawsym("rt_call0")(code, 0);
+    wstore(fslot, 0, r0);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d1 = if (mkbool(arityRaw == 1)) {
+    word r1 = aggcall val rawsym("rt_call1")(code, 0, abuf);
+    wstore(fslot, 0, r1);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d2 = if (mkbool(arityRaw == 2)) {
+    word r2 = aggcall val rawsym("rt_call2")(code, 0, abuf, a1);
+    wstore(fslot, 0, r2);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d3 = if (mkbool(arityRaw == 3)) {
+    word r3 = aggcall val rawsym("rt_call3")(code, 0, abuf, a1, a2);
+    wstore(fslot, 0, r3);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d4 = if (mkbool(arityRaw == 4)) {
+    word r4 = aggcall val rawsym("rt_call4")(code, 0, abuf, a1, a2, a3);
+    wstore(fslot, 0, r4);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d5 = if (mkbool(arityRaw == 5)) {
+    word r5 = aggcall val rawsym("rt_call5")(code, 0, abuf, a1, a2, a3, a4);
+    wstore(fslot, 0, r5);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d6 = if (mkbool(arityRaw == 6)) {
+    word r6 = aggcall val rawsym("rt_call6")(code, 0, abuf, a1, a2, a3, a4, a5);
+    wstore(fslot, 0, r6);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d7 = if (mkbool(arityRaw == 7)) {
+    word r7 = aggcall val rawsym("rt_call7")(code, 0, abuf, a1, a2, a3, a4, a5, a6);
+    wstore(fslot, 0, r7);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d8 = if (mkbool(arityRaw == 8)) {
+    word r8 = aggcall val rawsym("rt_call8")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7);
+    wstore(fslot, 0, r8);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d9 = if (mkbool(arityRaw == 9)) {
+    word r9 = aggcall val rawsym("rt_call9")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8);
+    wstore(fslot, 0, r9);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d10 = if (mkbool(arityRaw == 10)) {
+    word r10 = aggcall val rawsym("rt_call10")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9);
+    wstore(fslot, 0, r10);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d11 = if (mkbool(arityRaw == 11)) {
+    word r11 = aggcall val rawsym("rt_call11")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
+    wstore(fslot, 0, r11);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d12 = if (mkbool(arityRaw == 12)) {
+    word r12 = aggcall val rawsym("rt_call12")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
+    wstore(fslot, 0, r12);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d13 = if (mkbool(arityRaw == 13)) {
+    word r13 = aggcall val rawsym("rt_call13")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
+    wstore(fslot, 0, r13);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d14 = if (mkbool(arityRaw == 14)) {
+    word r14 = aggcall val rawsym("rt_call14")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
+    wstore(fslot, 0, r14);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d15 = if (mkbool(arityRaw == 15)) {
+    word r15 = aggcall val rawsym("rt_call15")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+    wstore(fslot, 0, r15);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d16 = if (mkbool(arityRaw == 16)) {
+    word r16 = aggcall val rawsym("rt_call16")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+    wstore(fslot, 0, r16);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d17 = if (mkbool(arityRaw == 17)) {
+    word r17 = aggcall val rawsym("rt_call17")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16);
+    wstore(fslot, 0, r17);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d18 = if (mkbool(arityRaw == 18)) {
+    word r18 = aggcall val rawsym("rt_call18")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17);
+    wstore(fslot, 0, r18);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d19 = if (mkbool(arityRaw == 19)) {
+    word r19 = aggcall val rawsym("rt_call19")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18);
+    wstore(fslot, 0, r19);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d20 = if (mkbool(arityRaw == 20)) {
+    word r20 = aggcall val rawsym("rt_call20")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19);
+    wstore(fslot, 0, r20);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d21 = if (mkbool(arityRaw == 21)) {
+    word r21 = aggcall val rawsym("rt_call21")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20);
+    wstore(fslot, 0, r21);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d22 = if (mkbool(arityRaw == 22)) {
+    word r22 = aggcall val rawsym("rt_call22")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21);
+    wstore(fslot, 0, r22);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d23 = if (mkbool(arityRaw == 23)) {
+    word r23 = aggcall val rawsym("rt_call23")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22);
+    wstore(fslot, 0, r23);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d24 = if (mkbool(arityRaw == 24)) {
+    word r24 = aggcall val rawsym("rt_call24")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23);
+    wstore(fslot, 0, r24);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d25 = if (mkbool(arityRaw == 25)) {
+    word r25 = aggcall val rawsym("rt_call25")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24);
+    wstore(fslot, 0, r25);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d26 = if (mkbool(arityRaw == 26)) {
+    word r26 = aggcall val rawsym("rt_call26")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25);
+    wstore(fslot, 0, r26);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d27 = if (mkbool(arityRaw == 27)) {
+    word r27 = aggcall val rawsym("rt_call27")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26);
+    wstore(fslot, 0, r27);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d28 = if (mkbool(arityRaw == 28)) {
+    word r28 = aggcall val rawsym("rt_call28")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27);
+    wstore(fslot, 0, r28);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d29 = if (mkbool(arityRaw == 29)) {
+    word r29 = aggcall val rawsym("rt_call29")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
+    wstore(fslot, 0, r29);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d30 = if (mkbool(arityRaw == 30)) {
+    word r30 = aggcall val rawsym("rt_call30")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29);
+    wstore(fslot, 0, r30);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d31 = if (mkbool(arityRaw == 31)) {
+    word r31 = aggcall val rawsym("rt_call31")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30);
+    wstore(fslot, 0, r31);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d32 = if (mkbool(arityRaw == 32)) {
+    word r32 = aggcall val rawsym("rt_call32")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31);
+    wstore(fslot, 0, r32);
+    return 0;
+  } else {
+    return 0;
+  };
+  word fptr = wload(fslot, 0);
+  call Rt.rootPushValue(fptr);
+  // THE MID HOST IS THE ONLY HOST (O4): the QBE_MIDHOST hatch — the compile-time
+  // splice, the run-time getenv switch, the MIDGC refusal region, and the Zig
+  // arm (the Zig effect-loop seats) — is RETIRED, and the
+  // Mid arm below is UNCONDITIONAL.  The arm still prints and exits ITSELF
+  // (stage 7B's measured rule: falling through into the shared epilogue ran a
+  // program TWICE); non-program entries fall through to the shared print.
+  word chk = if (payload32(call Rt.hostIsProgram(vecload(fptr, 0)), 0) != 0) {
+    call Rt.hostRun(mknum(fptr), mknum(modelslot));
+    call Rt.rootPushValue(modelslot);
+    word mppc = payload(call Rt.printValue(vecload(modelslot, 0)), 0);
+    word mpf = if (mkbool(mppc != 0)) {
+      rawcall exit(1);
+      return 0;
+    } else {
+      return 0;
+    };
+    // THE ALLOCATION CENSUS AT NORMAL EXIT (QBE_ALLOC_CENSUS).  No Mid code
+    // runs after Rt.main returns, and the PROGRAM path leaves through this
+    // exit, so the table is printed here — the AOT self-compile's own exit,
+    // and every native program run's.  (The brief's preferred seat was libc
+    // `atexit`; that needs a new `extern atexit` row in runtime.mid's declared
+    // header, which moves TestMain's extern-count pin, and the dump must name a
+    // Mid defun the C side can call — this fallback is the same coverage for
+    // the two normal exits with no new ABI surface.)
+    val censProg = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censDump(mknil) : mknil;
+    rawcall exit(0);
+    return 0;
+  } else {
+    return 0;
+  };
+  word fptr2 = wload(fslot, 0);
+  word ppc = payload(call Rt.printValue(vecload(fptr2, 0)), 0);
+  word pf = if (mkbool(ppc != 0)) { rawcall exit(1); return 0; } else { return 0; };
+  // THE CENSUS ON THE OTHER NORMAL EXIT: a non-program entry prints its value
+  // and RETURNS (the C `main` then exits), so the table is printed here too —
+  // "any native run" means both ends of Rt.main.
+  val censVal = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censDump(mknil) : mknil;
+  return 0;
+}

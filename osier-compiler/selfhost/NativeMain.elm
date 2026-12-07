@@ -616,7 +616,7 @@ readCorpus =
     seqMap (List.map Io.readFile corpusPaths)
 
 
--- THE RUNTIME'S PARTS (mid-c modules S3): one module `Rt` in several files,
+-- THE RUNTIME'S PARTS (mid-c modules S3): one module `Rt` in ten files,
 -- resolved against the SAME anchor as the corpus paths.  THIS LIST IS THE
 -- MODULE'S ORDER, and it mirrors run.js's `RUNTIME_PARTS` exactly (the two
 -- lanes must load the same files in the same order or their emits diverge);
@@ -626,7 +626,7 @@ readCorpus =
 -- incomplete runtime silently.
 runtimeParts : List String
 runtimeParts =
-    [ "runtime.mid", "runtime-2.mid" ]
+    [ "runtime.mid", "runtime-2.mid", "runtime-3.mid", "runtime-4.mid", "runtime-5.mid", "runtime-6.mid", "runtime-7.mid", "runtime-8.mid", "runtime-9.mid", "runtime-10.mid" ]
 
 
 runtimePartPaths : List String
