@@ -20,7 +20,16 @@ const { Elm } = require('./test-compiler.js');
 // M1: the runtime surface text — passed as TestMain's flag so the harness's
 // census rows read the SAME moved text the compiler reads (run.js parity).
 // Read via __dirname, CWD-independent.
-const runtimeMid = fs.readFileSync(path.join(__dirname, 'runtime.mid'), 'utf8');
+//
+// THE RUNTIME IS A LIST OF PARTS (mid-c modules S3), and TestMain's text rows
+// read ONE text — so this lane hands them the parts' CONCATENATION, which is
+// the module: part 1 opens it (`module Rt`, the export block, the declarations)
+// and part 2 is a headerless fragment of the same module, so the union is the
+// bytes the one-file runtime.mid used to be.  The S3 rows in TestMain build
+// their own two-part texts with `Rt.loadArmParts`; this flag stays one text
+// because `Rt.loadArm` does.
+const runtimeMid = fs.readFileSync(path.join(__dirname, 'runtime.mid'), 'utf8')
+  + fs.readFileSync(path.join(__dirname, 'runtime-2.mid'), 'utf8');
 
 // --only's TestMain twin (empty = the whole suite).
 const filter = process.env.TESTMAIN_FILTER || '';

@@ -93,7 +93,13 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const COMPILER_DIR = path.join(ROOT, 'osier-compiler');
 const RUN_JS = path.join(COMPILER_DIR, 'run.js');
 const COMPILER_JS = path.join(COMPILER_DIR, 'compiler.js');
-const RUNTIME_MID = path.join(COMPILER_DIR, 'runtime.mid');
+// THE RUNTIME'S PARTS (mid-c modules S3): one module `Rt` in several files,
+// so EVERY part is a compiler input.  THE SAME LIST, IN THE SAME ORDER, as
+// run.js's RUNTIME_PARTS and NativeMain.elm's runtimeParts (a shell row in
+// tools/qbe/selfhost-refusals.sh compares those two).  A key that hashed part 1
+// only would call two different runtimes the same compile.
+const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid'].map((n) => path.join(COMPILER_DIR, n));
+const RUNTIME_MID = RUNTIME_PARTS[0];
 const QBE = path.join(ROOT, 'vendor', 'qbe', 'qbe');
 // CORPUS MODE: the gate OWNS the corpus's group list and the baseline is the
 // committed hash list, so neither is restated here.
@@ -617,12 +623,12 @@ function knobsOf(env) {
 function declaredKey(spec) {
   requireInput(RUN_JS, 'the compiler driver');
   requireInput(COMPILER_JS, 'the compiler build');
-  requireInput(RUNTIME_MID, 'the runtime surface');
+  for (const p of RUNTIME_PARTS) requireInput(p, 'the runtime surface (a part)');
   const h = crypto.createHash('sha256');
   h.update('test-runner/unit-key/v2\n');
   h.update('run.js ' + sha256File(RUN_JS) + '\n');
   h.update('compiler.js ' + sha256File(COMPILER_JS) + '\n');
-  h.update('runtime.mid ' + sha256File(RUNTIME_MID) + '\n');
+  for (const p of RUNTIME_PARTS) h.update('runtime ' + rel(p) + ' ' + sha256File(p) + '\n');
   h.update('entry ' + spec.entry + '\n');
   h.update('width ' + (spec.width === undefined ? 64 : spec.width) + '\n');
   const flags = spec.flags || {};
@@ -888,6 +894,7 @@ async function compileUnit(u) {
     sources: u.spec.sources.map((s) => ({ path: s, sha256: sha256File(absRel(s)) })),
     compiler_sha256: sha256File(COMPILER_JS),
     runtime_sha256: sha256File(RUNTIME_MID),
+    runtime_parts_sha256: RUNTIME_PARTS.map((p) => ({ path: rel(p), sha256: sha256File(p) })),
     // THE MEASURED SET, stored WITH the entry: the key's own evidence, and
     // what the next lookup re-verifies.
     reads: trace.reads,
@@ -1182,7 +1189,7 @@ function workerMain() {
 async function selfConformance() {
   requireInput(RUN_JS, 'the compiler driver');
   requireInput(COMPILER_JS, 'the compiler build (run osier-compiler/build.sh)');
-  requireInput(RUNTIME_MID, 'the runtime surface');
+  for (const p of RUNTIME_PARTS) requireInput(p, 'the runtime surface (a part)');
 
   let golden = null;
   if (fs.existsSync(CONF_GOLDEN)) {
@@ -1278,7 +1285,7 @@ async function main() {
 
   requireInput(RUN_JS, 'the compiler driver');
   requireInput(COMPILER_JS, 'the compiler build (run osier-compiler/build.sh)');
-  requireInput(RUNTIME_MID, 'the runtime surface');
+  for (const p of RUNTIME_PARTS) requireInput(p, 'the runtime surface (a part)');
 
   const doc = OPTS.corpus ? corpusDoc() : loadRows(OPTS.rows);
   const rows = select(doc, OPTS);

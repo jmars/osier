@@ -1,10 +1,12 @@
 module Mid.RtLang.Check exposing
     ( DefunSig
+    , PartCheck
     , StructTable
     , checkExports
     , checkExportsMidc
     , checkModule
     , checkModuleMidc
+    , checkModulePartsMidc
     , checkProgram
     , externSig
     , ffiTable
@@ -728,26 +730,113 @@ helpers, which must behave exactly as they did before the rule existed.
 -}
 checkModuleMidc : Dict Key ExportSig -> List Flag -> Bool -> Module -> Result MidcError ()
 checkModuleMidc externs flags strictValCond module_ =
+    -- ONE PART, the module's own text: the parts door below is the only
+    -- implementation, so a one-part check and an N-part check cannot drift.
+    Result.mapError Tuple.second
+        (checkModulePartsMidc externs flags strictValCond
+            [ { name = modulePath module_, text = module_.source, defuns = module_.defuns } ]
+            module_
+        )
+
+
+{-| ONE PART of a module split across files: the text its AST was parsed from
+(the SPLICED text — see `Mid.Rt.spliceArm`) and that text's defuns.
+
+The AST is per part, so every body-level rejection's `span` is a row of
+`text`; that is what makes a multi-file runtime's diagnostics name the file an
+editor opens (u12), instead of a row of a merged text no file has.
+-}
+type alias PartCheck =
+    { name : String
+    , text : String
+    , defuns : Program
+    }
+
+
+{-| Check a module that arrived as PARTS, and say WHICH PART a rejection is in.
+
+The judgments split by LEVEL, and the split is the whole point:
+
+  * GROUP-LEVEL, over the UNION — `keyCheck` (a key's shape), `guardCheck`
+    (exactly one active variant per key: a `@consArr`/`@!consArr` pair split
+    across two parts is still a violation), `declCheck` (J11/J14/J15 over the
+    union's decls, so a defun in part B may name a struct declared in part A).
+    These see the whole module because the module IS the union.
+  * PER-PART — `checkAll`, with the union's `Env` (so a part's body resolves
+    the union's surfaces, externs, struct AND enum tables and type modules)
+    and the PART's own text.  The `Env` carrying the union is what makes a
+    cross-part CALL typecheck; the per-part text is what keeps the span
+    honest.
+
+A rejection names its part: the group-level ones by the defun `key` they carry
+(a `key`-less one — the declaration tables, which have no position — names the
+FIRST part, where the grammar puts the declared file's `decls`).  The lane
+renders with that part's name and text.
+-}
+checkModulePartsMidc : Dict Key ExportSig -> List Flag -> Bool -> List PartCheck -> Module -> Result ( String, MidcError ) ()
+checkModulePartsMidc externs flags strictValCond parts module_ =
     case keyCheck module_.defuns of
-        Err msg ->
-            Err msg
+        Err e ->
+            Err (partOfError parts e)
 
         Ok () ->
             case guardCheck flags module_.defuns of
-                Err msg ->
-                    Err msg
+                Err e ->
+                    Err (partOfError parts e)
 
                 Ok () ->
                     case declCheck module_.decls of
-                        Err msg ->
-                            Err msg
+                        Err e ->
+                            Err (firstPart parts e)
 
                         Ok tables ->
-                            checkAll
+                            checkParts
                                 (envOf externs flags module_.defuns module_.decls tables module_.typeModules)
-                                module_.source
                                 strictValCond
-                                module_.defuns
+                                parts
+
+
+checkParts : Env -> Bool -> List PartCheck -> Result ( String, MidcError ) ()
+checkParts env strictValCond parts =
+    case parts of
+        [] ->
+            Ok ()
+
+        p :: rest ->
+            case checkAll env p.text strictValCond p.defuns of
+                Err e ->
+                    Err ( p.name, e )
+
+                Ok () ->
+                    checkParts env strictValCond rest
+
+
+-- The part a group-level rejection belongs to: the part declaring the defun
+-- its `key` names.  `firstPart` is the honest fallback (a key-less rejection,
+-- or a key no part declares — which `checkExportsMidc` already refuses).
+partOfError : List PartCheck -> MidcError -> ( String, MidcError )
+partOfError parts e =
+    case e.key of
+        Nothing ->
+            firstPart parts e
+
+        Just key ->
+            case List.filter (\p -> List.any (\d -> d.key == key) p.defuns) parts of
+                p :: _ ->
+                    ( p.name, e )
+
+                [] ->
+                    firstPart parts e
+
+
+firstPart : List PartCheck -> MidcError -> ( String, MidcError )
+firstPart parts e =
+    case parts of
+        p :: _ ->
+            ( p.name, e )
+
+        [] ->
+            ( "mid-c", e )
 
 
 {-| THE KEY AGREEMENT (M2, plan.md §2.5) — the FORWARD half, loud now.

@@ -616,38 +616,144 @@ readCorpus =
     seqMap (List.map Io.readFile corpusPaths)
 
 
--- The runtime surface file, resolved against the SAME anchor as the corpus
--- paths; `ssaJobs` STATs it before reading it (see the guard there).
-rtMidPath : String
-rtMidPath =
-    corpusRoot ++ "/runtime.mid"
+-- THE RUNTIME'S PARTS (mid-c modules S3): one module `Rt` in several files,
+-- resolved against the SAME anchor as the corpus paths.  THIS LIST IS THE
+-- MODULE'S ORDER, and it mirrors run.js's `RUNTIME_PARTS` exactly (the two
+-- lanes must load the same files in the same order or their emits diverge);
+-- tools/qbe/selfhost-refusals.sh compares the two spellings, because no Elm
+-- type can tie a JS array to this list.  `ssaJobs` STATs every part before
+-- reading (see the guard there), so a missing LAST part cannot compile an
+-- incomplete runtime silently.
+runtimeParts : List String
+runtimeParts =
+    [ "runtime.mid", "runtime-2.mid" ]
+
+
+runtimePartPaths : List String
+runtimePartPaths =
+    List.map (\p -> corpusRoot ++ "/" ++ p) runtimeParts
 
 
 -- (apply-dispatch U0) THE APPLY-SITE CENSUS FRAGMENT.  `QBE_APPLY_CENSUS=1`
--- makes the runtime text runtime.mid PLUS this file — the same concatenation
--- run.js does — so the parsed program defines `Rt.censApplySite` and
--- `Mid.Rt.loadArm`'s STRUCTURAL witness (`Runtime.applyCensus`) turns the
--- census on.  With the knob off the helper answers runtime.mid's text BYTE FOR
--- BYTE, which is the .ssa fixed point's premise.
+-- makes the runtime text the parts PLUS this file — appended to the LAST part,
+-- the same concatenation run.js does — so the parsed program defines
+-- `Rt.censApplySite` and `Mid.Rt.loadArmParts`'s STRUCTURAL witness
+-- (`Runtime.applyCensus`) turns the census on.  With the knob off this helper
+-- answers the parts' text BYTE FOR BYTE, which is the .ssa fixed point's
+-- premise.
 applyCensusPath : String
 applyCensusPath =
     corpusRoot ++ "/apply-census.mid"
 
 
--- The runtime text the .ssa lane loads.  The fragment is read only under the
--- knob; a failed read maps to "" (`Io.readFile`'s documented M6 arm) and costs
--- one trailing newline, which runtime.mid's header records as emit-inert.
-ioRuntimeText : Doors -> Runtime.Task x String
-ioRuntimeText doors =
+-- The runtime texts the .ssa lane loads, in part order.  The fragment is read
+-- only under the knob; a failed read maps to "" (`Io.readFile`'s documented M6
+-- arm) and costs one trailing newline, which the parts' text records as
+-- emit-inert.
+ioRuntimeParts : Doors -> Runtime.Task x (List String)
+ioRuntimeParts doors =
     Task.andThen
-        (\rtText ->
+        (\texts ->
             if doors.applyCensus then
-                Task.map (\frag -> rtText ++ "\n" ++ frag) (Io.readFile applyCensusPath)
+                Task.map (\frag -> appendLast frag texts) (Io.readFile applyCensusPath)
 
             else
-                Task.succeed rtText
+                Task.succeed texts
         )
-        (Io.readFile rtMidPath)
+        (seqMap (List.map Io.readFile runtimePartPaths))
+
+
+-- The census fragment rides the module's TAIL: run.js appends it to the last
+-- part, and the two lanes must agree about where the fragment sits because its
+-- defuns are part of the same module `Rt`.
+appendLast : String -> List String -> List String
+appendLast tail texts =
+    case texts of
+        [] ->
+            []
+
+        t :: rest ->
+            case rest of
+                [] ->
+                    [ t ++ "\n" ++ tail ]
+
+                _ ->
+                    t :: appendLast tail rest
+
+
+-- The parts as the loader wants them: the NAME (the banner an error names) and
+-- the text, zipped in part order.  NO type annotation: the self compiler will
+-- not unify a record literal with an IMPORTED alias (`cannot unify
+-- {name:String, text:String} with MidRt.RuntimePart`, MEASURED on the first
+-- build of this unit), and `Rt.loadArmParts`'s own parameter carries the alias
+-- on the other side of the call, where the literal is checked against it.
+runtimePartList texts =
+    zipWith (\name text -> { name = name, text = text }) runtimeParts texts
+
+
+-- The first part whose text is EMPTY, by path — a refusal, not an incomplete
+-- runtime.  Without it a parts list with one unreadable file still loads: the
+-- missing part contributes no defuns and `loadArmParts` answers Ok.
+firstEmptyPart : List String -> Maybe String
+firstEmptyPart texts =
+    firstEmptyPartAt runtimePartPaths texts
+
+
+-- THE LOAD both lanes use: an EMPTY PART is refused BY NAME BEFORE the parse,
+-- then the parts are loaded as one module.  The order is deliberate.  A part
+-- that is there but zero bytes (or unreadable — `Io.readFile` maps a failed open
+-- to "") is an INPUT problem, so the driver answers it; letting it through means
+-- the load reports whatever the missing half breaks first, which for this
+-- runtime is `EXPORT: key 'Rt.apply-at' names no defun in the module` (MEASURED
+-- on the first build of this unit) — a true sentence about the wrong thing, and
+-- a different one every time the cut moves.
+-- THE ANNOTATION IS DELIBERATELY MISSING (selfhost fact, MEASURED twice in
+-- this unit): the native compiler will not unify a function whose declared type
+-- names an IMPORTED record alias with the expanded record the body produces —
+-- `cannot unify {parsedSource: …, …} with MidRt.Runtime` at this defun's line,
+-- and the same for a multi-field record literal returned as MidRt.RuntimePart.
+-- `Mid.Rt.loadArmParts`'s own parameter carries the alias on the other side of
+-- the call, which is where the shape is checked instead.
+loadParts doors texts =
+    case firstEmptyPart texts of
+        Just path ->
+            Err ("runtime part is empty: " ++ path)
+
+        Nothing ->
+            Rt.loadArmParts doors.wordWidth (runtimePartList texts)
+
+
+-- A runtime that LOADED and still declares no defun anywhere — every part is
+-- comments or declarations.  A refusal too: `loadArmParts` answers Ok, and a
+-- group compiled against it reports SUCCESS with the CORE's complaint about one
+-- seat (MEASURED — see the note at the .ssa lane's call site).
+noDefunsRefusal : Result String (List a) -> Maybe String
+noDefunsRefusal parsed =
+    case parsed of
+        Ok [] ->
+            Just ("runtime has no defuns: no part of " ++ corpusRoot ++ " declares one")
+
+        _ ->
+            Nothing
+
+
+firstEmptyPartAt : List String -> List String -> Maybe String
+firstEmptyPartAt paths texts =
+    case paths of
+        [] ->
+            Nothing
+
+        p :: prest ->
+            case texts of
+                [] ->
+                    Nothing
+
+                t :: trest ->
+                    if t == "" then
+                        Just p
+
+                    else
+                        firstEmptyPartAt prest trest
 
 
 corpusPaths : List String
@@ -692,9 +798,12 @@ ssaJobs doors entryKey jobs elmTexts =
     -- CORE's complaint about the missing runtime, never the missing FILE, with
     -- `wrote 1 outputs` on top of it.  run.js (the twin this driver must
     -- match) throws ENOENT at this same read, so the two lanes disagreed about
-    -- whether the run was even valid.  The probe is a STAT of the very path
-    -- the read uses (`rtMidPath`), so a present runtime.mid refuses nothing
-    -- and pays one syscall.
+    -- whether the run was even valid.  The probe is a STAT of the very paths
+    -- the reads use (`runtimePartPaths`), EVERY part not just the first, so a
+    -- complete runtime refuses nothing and pays one syscall per part — and a
+    -- missing LAST part is refused by name like a missing first one (an
+    -- incomplete runtime otherwise loads Ok, the guard below does not see it,
+    -- and the group compiles against half a runtime).
     --
     -- THE GUARD WRAPS THE WHOLE TASK, AND THAT IS NOT COSMETIC: `errLine`
     -- returns the model STRING (`"elmc: ..."`), and every stage below consumes
@@ -707,14 +816,15 @@ ssaJobs doors entryKey jobs elmTexts =
     -- compiled anyway.  At the head of `ssaJobs` the String is `runSsa`'s
     -- return value, i.e. the final model, which is what `errLine` is for.
     Task.andThen
-        (\st ->
-            if st.isFile then
-                ssaJobsCorpus doors entryKey jobs elmTexts
+        (\missing ->
+            case missing of
+                Just path ->
+                    errLine ("runtime part not found: " ++ path)
 
-            else
-                errLine ("runtime.mid not found: " ++ rtMidPath)
+                Nothing ->
+                    ssaJobsCorpus doors entryKey jobs elmTexts
         )
-        (Io.stat rtMidPath)
+        (firstMissing runtimePartPaths)
 
 
 ssaJobsCorpus : Doors -> String -> List Job -> List String -> Runtime.Task x String
@@ -722,13 +832,13 @@ ssaJobsCorpus doors entryKey jobs elmTexts =
     readCorpus
         |> Task.andThen
             (\corpus ->
-                -- M1: read the runtime surface file ONCE (the SAME anchor the
-                -- corpus paths use, `rtMidPath`), load it
-                -- once, and thread the record to every group — the
-                -- once-per-process hoist, so the surface parse never becomes
+                -- M1: read the runtime surface FILES once (the SAME anchor the
+                -- corpus paths use, `runtimePartPaths`), load them once, and
+                -- thread the record to every group — the once-per-process
+                -- hoist, so the surface parse never becomes
                 -- per-compileEntry-call.
                 Task.andThen
-                    (\rtText ->
+                    (\rtTexts ->
                         -- THE ARM MUST MATCH THE FLAGS (perf word-arm-host-evals).
                         -- This driver emits the WORD arm (`wordVal = True`
                         -- below, matching run.js's default) but used to load the
@@ -759,9 +869,11 @@ ssaJobsCorpus doors entryKey jobs elmTexts =
                         -- native compiler splice the 4-byte runtime while the
                         -- stock one splices the 8-byte text, and the .ssa fixed
                         -- point would stop closing.
-                        case Rt.loadArm doors.wordWidth rtText of
+                        case loadParts doors rtTexts of
                             Err msg ->
-                                errLine ("runtime.mid: " ++ msg)
+                                -- the payload already NAMES the part it is in
+                                -- (`Mid.Rt`'s per-part render), so no prefix.
+                                errLine msg
 
                             Ok rt ->
                                 -- A runtime.mid THAT IS THERE BUT LOADS WITH NO
@@ -791,14 +903,14 @@ ssaJobsCorpus doors entryKey jobs elmTexts =
                                 -- the guard above, where the refusal became the
                                 -- runtime SOURCE and the group compiled anyway.
                                 -- `parsedSource` is `Ok ast` on every loaded
-                                -- runtime (`loadText` builds it that way) and `ast`
+                                -- runtime (`loadArmParts` builds it that way) and `ast`
                                 -- is exactly the surface defun list, so `Ok []` is
                                 -- "loaded, zero defuns" and not a guess.
-                                case rt.parsedSource of
-                                    Ok [] ->
-                                        errLine ("runtime.mid has no defuns: " ++ rtMidPath)
+                                case noDefunsRefusal rt.parsedSource of
+                                    Just refusal ->
+                                        errLine refusal
 
-                                    _ ->
+                                    Nothing ->
                                         let
                                             elmGroups =
                                                 regroupElm jobs elmTexts
@@ -820,7 +932,7 @@ ssaJobsCorpus doors entryKey jobs elmTexts =
                                                         []
                                                 )
                     )
-                    (ioRuntimeText doors)
+                    (ioRuntimeParts doors)
             )
 
 
@@ -899,14 +1011,15 @@ runInterpretLane doors entryKey paths args =
 
                             Nothing ->
                                 Task.andThen
-                                    (\rtStat ->
-                                        if rtStat.isFile then
-                                            interpretJob doors entryKey job args
+                                    (\missing ->
+                                        case missing of
+                                            Just path ->
+                                                errLine ("runtime part not found: " ++ path)
 
-                                        else
-                                            errLine ("runtime.mid not found: " ++ rtMidPath)
+                                            Nothing ->
+                                                interpretJob doors entryKey job args
                                     )
-                                    (Io.stat rtMidPath)
+                                    (firstMissing runtimePartPaths)
                     )
                     (firstMissing (allSourcePaths [ job ]))
 
@@ -922,20 +1035,21 @@ interpretJob doors entryKey job args =
         |> Task.andThen
             (\corpus ->
                 Task.andThen
-                    (\rtText ->
-                        -- THE ARM IS THE WORD ARM, the same `True` the .ssa lane
-                        -- passes to Rt.loadArm and the same arm the interpreter's
-                        -- value representation is (Mid.Interp's header).
-                        case Rt.loadArm doors.wordWidth rtText of
+                    (\rtTexts ->
+                        -- THE ARM IS THE WORD ARM, the same width the .ssa lane
+                        -- passes to Rt.loadArmParts and the same arm the
+                        -- interpreter's value representation is (Mid.Interp's
+                        -- header).
+                        case loadParts doors rtTexts of
                             Err msg ->
-                                errLine ("runtime.mid: " ++ msg)
+                                errLine msg
 
                             Ok rt ->
-                                case rt.parsedSource of
-                                    Ok [] ->
-                                        errLine ("runtime.mid has no defuns: " ++ rtMidPath)
+                                case noDefunsRefusal rt.parsedSource of
+                                    Just refusal ->
+                                        errLine refusal
 
-                                    _ ->
+                                    Nothing ->
                                         -- The group's .mid imports resolve
                                         -- exactly as the .ssa lane resolves
                                         -- them (resolveJob), so both lanes see
@@ -969,7 +1083,7 @@ interpretJob doors entryKey job args =
                                             )
                                             (readAll job.sources)
                     )
-                    (Io.readFile rtMidPath)
+                    (ioRuntimeParts doors)
             )
 
 

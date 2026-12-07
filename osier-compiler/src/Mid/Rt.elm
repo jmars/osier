@@ -3,11 +3,13 @@ module Mid.Rt
         ( Impl
         , ParsedUserModule
         , Runtime
+        , RuntimePart
         , UserModule
         , checkLowerUserModule
         , checkLowerUserModuleAt
         , floatRetTable
         , loadArm
+        , loadArmParts
         , parseUserModule
         , runtimeModuleName
         , closureSeeds
@@ -139,6 +141,12 @@ type alias Runtime =
     , structParamRoots : Dict String (List (List Int))
     , hosted : Bool
     , applyCensus : Bool
+    -- THE PARTS this runtime was loaded from, in load order (mid-c modules
+    -- S3).  A one-text `loadArm` is one part named `runtime.mid`.  Read by
+    -- nothing on the compile path — it is the record's account of WHICH files
+    -- the program it carries came from, so a lane that finds a rejection's
+    -- file name has it without re-deriving the list.
+    , parts : List String
     }
 
 
@@ -449,10 +457,10 @@ spliceArm width source =
             case lines of
                 [] ->
                     if st.widthRegion /= 0 then
-                        Err "runtime.mid: the width-splice regions are UNTERMINATED — refusing to compile a half-spliced runtime"
+                        Err "the width-splice regions are UNTERMINATED — refusing to compile a half-spliced runtime"
 
                     else if st.beganW32 /= st.endedW32 || st.beganW64 /= st.endedW64 then
-                        Err "runtime.mid: the width-splice regions are UNBALANCED (a begin without its end, or the reverse) — refusing to compile a half-spliced runtime"
+                        Err "the width-splice regions are UNBALANCED (a begin without its end, or the reverse) — refusing to compile a half-spliced runtime"
 
                     else
                         Ok (List.reverse acc)
@@ -553,37 +561,201 @@ have compiled at one width only is caught at the parse instead of at run time.
 -}
 loadArm : Int -> String -> Result String Runtime
 loadArm width source =
-    case spliceArm width source of
+    loadArmParts width [ { name = runtimeFile, text = source } ]
+
+
+{-| ONE PART of a runtime module (mid-c modules S3): the file name a
+rejection names, and the text as it sits on disk — UNSPLICED, because the
+width splice runs per part and a width region may not span a cut.
+
+TWO PARTS, ONE MODULE, ONE HEADER.  The first part carries the module's front
+(`module Rt`, the export block, the declarations); the parts after it are
+headerless FRAGMENTS of the same module — the `apply-census.mid` idiom, which
+is this language's existing shape for "more defuns of a module already
+opened".  Not a style choice: the union must BE the module text (one header,
+first), so a second `module Rt` line would be a parse error.  What a part may
+not do is claim a DIFFERENT module name — `mergeParts` refuses that, naming
+the file that disagreed.
+-}
+type alias RuntimePart =
+    { name : String
+    , text : String
+    }
+
+
+-- a part AFTER the splice: the text its AST was parsed from (row for row the
+-- part's own rows — the splice blanks dropped lines, u12 — so a rejection
+-- rendered from it names a row an editor of that file can go to) and the parse.
+type alias ParsedPart =
+    { name : String
+    , text : String
+    , module_ : RtAst.Module
+    }
+
+
+{-| THE RUNTIME AS A LIST OF PARTS (mid-c modules S3): each part is spliced
+for the width on its OWN, parsed on its OWN, and then UNIONED into the one
+`Module` the module-level judgments read.
+
+WHERE THE SPLIT IS DRAWN IN THE JUDGMENTS, and why it is there:
+
+  * the UNION sees `checkExportsMidc` (an export line may sit in a part other
+    than its defun's), `keyCheck`, `guardCheck` (a `@x`/`@!x` pair split
+    across two parts still has exactly one active variant), `declCheck` (a
+    defun in part B may name a struct declared in part A), `floatRetTable`,
+    `abiTable` and the four rooting tables — every table is the union's;
+  * the PARTS see the body check and the lower.  The check runs with the
+    union's `Env` (so a cross-part call typechecks) and the PART's text (so
+    the span is part-relative); the lower runs per part with the union's decls
+    and float-return set, and `lowerAll`'s inputs are per-defun pure, so the
+    trees are the same trees.
+  * THE EMIT IS BYTE-IDENTICAL BY CONSTRUCTION: `activeSurf` pairs the
+    concatenated (ast, lowered) lists positionally, both concatenated in PART
+    ORDER, and `spliceSurface` emits in the DSL lists' order with the appends
+    in key order — neither of which is the file's order.  The corpus is the
+    proof; this paragraph is the argument.
+-}
+loadArmParts : Int -> List RuntimePart -> Result String Runtime
+loadArmParts width parts =
+    case parts of
+        [] ->
+            Err (withOwnRuntimeNote "no runtime parts: the runtime is a LIST of files and this load was given none")
+
+        _ ->
+            case parseParts width parts of
+                Err msg ->
+                    Err msg
+
+                Ok parsed ->
+                    loadParts width parsed
+
+
+-- splice, then parse, each part — the part's NAME on either refusal (a
+-- half-spliced or unparsable PART is osier's own defect, so the own-runtime
+-- note rides above it like every other runtime-lane failure).
+parseParts : Int -> List RuntimePart -> Result String (List ParsedPart)
+parseParts width parts =
+    case parts of
+        [] ->
+            Ok []
+
+        p :: rest ->
+            case parsePart width p of
+                Err msg ->
+                    Err msg
+
+                Ok parsed ->
+                    Result.map (\more -> parsed :: more) (parseParts width rest)
+
+
+parsePart : Int -> RuntimePart -> Result String ParsedPart
+parsePart width part =
+    case spliceArm width part.text of
         Err msg ->
-            -- the splice refusal is a runtime.mid failure like any other (a
-            -- half-spliced runtime is osier's own defect, never the user's
-            -- program), so it carries the lane's Note.  It is a plain string,
-            -- not a rendered payload: there is no banner to re-slot.
-            Err (withOwnRuntimeNote msg)
+            Err (withOwnRuntimeNote (part.name ++ ": " ++ msg))
 
         Ok text ->
-            loadText width text
+            case Mid.RtLang.Parse.parseModule text of
+                -- THE PARSE EXIT, part-relative: the parser renders the
+                -- POSITION as the banner's path (U6), and the lane prefixes
+                -- the part's name onto it.
+                Err rendered ->
+                    Err (withOwnRuntimeNote (namePayload part.name rendered))
+
+                Ok module_ ->
+                    Ok { name = part.name, text = text, module_ = module_ }
 
 
--- the parse half of `loadArm`, unchanged: the hoisted per-process parse.
--- `width` rides here for ONE reader, `activeFlags` (the `@w32`/`@w64` twin
--- selection) — the splice's own width is `loadArm`'s, above.
-loadText : Int -> String -> Result String Runtime
-loadText width source =
-    case Mid.RtLang.Parse.parseModule source of
-        -- THE RUNTIME LANE'S PARSE EXIT (U10): the parser renders a SYNTAX
-        -- PROBLEM before any lane knows a file name, so the banner's PATH slot
-        -- holds the POSITION (`row:col`) and this lane PREFIXES `runtime.mid`
-        -- onto it — plus the own-runtime Note, because a broken runtime.mid is
-        -- osier's defect and must not read as the user's mistake.
-        Err rendered ->
-            Err (withOwnRuntimeNote (namePayload runtimeFile rendered))
+{-| THE UNION: the parts as ONE `Module`.  Concatenating in part order is what
+makes the union the same module the one-file text was — the parts are a
+PARTITION of it, so `source` is the file's exact bytes and a part-1 row is
+still that row of `runtime.mid`.
+
+The header name is the parts': the first part that has one decides, and a
+later part naming a DIFFERENT module is refused (two modules' defuns under one
+key namespace would be a silent collision, and `keyCheck` would see only the
+result of the merge).
+-}
+mergeParts : List ParsedPart -> Result String RtAst.Module
+mergeParts parsed =
+    case partsHeaderName parsed of
+        Err msg ->
+            Err msg
+
+        Ok name ->
+            Ok
+                { header =
+                    { name = name
+                    , exports = List.concat (List.map (\p -> p.module_.header.exports) parsed)
+                    }
+                , typeExports = List.concat (List.map (\p -> p.module_.typeExports) parsed)
+                , typeModules =
+                    List.foldl (\p acc -> Dict.union p.module_.typeModules acc) Dict.empty parsed
+                , decls = List.concat (List.map (\p -> p.module_.decls) parsed)
+                , defuns = List.concat (List.map (\p -> p.module_.defuns) parsed)
+                , source = ByteString.join "" (List.map .text parsed)
+                }
+
+
+partsHeaderName : List ParsedPart -> Result String (Maybe String)
+partsHeaderName parsed =
+    case List.filterMap (\p -> p.module_.header.name) parsed of
+        [] ->
+            Ok Nothing
+
+        first :: rest ->
+            case List.filter (\n -> n /= first) rest of
+                [] ->
+                    Ok (Just first)
+
+                other :: _ ->
+                    Err
+                        ("the runtime parts disagree about the module name: one is '"
+                            ++ first
+                            ++ "' and another is '"
+                            ++ other
+                            ++ "'"
+                        )
+
+
+loadParts : Int -> List ParsedPart -> Result String Runtime
+loadParts width parsed =
+    case mergeParts parsed of
+        Err msg ->
+            Err (withOwnRuntimeNote msg)
 
         Ok module_ ->
             let
                 -- the defun list (the header rides beside it, never lowered).
+                -- THE UNION's: every table below and every module-level
+                -- judgment reads this list, and the position pairing
+                -- (`activeSurf`) pairs it against the parts' lowered lists
+                -- concatenated in the SAME part order.
                 ast =
                     module_.defuns
+
+                -- the parts as `Check`'s input: each one's SPLICED text (so a
+                -- rejection's row is that file's row) and its own defuns.
+                partChecks =
+                    List.map
+                        (\p -> { name = p.name, text = p.text, defuns = p.module_.defuns })
+                        parsed
+
+                -- the module's FRONT: the export block and the declarations
+                -- live in the part that opens the module (the grammar puts
+                -- them there), and an export rejection has no span (see
+                -- `Check.checkExportsMidc`), so the banner's PATH is the only
+                -- thing that needs naming.
+                frontName =
+                    case parsed of
+                        p :: _ ->
+                            p.name
+
+                        [] ->
+                            runtimeFile
+
+                frontText =
+                    partText frontName parsed
 
                 header =
                     module_.header
@@ -661,20 +833,25 @@ loadText width source =
                 -- (`lowerAll decls [] defuns`, decls = []).
                 surf flags =
                     -- THE RUNTIME LANE'S EXIT (U10): the RECORD is rendered
-                    -- HERE, with `runtime.mid` in the banner and the
+                    -- HERE with the PART's name in the banner and the
                     -- own-runtime Note above it, because this is the lane that
-                    -- runs osier's OWN source.  `Check.checkModule` (the string
-                    -- door) renders the same record as `Rt.mid` — runtime.mid's
-                    -- HEADER name, which is all the checker knows about a file
-                    -- — so the lane takes the record and names the file itself.
-                    case RtCheck.checkModuleMidc externTypes flags False module_ of
-                        Err e ->
-                            Err (renderRuntime module_.source e)
+                    -- runs osier's OWN source.  `Check.checkModule` (the
+                    -- string door) renders the same record as `Rt.mid` —
+                    -- runtime.mid's HEADER name, which is all the checker
+                    -- knows about a file — so the lane takes the record and
+                    -- names the file itself.
+                    --
+                    -- PART-AWARE (S3): the judgment runs over the UNION and
+                    -- says which part its rejection is in; the render uses
+                    -- THAT part's text, so the row is a row of that file.
+                    case RtCheck.checkModulePartsMidc externTypes flags False partChecks module_ of
+                        Err ( partName, e ) ->
+                            Err (renderRuntimeIn partName (partText partName parsed) e)
 
                         Ok () ->
-                            case Mid.RtLang.LowerToIr.lowerModuleAt width module_ of
-                                Err e ->
-                                    Err (renderRuntime module_.source e)
+                            case lowerParts width module_ partChecks of
+                                Err ( partName, e ) ->
+                                    Err (renderRuntimeIn partName (partText partName parsed) e)
 
                                 Ok lowered ->
                                     Ok (activeSurf flags (List.map2 Tuple.pair ast lowered))
@@ -805,7 +982,7 @@ loadText width source =
                 -- (Check exposed `checkExports` alone), which flattened the
                 -- record to `EXPORT: <rule>`: no banner, no file, no hint.
                 Err e ->
-                    Err (renderRuntime module_.source e)
+                    Err (renderRuntimeIn frontName frontText e)
 
                 Ok () ->
                     Ok
@@ -842,7 +1019,56 @@ loadText width source =
                         -- raw-text reader — TestMain — sees the unappended
                         -- runtime.mid and therefore reads OFF).
                         , applyCensus = List.any (\d -> d.key == "Rt.censApplySite") ast
+                        , parts = List.map .name parsed
                         }
+
+
+-- ================= THE PER-PART BODY CHECK AND LOWER (S3) =================
+
+
+{-| Lower every part with the UNION's decls and float-return set, and say
+which part a rejection is in.
+
+`acc = []` per part, so each part's lowered list is part-relative and the
+concatenation below is in PART ORDER — the same order `ast` (the union's
+defuns) concatenates in, which is what keeps `activeSurf`'s positional pairing
+aligned.  A drift there is loud (`spliceSurface` refuses a key mismatch), but
+the alignment is by construction: both sides are `concat` over the same list.
+-}
+lowerParts : Int -> RtAst.Module -> List RtCheck.PartCheck -> Result ( String, MidErr.MidcError ) (List Defun)
+lowerParts width module_ parts =
+    let
+        -- ONCE for the union: a `-> float` defun in part A called from part B
+        -- must be in the set (it is the callee's class, not the part's).
+        floatRet =
+            Mid.RtLang.LowerToIr.floatRetTable module_.defuns
+    in
+    case parts of
+        [] ->
+            Ok []
+
+        p :: rest ->
+            case Mid.RtLang.LowerToIr.lowerAll width module_.decls floatRet [] p.defuns of
+                Err e ->
+                    Err ( p.name, e )
+
+                Ok lowered ->
+                    Result.map (\more -> List.append lowered more) (lowerParts width module_ rest)
+
+
+{-| The SPLICED text of a named part — what a rejection's row is a row OF.
+`""` for a name no part carries (unreachable: the name came from a part), so
+a renderer asking for a part that is not in the list degrades to a payload
+without a snippet rather than to a wrong file's rows.
+-}
+partText : String -> List ParsedPart -> String
+partText name parsed =
+    case List.filter (\p -> p.name == name) parsed of
+        p :: _ ->
+            p.text
+
+        [] ->
+            ""
 
 
 -- ===================== THE LANES' FILE NAMES (U10) =====================
@@ -892,27 +1118,32 @@ ownRuntimeNote =
 {-| The runtime lane's own-runtime frame around a payload that has no banner of
 its own (the splice refusal, a parse payload's re-slotted banner).
 
-NOT used for a `MidcError` the lane renders: `renderRuntime` below puts the
-note above the record's own `runtime.mid` banner, which is what the export
-judgment gets since U13.
+NOT used for a `MidcError` the lane renders: `renderRuntimeIn` below puts the
+note above the record's own banner, which is what the export judgment gets
+since U13.
 -}
 withOwnRuntimeNote : String -> String
 withOwnRuntimeNote payload =
     ownRuntimeNote ++ "\n" ++ payload
 
 
-{-| A structured Mid-c rejection as the RUNTIME lane prints it: the banner's
-path is `runtime.mid` and the own-runtime Note sits above the banner.  The
-snippet quotes `source` — the text the AST was actually parsed from, i.e. the
-SPLICED arm text — and its row numbers ARE rows of the committed runtime.mid
-because both splices (this module's `spliceArm` and `run.js`'s nursery
-`spliceMidRegion`) blank a dropped line instead of removing it (u12).  A splice
-that dropped lines outright would render a row an editor of the file cannot
-find: MEASURED before the fix, a break at file row 3029 printed `2973|`.
+{-| A structured Mid-c rejection as the RUNTIME lane prints it: the own-runtime
+Note above the banner, `name` in the banner's path, and the snippet quoting
+`text` — the text the part's AST was actually parsed from, i.e. the SPLICED
+part text.  Its row numbers ARE rows of the committed FILE because both
+splices (this module's `spliceArm` and `run.js`'s nursery `spliceMidRegion`)
+blank a dropped line instead of removing it (u12).  A splice that dropped
+lines outright would render a row an editor of the file cannot find: MEASURED
+before the fix, a break at file row 3029 printed `2973|`.
+
+THE PART'S OWN TEXT, NOT THE UNION's (S3): a runtime that arrived as parts has
+each part parsed on its own, so a span is a row of THAT part and every
+rejection names the file an editor opens.  A union render would name a row of a
+merged text no file has — the same u12 failure one level up.
 -}
-renderRuntime : String -> MidErr.MidcError -> String
-renderRuntime source e =
-    withOwnRuntimeNote (MidErr.render { source = source, path = runtimeFile } e)
+renderRuntimeIn : String -> String -> MidErr.MidcError -> String
+renderRuntimeIn name text e =
+    withOwnRuntimeNote (MidErr.render { source = text, path = name } e)
 
 
 {-| Put the LANE's file name on a payload `Mid.RtLang.Parse` already rendered.

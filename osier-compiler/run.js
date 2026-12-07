@@ -179,7 +179,21 @@ const CORPUS = [
 // Mid.RtSource's `source` blob.  Read ONCE at module load (via __dirname, like
 // CORPUS — CWD-independent) and passed to Main as content; Main.elm loads it
 // ONCE per process (the parse hoist that keeps the corpus wall ~16 s-class).
-const RUNTIME_MID_RAW = fs.readFileSync(path.join(__dirname, 'runtime.mid'), 'utf8');
+//
+// THE RUNTIME IS A LIST OF PARTS (mid-c modules S3), one module `Rt` in two
+// files.  THIS LIST IS THE MODULE'S ORDER, and it is duplicated VERBATIM in
+// selfhost/NativeMain.elm (`runtimeParts`): the two lanes must load the same
+// files in the same order or their emits diverge (R1), and a TestMain row
+// compares the two lists because no Elm type can.  Part 1 carries the module's
+// front (`module Rt`, the export block, the declarations); part 2 is a
+// headerless fragment of the same module (the `apply-census.mid` idiom) — the
+// union of the two is the module text, one header first, which is why the
+// second part has none.
+const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid'];
+
+const RUNTIME_PARTS_RAW = RUNTIME_PARTS.map((name) =>
+  fs.readFileSync(path.join(__dirname, name), 'utf8')
+);
 
 // QBE_MIDHOST IS RETIRED (O4): the Mid host is the ONLY host — the
 // compile-time splice, the run-time getenv switch, and Rt.main's Zig arm are
@@ -225,16 +239,23 @@ const MIDGC_YOUNG_END = '// <<< QBE_MIDGC_YOUNG-ONLY';
 // A DROPPED LINE LEAVES ITS ROW BEHIND (u12).  When `keep` is false the region
 // is DROPPED, and the splice used to emit NOTHING for it — so every later line
 // shifted up and a rejection rendered from this text named a row that does not
-// exist in osier-compiler/runtime.mid (MEASURED: a break at file row 3029
-// rendered as 2973, 56 off — the same failure class as a caret pointing at the
-// wrong site, which is what this arc removes).  So a dropped line emits an
-// EMPTY line instead: every kept line stays byte-identical, every row AND
-// column of the file is preserved, and the region's tokens are still absent
-// (a blank line is whitespace — the parser skips it, and the corpus baseline
-// hashes emitted `.ssa`, not this text).  `keep = true` is untouched, byte for
-// byte.  The mirror of this rule lives in `Rt.spliceArm` (the per-compile arm
-// splice, the other seat that drops runtime.mid lines).
-function spliceMidRegion(text, begin, end, label, keep) {
+// exist in the file (MEASURED: a break at file row 3029 rendered as 2973, 56
+// off — the same failure class as a caret pointing at the wrong site, which is
+// what this arc removes).  So a dropped line emits an EMPTY line instead: every
+// kept line stays byte-identical, every row AND column of the file is
+// preserved, and the region's tokens are still absent (a blank line is
+// whitespace — the parser skips it, and the corpus baseline hashes emitted
+// `.ssa`, not this text).  `keep = true` is untouched, byte for byte.  The
+// mirror of this rule lives in `Rt.spliceArm` (the per-compile width splice,
+// the other seat that drops runtime lines).
+//
+// PER PART (S3): each part is spliced on its own, so a region may not span a
+// cut (it would be unterminated in one part and "ended without a begin" in the
+// next — both refusals, now naming the FILE).  `began` comes back to the caller
+// because "no region in ANY part" is a different failure from "unbalanced":
+// a parts list that names the wrong file would otherwise compile a runtime
+// with no nursery and say nothing.
+function spliceMidRegion(text, begin, end, label, keep, name) {
   const out = [];
   let inside = false;
   let began = 0;
@@ -259,15 +280,22 @@ function spliceMidRegion(text, begin, end, label, keep) {
     }
     out.push(line);
   }
-  if (inside || began === 0 || began !== ended) {
-    console.error(`run.js: runtime.mid's ${label} regions are unbalanced (${began} begin, ${ended} end, unterminated=${inside}) — refusing to compile a half-spliced runtime`);
+  if (inside || began !== ended) {
+    console.error(`run.js: ${name}: the ${label} regions are unbalanced (${began} begin, ${ended} end, unterminated=${inside}) — refusing to compile a half-spliced runtime`);
     process.exit(2);
   }
-  return out.join('\n');
+  return { text: out.join('\n'), began };
 }
 
 // (The young splice is the only one left; order no longer load-bearing.)
-const RUNTIME_MID_YOUNG = spliceMidRegion(RUNTIME_MID_RAW, MIDGC_YOUNG_BEGIN, MIDGC_YOUNG_END, 'QBE_MIDGC_YOUNG', QBE_MIDGC_YOUNG);
+const RUNTIME_PARTS_YOUNG = RUNTIME_PARTS_RAW.map((text, i) =>
+  spliceMidRegion(text, MIDGC_YOUNG_BEGIN, MIDGC_YOUNG_END, 'QBE_MIDGC_YOUNG', QBE_MIDGC_YOUNG, RUNTIME_PARTS[i])
+);
+const YOUNG_REGIONS = RUNTIME_PARTS_YOUNG.reduce((n, p) => n + p.began, 0);
+if (YOUNG_REGIONS === 0) {
+  console.error(`run.js: no ${MIDGC_YOUNG_BEGIN} region in ANY runtime part (${RUNTIME_PARTS.join(', ')}) — the parts list names the wrong files, or the nursery region was deleted; refusing to compile a runtime with no nursery`);
+  process.exit(2);
+}
 
 // QBE_NOMKASSERT=1 — THE ASSERT-SPELLING ROLLBACK HATCH (perf payload u1).
 // `mknum!(w)` is runtime.mid's ASSERTED fixnum: on the word arm it emits
@@ -280,31 +308,44 @@ const RUNTIME_MID_YOUNG = spliceMidRegion(RUNTIME_MID_RAW, MIDGC_YOUNG_BEGIN, MI
 // of a fixture is identical to the base tree's).  (Before VAL-REMOVAL V3 the
 // val arm lowered `mknum!` exactly as `mknum`, so the hatch moved nothing there;
 // that arm is deleted.)
-// (The native driver, selfhost/NativeMain.elm, reads the same file: its
+// (The native driver, selfhost/NativeMain.elm, reads the same files: its
 // rollback is the same one-line substitution, not a second switch.)
 const QBE_NOMKASSERT = process.env.QBE_NOMKASSERT === '1';
-const RUNTIME_MID = QBE_NOMKASSERT ? RUNTIME_MID_YOUNG.split('mknum!(').join('mknum(') : RUNTIME_MID_YOUNG;
+const RUNTIME_PARTS_TEXT = RUNTIME_PARTS_YOUNG.map((p) =>
+  QBE_NOMKASSERT ? p.text.split('mknum!(').join('mknum(') : p.text
+);
 
 // QBE_APPLY_CENSUS=1 — THE APPLY-SITE CENSUS (apply-dispatch U0).  The knob's
-// carrier is the RUNTIME TEXT: apply-census.mid is a FRAGMENT appended to
-// runtime.mid (same module `Rt`), so the parsed program either defines
-// `Rt.censApplySite` or it does not — `Mid.Rt.loadArm` reads that absence as
-// `Runtime.applyCensus = False` (the structural witness, the same shape as
+// carrier is the RUNTIME TEXT: apply-census.mid is a FRAGMENT appended to the
+// runtime's LAST part (same module `Rt`), so the parsed program either defines
+// `Rt.censApplySite` or it does not — `Mid.Rt.loadArmParts` reads that absence
+// as `Runtime.applyCensus = False` (the structural witness, the same shape as
 // `hosted`'s `Rt.hostRun` test; a `String.contains` on the text is not
 // available to the selfhost lane).  With the knob off NOTHING of the fragment
 // is parsed, so the emit cannot move — the E1 bar, and `--emit-check` is the
 // proof.  With it on, Mid.Qbe.Lower emits one tick per generic apply site and
 // seeds the fragment's four defuns.
 const QBE_APPLY_CENSUS = process.env.QBE_APPLY_CENSUS === '1';
-const RUNTIME_MID_APPLY_CENSUS = QBE_APPLY_CENSUS
-  ? RUNTIME_MID + '\n' + fs.readFileSync(path.join(__dirname, 'apply-census.mid'), 'utf8')
-  : RUNTIME_MID;
+const RUNTIME_PARTS_FINAL = QBE_APPLY_CENSUS
+  ? RUNTIME_PARTS_TEXT.map((text, i) =>
+      i === RUNTIME_PARTS_TEXT.length - 1
+        ? text + '\n' + fs.readFileSync(path.join(__dirname, 'apply-census.mid'), 'utf8')
+        : text
+    )
+  : RUNTIME_PARTS_TEXT;
+
+// THE PARTS, as Main's flags carry them: name (the banner's path AND the
+// error's locator) and text (post-splice, post-rollback).
+const RUNTIME_PARTS_JSON = JSON.stringify(
+  RUNTIME_PARTS.map((name, i) => ({ name, text: RUNTIME_PARTS_FINAL[i] }))
+);
 
 // M3: extension classification — a source whose path ends `.mid` is a mid-c
 // module (compiled by Mid.RtLang and merged as a per-group input), NOT an
 // Osier/Elm source.  Classified HERE at the reader (it sees paths; the Elm
-// core sees only text).  `runtime.mid` is NOT among these — it stays the
-// shipped default, read once at module load above and passed as runtimeMidJson.
+// core sees only text).  The RUNTIME's parts are NOT among these — they are
+// the shipped default, read once at module load above and passed as
+// runtimePartsJson (a `.mid` in the group list is a USER module).
 function isMidPath(p) {
   return p.endsWith('.mid');
 }
@@ -891,7 +932,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       groupsJson: JSON.stringify([sources]),
       midsJson: JSON.stringify([mids]),
       entriesJson: JSON.stringify([entry]),
-      runtimeMidJson: RUNTIME_MID_APPLY_CENSUS,
+      runtimePartsJson: RUNTIME_PARTS_JSON,
       qbeFlatten: QBE_FLATTEN,
       qbeRep: QBE_REP,
       qbePrimDirect: QBE_PRIMDIRECT,
@@ -1025,7 +1066,7 @@ function compileGroups(groups, opts) {
       groupsJson: JSON.stringify(groups.map((g) => g.sources)),
       midsJson: JSON.stringify(groups.map((g) => g.mids)),
       entriesJson: JSON.stringify(groups.map((g) => g.entry)),
-      runtimeMidJson: RUNTIME_MID_APPLY_CENSUS,
+      runtimePartsJson: RUNTIME_PARTS_JSON,
       qbeFlatten: QBE_FLATTEN,
       qbeRep: QBE_REP,
       qbePrimDirect: QBE_PRIMDIRECT,

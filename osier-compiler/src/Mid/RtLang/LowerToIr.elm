@@ -1,5 +1,7 @@
 module Mid.RtLang.LowerToIr exposing
-    ( lowerModule
+    ( floatRetTable
+    , lowerAll
+    , lowerModule
     , lowerModuleAt
     , lowerProgram
     , lowerProgramAt
@@ -734,7 +736,7 @@ compile at 32 must call this, never the eight-byte default.
 
 WHY THE DEFAULT STILL EXISTS.  `lowerModule`/`lowerProgram` are what
 TestMain's fixture drivers call, and a `.mid` FIXTURE carries no width
-constant; the runtime lane (`Mid.Rt.loadText`) and the user lane
+constant; the runtime lane (`Mid.Rt.loadArmParts`) and the user lane
 (`Mid.Rt.checkLowerUserModuleAt`) both have the width in hand and call the
 `At` door.  An eight-byte default is the same answer the text splice always
 gave a caller that did not say otherwise (`Rt.spliceArm`: anything that is
