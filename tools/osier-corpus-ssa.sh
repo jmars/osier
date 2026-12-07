@@ -44,7 +44,7 @@
 #   OSIER_CORPUS_WIDTH=32 tools/osier-corpus-ssa.sh --freeze
 #                                         # (re)write the w32 baseline instead
 #
-# THE FAST PATH (opt-in): OSIER_CORPUS_VIA_RUNNER=1 runs the same 197 checks
+# THE FAST PATH (opt-in): OSIER_CORPUS_VIA_RUNNER=1 runs the same 199 checks
 # through tools/test-runner/runner.js against the runner's OWN content-keyed
 # artifact cache, which nothing but runner.js fills — the fixture gate writes
 # its artifacts into a fresh mktemp dir per run and has no cache at all — so a

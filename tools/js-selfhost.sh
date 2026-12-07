@@ -50,32 +50,36 @@
 # that same emit (tools/qbe/qbe-selfhost.sh).  `osier-compiler/compiler.js`
 # is the DRIVER the emit runs on — node's emit₁ — never the artifact.
 #
-# THE LANE'S STATE (2026-12-06, the JS-DOOR unit — MEASURED; the numbers and
-# the file:line are in docs/js-backend.md's loop section):
-#   * the EMIT runs: the js lane emits the self-host manifest at w32 in ~60 s
-#     (6,001,649 B of artifact) and the artifact boots, parses its argv, reads
+# THE LANE'S STATE (2026-12-07, the HARNESS-PASS unit — MEASURED on main
+# 0cece58; the numbers and the file:line are in docs/js-backend.md's loop
+# section):
+#   * the EMIT runs: the js lane emits the self-host manifest at w32 in 75.3-77.1 s
+#     (6,981,984 B of artifact) and the artifact boots, parses its argv, reads
 #     its environment and dispatches a door.  W1 (the manifest's w64 literals)
-#     MOVED with the w64-literal unit; the argv wall moved with the js-argv unit;
-#     this unit fixed the two defects that stood between the artifact and a door
-#     — `Mid.Wasm.Emit`'s w32 heap-cell writer taking its locals from the state
-#     BEFORE the operands (so `mkstr(dstW, payload(len, 0))` built a cell whose
-#     byte base was the LENGTH, and every `Io.getenv` value came back with the
-#     right length and NUL bytes) and `Mid.Js.Emit`'s `$stageWords` holding one
-#     memory view across an allocating `$boxVal` (a grow detaches it: TypeError).
-#   * THE DOOR DOES NOT FINISH, and the three reasons are named and fail-able,
-#     not tooling bugs: (W3) the JS half has no self-tail rewrite for a LIFTED
-#     LOCAL function, so the compiler's own `splitLines` over runtime.mid
-#     (707,791 B, one JS frame per 8 bytes = 88,474) needs ~1 GiB of stack —
-#     hence the invocation below (`ulimit -s unlimited`, `--stack-size`, and
-#     `OSIER_JS_STACK_DONE=1`, because the emitted driver re-execs itself to its
-#     OWN pinned 8192 KiB and the caller has to own the budget); (W4) the wasm
-#     arena's pinned 64 MiB no-collector ceiling — the self-hosted compile needs
-#     more than 128 MiB (`pinnedMaxPages` is deliberately NOT raised: its own
-#     comment says a pin that is exhausted is the collecting-GC unit's signal);
-#     and (W5) `ParserFast.maxExactInteger` is 2^53 spelled as 2^26*2^27, which
-#     is 2^53 mod 2^32 = 0 at w32, so the self-hosted w32 compiler refuses EVERY
-#     positive integer literal (`integer literal 256 ... above the largest
-#     integer this frontend holds exactly (0)`).  The loop is what FOUND W5.
+#     MOVED with the w64-literal unit, and W2 (argv + environment) is MET and
+#     pinned by `--wall`.
+#   * THE THREE WALLS W3-W5 ARE MET, not by a workaround but in the compiler.
+#     (W3) the JS half had no self-tail rewrite for a LIFTED LOCAL function, so
+#     `splitLines` over runtime.mid was ~707k four-frame iterations through
+#     `$app` and needed ~1 GiB of JS stack; `emitTail` now FLATTENS the `App`
+#     spine (the W3 unit, 56a7973 — `spine`, `Mid.Qbe.Lower.spine`'s rule), so
+#     the lifted helper's self-call is the in-frame loop it already was on the
+#     native lane.  (W4) the wasm arena's pinned 64 MiB was a NO-COLLECTOR
+#     ceiling; the GC arc's U4 landed and `Rt.gcAlloc`/`Rt.collect` lower from
+#     their runtime.mid trees, so `pinnedMaxPages` is a budget again, not a
+#     wall.  (W5) `ParserFast.maxExactInteger` was 2^53 (0 mod 2^32 at w32) and
+#     refused EVERY positive literal; the bound is width-aware now (2147483647
+#     at w32).  The loop is what FOUND W5.
+#   * WHAT STOPS THE DOOR NOW is the wasm half's `Mid.Wasm.Emit.stackLimit` —
+#     2000 nested NON-TAIL wasm frames — and the sentence is the artifact's own:
+#       wasm: stack depth exceeded: a non-tail call ran past the 2000-frame
+#       wasm budget pinned by this program - ...
+#     MEASURED (2026-12-07, loadavg 2.7-4.9): `--only '^(nested)$'` emits in
+#     75.3-77.1 s and the door dies on that sentence in 0.79-0.81 s — at the
+#     artifact's OWN 8192 KiB pin AND at this script's 1 GiB, i.e. the budget is
+#     the emitted PROGRAM's and no `--stack-size` moves it.  `is_lane_wall`
+#     below classifies it, so the loop reports it as a LANE WALL (exit 3) and
+#     never as a door that disagreed with its pin.
 #
 # --wall: THE LANE'S PINS, so no future unit makes this script's advice stale
 # silently:
@@ -83,15 +87,15 @@
 #   (W2) a js artifact is handed its argv AND reads its environment (the argv
 #        probe's two runs plus a getenv probe that pins the BYTES, not just the
 #        length: `"5|EQ|h"`).
-# Exit: 0 both pins hold (the door walls W3-W5 are the loop's, and the loop says
-# so and exits 3); 1 W1 REGRESSED — the loop cannot run at all, re-measure; 2 a
-# pin did not match (W2 regressed, or the refusal is a message this pin does not
-# know).
+# Exit: 0 both pins hold (the door's wall is the loop's, and the loop says so and
+# exits 3); 1 W1 REGRESSED — the loop cannot run at all, re-measure; 2 a pin did
+# not match (W2 regressed, or the refusal is a message this pin does not know).
 #
 # Exit (loop modes): 0 every selected door PASSed or was REFUSED by name; 1 a
 # door FAILed (the artifact disagreed with its native pin); 3 a lane wall (the
-# emit refused, or every selected door stopped on one of W3-W5's own
-# sentences); 2 tooling (missing compiler.js, node, jq, manifest, elmc).
+# emit refused, or every selected door stopped on one of the lane's own
+# sentences — today the wasm half's 2000-frame non-tail budget); 2 tooling
+# (missing compiler.js, node, jq, manifest, elmc).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -163,13 +167,19 @@ fi
 # is the milestone oracle, not a per-iteration cost.
 ELMC="${JS_SELFHOST_ELMC:-$ROOT/out/bin/qelmc}"
 
-# THE JS LANE'S ARTIFACT INVOCATION, measured (see the header's W3): the
-# artifact is a w32 program, it needs ~1 GiB of JS stack for its own
-# `splitLines` recursion, and its emitted driver re-execs itself to the pinned
-# 8192 KiB, so the caller owns the budget through OSIER_JS_STACK_DONE=1.
-# `ulimit -s unlimited` is the OS half of the same number: V8's stack guard
-# cannot hand out more stack than the process's rlimit (MEASURED: 256 MiB of
-# `--stack-size` still dies, 2 GiB is a V8 fatal).
+# THE JS LANE'S ARTIFACT INVOCATION.  The artifact is a w32 program and its
+# emitted driver re-execs itself to the pinned 8192 KiB, so the caller owns the
+# budget through OSIER_JS_STACK_DONE=1 and `ulimit -s unlimited` (V8's stack
+# guard cannot hand out more stack than the process's rlimit).  The default is
+# 1 GiB — the only rung w690 measured that both cleared the old `splitLines`
+# recursion and left node alive (256 MiB died, 2 GiB is a V8 fatal) — and after
+# W3 it is a MARGIN, not a requirement: MEASURED 2026-12-07, the door dies on the
+# wasm frame budget in 0.81 s at 8192 KiB and 0.79 s at 1 GiB, the same sentence
+# (that budget is the emitted program's own, so no `--stack-size` moves it).  It
+# stays at 1 GiB because a deep NON-TAIL JS recursion is still reachable in this
+# lane and the rung is already measured; it is overridable on purpose:
+# `JS_SELFHOST_STACK_KB=8192 tools/js-selfhost.sh ...` runs the door at the
+# artifact's own pin.
 JS_STACK_KB="${JS_SELFHOST_STACK_KB:-1048576}"
 
 # ============================ stage 1: emit₁ ============================
@@ -246,11 +256,16 @@ is_named_refusal() { # $1 = the compiler's stderr
   printf '%s' "$1" | grep -qi 'StreamRef\|exec-plan\|refuses\|refused by name\|cannot lower\|does not fit the 4-byte word'
 }
 
-# W3-W5's OWN SENTENCES (docs/js-backend.md's loop section): the artifact
+# THE LANE'S OWN SENTENCES (docs/js-backend.md's loop section): the artifact
 # reached a wall this lane has, not a verdict about the door's program.  A door
 # that stops on one is REFUSED (reported, not FAILed) and the loop exits 3.
+# `wasm: stack depth exceeded` is the wasm half's 2000-frame NON-TAIL budget
+# (`Mid.Wasm.Emit.stackLimit`); it is spelled WITHOUT the `js/` prefix because
+# the W3 and GC landings moved the door past the JS half — the old `js/wasm:`
+# spelling contains this one, so both still match.  `wasm: out of memory` is the
+# arena/C heap; `cannot be represented exactly` is the width bound.
 is_lane_wall() { # $1 = the door's log
-  printf '%s' "$1" | grep -q 'js/wasm: stack depth exceeded\|wasm: out of memory\|cannot be represented exactly'
+  printf '%s' "$1" | grep -q 'wasm: stack depth exceeded\|wasm: out of memory\|cannot be represented exactly'
 }
 
 compile_door() { # $1 = name, $2 = output .js -> 0 ok (stdout empty), 1 refused, 2 tooling
@@ -419,7 +434,7 @@ EOF
     say "js-selfhost: W1 regressed — the js lane cannot emit the manifest, so the loop cannot run (see docs/js-backend.md's loop section)."
     exit 1
   fi
-  say "js-selfhost: W1 and W2 hold — the artifact boots, parses its argv and reads its env. The DOOR still stops on the lane's own walls (W3 the JS stack, W4 the 64 MiB arena pin, W5 maxExactInteger=0 at w32); run the loop to see which one, and docs/js-backend.md's loop section for the measurements."
+  say "js-selfhost: W1 and W2 hold — the artifact boots, parses its argv and reads its env. The DOOR still stops on a wall the compiler has (W3/W4/W5 are met; the wasm half's 2000-frame NON-TAIL budget is the named one), which the loop reports as a LANE WALL and exits 3; run the loop to see it, and docs/js-backend.md's loop section for the measurements."
   exit 0
 }
 
@@ -499,7 +514,7 @@ run_loop() {
   say "js-selfhost: lane $LANE — PASS=$pass FAIL=$fail REFUSED=$refused of ${#sel[@]} door(s)"
   [ "$fail" = 0 ] || exit 1
   if [ "$pass" -eq 0 ] && [ -n "$LANE_WALL" ]; then
-    err "WALL: no door reached a verdict — the lane stopped on its own wall (docs/js-backend.md's loop section, W3-W5):"
+    err "WALL: no door reached a verdict — the lane stopped on its own wall (docs/js-backend.md's loop section; the wasm half's 2000-frame non-tail budget is today's):"
     printf '   %s\n' "$LANE_WALL" >&2
     exit 3
   fi

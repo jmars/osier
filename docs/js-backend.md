@@ -25,23 +25,24 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   green at `QBE_WORDWIDTH=32` (stdout == its pin, rc 0) at js AND through the wasm2js sidecar. The
   arm's FIRST row also runs the boundary probe (`tools/wasm/w32-boundary-probe.js`, 25/25 since the
   closure port) so the marshalling ABI is a gate row, not a hand step.
-  THE SEVEN EFFECT ROWS NOW MEASURE GREEN TOO (the EFFECT-HOST unit, todo #22's blocker): `asyncorder
-  asyncpure dirunit fastexec nowunit statplus statunit` each compile at `OSIER_BACKEND=js
-  QBE_WORDWIDTH=32` and print their native twins' own `expected/<name>.txt` byte for byte (measured
-  by hand on this tree, plus the w32 boundary probe 25/25 on one of them). They are NOT yet
-  registered as `jsrun` pairs — a row joins the list by being measured green AND being written into
-  the registry, and the registry is its owner's file, not this doc's.
+  THE SEVEN EFFECT ROWS ARE REGISTERED TOO (the EFFECT-HOST unit fixed the boot seat; the
+  HARNESS-PASS unit wrote the rows): `asyncorder asyncpure dirunit fastexec nowunit statplus
+  statunit` each compile at `OSIER_BACKEND=js QBE_WORDWIDTH=32` and print their native twins' own
+  `expected/<name>.txt` byte for byte, so each is a `jsrun` row with its no-arg `natrun` twin (the
+  gate's own resolution rule). Three of them address their inputs REPO-RELATIVE
+  (`tests/elm-fixtures/input/dirlist`), which is why the `jsrun` arm runs the artifact from the
+  repo root — the native arm's cwd. The set is TWENTY rows today.
 - **THE BOOT CONTRACT IS PORTED (2026-12-06, the js-argv unit)**: `__boot` now runs the same two
   runtime seats `Rt.main`'s prologue does — `Rt.boot(mknil)` then
   `Rt.argvInstall(mode, nargs, argv)` — fed by two new host imports `__osier_argc`/`__osier_argv`
   (node's `process.argv.slice(2)` staged as the C `char**`). So `Runtime.argv ()` answers a real list
   inside a js artifact instead of `Rt.value`'s interned-symbol MISS. MEASURED: `""` for no arguments,
-  `"alpha|beta|gamma"` for three, rc 0; the full ten-row `jsrun` set still green. Also fixed on the
+  `"alpha|beta|gamma"` for three, rc 0; the full `jsrun` set (ten rows then, twenty now) still green. Also fixed on the
   way: the arena's `malloc` seat reserves the 2-word cell header the runtime writes before a block
   (the JS arena had none, so `Rt.boot`'s first stream cell clobbered the values table's last row).
   The loop's W2 wall is MET. W1 (the manifest's w64 literals) also moved with the w64-literal unit:
-  the js lane now emits the entire self-host manifest at w32 in ~60 s. What still stops the loop is
-  the DOOR — see the loop section below for W3/W4/W5, each measured.
+  the js lane now emits the entire self-host manifest at w32 in ~60-77 s. What still stops the loop is
+  the DOOR — see the loop section below, where W3/W4/W5 are MET and W6 is the wall that stands.
 - **THE JS LANE'S ENV READ WAS BROKEN AND IS FIXED (2026-12-06, the JS-DOOR unit)**: `Io.getenv`
   inside a js artifact answered the right LENGTH and NUL BYTES (`PROBE_ENV=hello` -> a 5-char string
   of zeros), so `NativeMain` read `QBE_WORDWIDTH`/`OSIER_BACKEND` as `"\0\0"`/`"\0\0\0\0\0"` and
@@ -51,8 +52,8 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   runtime.mid's `Rt.getenv` — landed ON `slot`, and the cell's unit 0 became `mknum(len)` (40 for a
   5-byte value) instead of the byte base. Also fixed: `Mid.Js.Emit`'s `$stageWords` held ONE memory
   view across an allocating `$boxVal` (a `memory.grow` detaches it: `TypeError: ... setInt32 on a
-  detached ... ArrayBuffer`). MEASURED after: `PROBE_ENV=hello` -> `"5|EQ|h"`; the ten `jsrun` rows
-  still green; `tools/js-selfhost.sh --wall` pins both halves.
+  detached ... ArrayBuffer`). MEASURED after: `PROBE_ENV=hello` -> `"5|EQ|h"`; the whole `jsrun`
+  set still green; `tools/js-selfhost.sh --wall` pins both halves.
 - **The frontier, named** (as-built after the EFFECT-HOST unit):
   (a) THE CLOSURE CROSSING IS PORTED (P3). A JS closure crosses as the runtime's own tag-6 cell —
   `[desc, arity<<3, handle+1, cnt<<3]`, with the NEGATIVE host marker at the descriptor's word 0 —
@@ -196,14 +197,17 @@ group also carries `W32VUnitMid.mid` (a single-fixture door refuses `unknown nam
 MEASURED), and the four `sh64*` rows pin the 64-bit shift shims rather than the word boundary. A
 door the lane REFUSES BY NAME is reported REFUSED, not FAILED (StreamRef and exec-plan are the two
 known ones, frontier (c)/(d) above). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
-pin, 3 a lane wall (the emit refused, or every selected door stopped on one of W3-W5's own
-sentences), 2 tooling. `--wall` pins the two things that now HOLD — W1 the emit completes, W2 an
-artifact is handed its argv AND reads its environment — and fails the moment either regresses.
+pin, 3 a lane wall (the emit refused, or every selected door stopped on one of the lane's own
+sentences — today the wasm half's 2000-frame non-tail budget), 2 tooling. `--wall` pins the two things
+that HOLD — W1 the emit completes, W2 an artifact is handed its argv AND reads its environment — and
+fails the moment either regresses.
 
-THE LANE'S STATE, MEASURED 2026-12-06 on this tree (32 cores, loadavg 0.2-1.4): the loop RUNS end to
-end and stops, in 87.7 s, on a wall the compiler has — not on the script's plumbing. `--wall` is
-green (emit 58.8 s / 6,001,649 B; argv `""` and `"alpha|beta|gamma"`; env `"5|EQ|h"`), and
-`--only '^(nested)$'` reaches the door, compiles, and exits 3 with the arena's own sentence.
+THE LANE'S STATE, MEASURED 2026-12-07 on main 0cece58 (the HARNESS-PASS unit; 32 cores, loadavg
+2.7-4.9 with other workers on the host): the loop RUNS end to end and still stops on a wall the
+compiler has — not on the script's plumbing. `--only '^(nested)$'` emits the manifest in 75.3-77.1 s
+(6,981,984 B artifact), then the door reaches its wall in 0.79-0.81 s and the script exits 3 naming
+it. W3, W4 and W5 are MET (below), and the wall that replaced them is the wasm half's own frame
+budget, not the JS stack and not the arena: see (W6).
 
 REGRESSION NOTE (2026-12-06, the JS-DOOR unit, MEASURED): the ten `jsrun` rows were compiled and
 run at `OSIER_BACKEND=js QBE_WORDWIDTH=32` through `tests/elm-fixtures/run-elm-gate.sh --only
@@ -219,14 +223,14 @@ MEASURED 2026-12-06 on this tree (32 cores; loadavg 0.2–1.4; the js emit run f
 | stage | native lane | js lane |
 |---|---|---|
 | `emit₁` | 186.5–192.5 s → 96,552,097 B `.ssa`; `qbe` 46–47 s → 107,624,489 B `.s`; `cc` 5 s → 26,613,496 B compiler | **58.8–60.2 s → 6,001,649–6,000,675 B artifact** (W1 is gone) |
-| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | reaches the door, compiles, and stops on the lane's own wall: 87.7 s for emit+door, exit 3 (W4 at the shipped pin) |
-| the default five doors | 463.3 s (91.4–94.0 s each; PASS=5 FAIL=0) | not reachable (W3/W4/W5) |
+| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | reaches the door and stops on the lane's own wall: 75.3-77.1 s emit + 0.8 s door, exit 3 (W6, the wasm half's 2000-frame budget) |
+| the default five doors | 463.3 s (91.4–94.0 s each; PASS=5 FAIL=0) | not reachable (W6 stops every door the same way) |
 | one change → a compiler → one door | **332.2 s** (`--lane native --emit --only '^(nested)$'`) | — |
 | one change → a compiler → the five doors | **702.1 s** (238.8 + 463.3) | — |
 
-THE LOOP'S PLUMBING IS NOW DONE AND ITS DOOR STILL STOPS, on three walls the compiler has. Each was
-measured by changing ONE thing at a time (the arena pin temporarily, the stack rung by rung) and then
-put back:
+THE LOOP'S PLUMBING IS DONE, AND ITS DOOR STILL STOPS — on a wall the compiler has. The walls were
+found one at a time (the arena pin temporarily, the stack rung by rung) and W1-W5 are now closed; each
+paragraph below records the wall, and (W6) is the one that stands today.
 
 (W1) **MOVED** (the w64-literal unit, e5b70d7): the js lane EMITS the whole self-host manifest at
 w32. `tools/js-selfhost.sh --wall` pins the emit and fails the moment it refuses again.
@@ -245,50 +249,74 @@ plus `Mid.Js.Emit`'s `$stageWords`, which held one memory view across an allocat
 detaches it). `--wall` pins both: argv `""`/`"alpha|beta|gamma"`, env `"5|EQ|h"` for
 `PROBE_ENV=hello`.
 
-(W3) THE JS HALF HAS NO SELF-TAIL REWRITE FOR A LIFTED LOCAL FUNCTION. `Mid.Js.Emit.selfTail`
-accepts a BARE `GRef` head applied at exactly the defun's arity; a local function lifted out of a
-`let` closes over its free variables, so its calls are emitted `$app($app(go, [s]), [start, i, acc])`
-— three arguments against an arity-4 defun — and NEVER become the in-frame loop the defun's
-`while (true)` wrapper exists for. `Mid.RtLang.Ast.splitLines` over runtime.mid (707,791 B, one JS
-frame per 8 bytes = 88,474) is therefore 88,474 non-tail frames: MEASURED, 256 MiB of `--stack-size`
-still dies (`js/wasm: stack depth exceeded`), 1 GiB gets past it, 2 GiB is a V8 fatal
-(`Check failed: IsOnCentralStack()`). The script therefore runs the artifact as
-`ulimit -s unlimited` + `node --stack-size=1048576` + `OSIER_JS_STACK_DONE=1` (the emitted driver
-re-execs to its OWN pinned 8192 KiB `stackKib`, so the caller has to own the budget). That is a
-workaround for a missing optimization, and the honest fix is the emitter's `selfTail` seeing through
-the closure prefix.
+(W3) **MET** (the W3 unit, 56a7973) — THE JS HALF HAD NO SELF-TAIL REWRITE FOR A LIFTED LOCAL
+FUNCTION. `Mid.Js.Emit`'s tail emitter accepted a BARE `GRef` head applied at exactly the defun's
+arity; a local function lifted out of a `let` closes over its free variables, so its calls were
+emitted `$app($app(go, [s]), [start, i, acc])` — three arguments against an arity-4 defun — and NEVER
+became the in-frame loop the defun's `while (true)` wrapper exists for. `Mid.RtLang.Ast.splitLines`
+over runtime.mid (707,791 B, one JS frame per 8 bytes = 88,474) was therefore 88,474 non-tail frames:
+MEASURED before the fix, 256 MiB of `--stack-size` still died (`js/wasm: stack depth exceeded`), 1 GiB
+got past it, 2 GiB is a V8 fatal (`Check failed: IsOnCentralStack()`). The script therefore ran the
+artifact as `ulimit -s unlimited` + `node --stack-size=1048576` + `OSIER_JS_STACK_DONE=1` (the emitted
+driver re-execs to its OWN pinned 8192 KiB `stackKib`, so the caller has to own the budget).
+THE FIX: `emitTail` FLATTENS the `App` spine first (`spine`, `Mid.Qbe.Lower.spine`'s rule — a nested
+`App` is the raw tree's curried application and `NoTail` is transparent), then applies the unchanged
+saturation test, so the lifted helper's self-call is the loop it already was on the native lane;
+`emitSelfTail` now refuses a length mismatch instead of silently truncating the blit.
+`liftselfloop` is a `jsrun` row, so the rewrite is a gate row and not a doc sentence. The 1 GiB stack
+pin is a MARGIN now (MEASURED: the door's wall arrives in 0.81 s at the artifact's own 8192 KiB and
+0.79 s at 1 GiB, the same sentence), and `JS_SELFHOST_STACK_KB` overrides it.
 
-(W4) THE PINNED 64 MiB ARENA, AND THE COMPILER NEEDS MORE THAN 128 MiB. The wasm arena is the
-monotone bump heap with NO collector (`Rt.collect` is a documented no-op), pinned at
-`Mid.Wasm.Emit.pinnedMaxPages = 1024` pages. MEASURED by laddering ONLY that constant (and putting it
-back): at 64 MiB the door dies on the ceiling (`wasm: out of memory: the bump heap reached the
-65536 KiB ceiling`), at 128 MiB it runs 63.9 s and dies on the ceiling again, at 256 MiB it completes
-the compile (77.1 s) and reaches W5. `pinnedMaxPages` is deliberately NOT raised: its own comment
-says a pin that is exhausted is the COLLECTING-GC unit's signal, and a self-hosted compiler is the
-program that finally outgrew it.
+(W4) **MET** (the GC arc's U4) — THE PINNED 64 MiB ARENA WAS A NO-COLLECTOR CEILING. The wasm arena
+was the monotone bump heap with NO collector (`Rt.collect` a documented no-op), pinned at
+`Mid.Wasm.Emit.pinnedMaxPages = 1024` pages. MEASURED before the collector, by laddering ONLY that
+constant (and putting it back): at 64 MiB the door died on the ceiling (`wasm: out of memory: the bump
+heap reached the 65536 KiB ceiling`), at 128 MiB it ran 63.9 s and died on the ceiling again, at
+256 MiB it got past the compile. `pinnedMaxPages` was deliberately NOT raised — its own comment said a
+pin that is exhausted is the COLLECTING-GC unit's signal — and that unit landed:
+`Mid.Wasm.Emit.synthesizedKeys` no longer replaces `Rt.gcAlloc`/`Rt.collect`, both lower from their
+runtime.mid trees, and only `Rt.gcInit` stays a lane thunk. The pin is still 1024 pages; it is a
+budget again, not a wall, and the door no longer stops on allocation at all.
 
-(W5) `ParserFast.maxExactInteger` IS 0 AT w32 — THE WALL THE LOOP WAS BUILT TO FIND. The w64-literal
+(W5) **MET** (the width-aware bound) — `ParserFast.maxExactInteger` WAS 0 AT w32, THE WALL THE LOOP
+WAS BUILT TO FIND. The w64-literal
 unit respelled the bound as `67108864 * 134217728` (2^26 * 2^27) so the LITERAL fits a 4-byte word;
 the VALUE is 2^53, and 2^53 mod 2^32 = 0. With the arena and the stack out of the way the self-hosted
-w32 compiler therefore refuses every positive integer literal, its own runtime first:
+w32 compiler therefore refused every positive integer literal, its own runtime first:
 
     -- SYNTAX PROBLEM ---- runtime.mid:857:22
     integer literal `256` at row 857 column 22 cannot be represented exactly: it is above the
     largest integer this frontend holds exactly (0)
 
-(`frames : HostFrame[256]`, runtime.mid:857.) So the w32 manifest EMITS and the emitted compiler
-cannot parse. The fix is a width-aware bound (at w32 the exact range is the i32 one, 2^31-1), which is
-a design decision for the parser — not a value this doc's unit could pick.
+(`frames : HostFrame[256]`, runtime.mid:857.) So the w32 manifest EMITTED and the emitted compiler
+could not parse. THE FIX LANDED: the bound is decided by ARITHMETIC rather than by a constant —
+`if 2147483647 + 1 < 0 then 2147483647 else 67108864 * 134217728` (`ParserFast.elm:2517`), so w32
+answers the positive i32 half and w64 is unchanged.
 
-CROSSING THEM: (W3) is an emitter change in `Mid.Js.Emit.selfTail` (accept a `GRef` behind a
-saturated closure prefix, with the captured operands re-staged first); (W4) is the collecting-GC unit
-the pin's own note asks for; (W5) is the width-aware `maxExactInteger`. None is a tooling change, and
-the loop is what found all three.
+(W6) **THE WALL THAT IS LEFT: THE WASM HALF'S 2000-FRAME NON-TAIL BUDGET.** With W3/W4/W5 closed the
+artifact runs the self-hosted compile far enough to reach `Mid.Wasm.Emit.stackLimit` (2000 nested
+NON-TAIL frames), whose sentence is the one the loop exits 3 on:
 
-THE `~100 s` CLAIM (w608-era: 3057 s native vs 100.3 s node, ledger #887) is now MEASURED ON ITS
-EMIT HALF: the js lane emits the whole self-host manifest in 58.8–60.2 s against the native lane's
-186.5–192.5 s. The DOOR half cannot be measured while W3–W5 stand; the native loop's own 332.2 s is
-still the number to beat.
+    wasm: stack depth exceeded: a non-tail call ran past the 2000-frame wasm budget pinned by this
+    program - rewrite the recursion as tail-recursive (a saturated self-tail becomes a loop: node has
+    no wasm PTC) or raise the pinned bound at the top of this file
+
+MEASURED (2026-12-07, HARNESS-PASS unit): `tools/js-selfhost.sh --only '^(nested)$'` emits in
+75.3–77.1 s and the door dies on that sentence in 0.79–0.81 s, at the artifact's own 8192 KiB pin AND
+at the script's 1 GiB — `stackLimit` is the emitted program's own budget, so no `--stack-size` moves
+it.
+WHICH recursion was NOT identified by this unit: naming it needs the artifact patched in /tmp to
+print its wasm frames, and the sentence alone does not carry the function. The next unit either makes
+the offending walk iterative (an explicit worklist) or raises `stackLimit` with its own ladder; this
+doc names the wall, it does not pick. Note the loop reports it as a LANE WALL (exit 3, `is_lane_wall`),
+never as a door that disagreed with its pin — that classification is what the harness change in this
+unit fixed (the old pattern was `js/wasm: stack depth exceeded`, and the artifact says `wasm: ...`).
+
+THE `~100 s` CLAIM (w608-era: 3057 s native vs 100.3 s node, ledger #887) is MEASURED ON BOTH HALVES
+NOW: the js lane emits the whole self-host manifest in 75.3-77.1 s (this tree) against the native lane's
+186.5–192.5 s, and the js DOOR reaches its wall in 0.79–0.81 s where the native door takes 89.6–93.3 s.
+The native loop's own 332.2 s (one change → a compiler → one door) is still the number to beat, and no
+js door reaches a VERDICT yet, so the two loops are not comparable until W6 moves.
 
 ## Architecture
 
@@ -300,11 +328,11 @@ still the number to beat.
   values as i32 pointers into wasm linear memory, boxed/unboxed by wasm-exported `__box_*`/
   `__unbox_*` helpers. Wasm owns the heap (bump arena; the JS side does box→call→unbox→`__reset` per
   call, but `__reset` is a NO-OP since wave 2d: the arena is MONOTONE, because a callee can store a
-  per-call box in an immortal runtime object, so **a box DOES outlive its call** and nothing is
-  reclaimed). `__malloc` still advances the immortal floor, which is now write-only. The cost is
-  arena growth to the pinned 64 MiB ceiling, where `osier_out_of_memory` makes it one named line
-  (exit 1) — the same policy as `Rt.collect` being a documented no-op, and never corruption. No
-  JS-side GC is needed because nothing is freed.
+  per-call box in an immortal runtime object, so **a box DOES outlive its call**). `__malloc` still
+  advances the immortal C-heap floor, which is now write-only. The mid runtime's collector runs on
+  this lane since the GC arc's U4 (`Rt.gcAlloc`/`Rt.collect` lower from their runtime.mid trees), so
+  the pinned 64 MiB is a budget the collector manages rather than a ceiling that ends the program;
+  `osier_out_of_memory` still makes an exhausted C heap one named line (exit 1), never corruption.
   A JS closure crosses as a tag-6 cell whose payload is an id into the host's `$fnTab` (identity-
   preserving; `__unbox_lambda` reads it back), and the synthesized `rt_callN` dispatchers' `fn < 0`
   branch forwards to the `__host_call` import, which re-enters JS (`$app`). The reverse direction
