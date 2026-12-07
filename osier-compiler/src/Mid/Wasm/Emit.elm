@@ -7372,12 +7372,41 @@ emitUnsafe st node =
         -- INVOCATION, not per iteration, because the cell is declared before
         -- the loop and reused by every back edge.
         RawAllocN count ->
-            case Dict.get "__allocK" st.fx.helpers of
+            -- GC U4/PART A RESIDUE (w720): THE CELL COMES FROM THE C HEAP, NOT
+            -- THE COLLECTING HEAP.  Two reasons, and the second is the one a
+            -- run measured:
+            --
+            -- (1) LIFETIME.  This block is the NATIVE FRAME'S raw memory (QBE's
+            -- `allocN 8n`, reclaimed by the frame's exit) — a loop-carried word
+            -- local's auto-cell or a `Stat st;` struct local, i.e. RAW WORDS
+            -- that no walker scans on either arm.  In the GC heap it was a
+            -- class'd block with no root: the collector could reclaim it while
+            -- its frame still used it.
+            --
+            -- (2) THE COLLECTOR'S OWN CELLS.  `Rt.gcMarkRoots`/`gcSweep`/
+            -- `gcDrain`/`gcVerify` all carry `while` loops, so the surface
+            -- lowers each with an auto-cell — and under `OSIER_JS_GC_STRESS`
+            -- (collect at EVERY allocation) that cell's allocation re-entered
+            -- the collector from inside the collector.  MEASURED as the
+            -- 2000-frame die on every fixture, and the wasm stack named the
+            -- cycle: gcMarkRoots -> __allocK -> Rt.gcAlloc -> Rt.collect ->
+            -- gcMarkRoots.  It is NOT a depth-guard leak (the guard's inc in
+            -- `guardBody` and its two dec sites are balanced: a 5000-cell
+            -- program runs with collects OFF and never gains depth) and it is
+            -- not a guard fix that cures it — the C-heap seat does not collect,
+            -- so the cycle has no edge.
+            --
+            -- `__alloc` is the C heap's own bump seat: immortal, UNWALKED,
+            -- bounded by `cHeapEnd`.  Nothing to scan (raw words only), nothing
+            -- to free (the native frame's exit reclaimed it; here it lives as
+            -- long as the arena, which is the boundary's contract for every
+            -- C-heap block).
+            case Dict.get "__alloc" st.fx.helpers of
                 Nothing ->
                     refuse "RawAllocN (the frame block — this module was emitted without the boundary helpers)"
 
                 Just allocIdx ->
-                    Ok ( i64c rawHdrKind ++ i64c (c.word * count) ++ callIdx allocIdx, st )
+                    Ok ( i64c (c.word * count) ++ callIdx allocIdx, st )
 
         -- W4: `allocvec(n)` — the element body of an n-element vector
         -- (`__allocVector`), zero-filled exactly as `Rt.allocVector` memsets it.
