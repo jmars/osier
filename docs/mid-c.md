@@ -1310,15 +1310,13 @@ raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm`, rc 1.
 
 ---
 
-## 7. Runtime splitting (planned)
+## 7. Runtime splitting
 
-The runtime is ONE `.mid` text — `osier-compiler/runtime.mid` (`module Rt` at `:21`, 405
-defuns, 15,019 lines, 44 top-level `// =====` section banners) — because `Rt.loadArm` parses
-one string into one `Module`. That is a deliberate seam, not a language limit: the
-`export type` mechanism of §2.2 is what would let a user module name a RUNTIME type, and the
-section banners are the natural cut points. `handoff-midc-modules-plan` (§D5/§D6/§D8) is the
-staged queue. **S3-S4 are not landed**; this section exists so the intent is readable from
-the language's own document, and each stage is its own unit with its own gate.
+The runtime is ONE module `Rt` — 405 defuns, 44 top-level `// =====` section banners — and
+since S3 it is delivered to the compiler as a LIST OF FILES rather than one text. The
+section banners are the natural cut points; the `export type` mechanism of §2.2 is what lets
+a user module name a RUNTIME type. `handoff-midc-modules-plan` (§D5/§D6/§D8) is the staged
+queue. **S3b and S4 are not landed**; each stage is its own unit with its own gate.
 
 - **S0 — docs.** This document. No `src/` change, no byte moved.
 - **S1 — cross-module types.** LANDED (`handoff-midc-xmod-types`); §2.2 is the as-built.
@@ -1332,24 +1330,67 @@ the language's own document, and each stage is its own unit with its own gate.
   (§2.2), and the runtime's own check is untouched — it never imports. Its gate is the three
   `xmod-rt*` rows (`midrun xmod-rt` 741, `midrun32 xmod-rt-w32` 741, `midrefuse xmod-rtpriv`)
   plus the corpus, which must not move: the header is never lowered.
-- **S3 — the runtime split itself.** N files, ONE module `Rt`, unioned in Elm — not
-  sub-modules: each part carries `module Rt` and its own width regions, the parser is run per
-  part, the GROUP-level judgments (`checkExportsMidc`'s shapes, `keyCheck`, `guardCheck`,
-  `declCheck`, `floatRetTable`) run over the UNION, and the per-defun body check and lower run
-  per PART so every diagnostic renders against the file an editor actually opens. The drivers
-  (`run.js`, `selfhost/NativeMain.elm`) hand the core an ORDERED parts list. The emitted
-  `.ssa` must be BYTE-IDENTICAL — the emit order is keyed, not file order — so the corpus
-  baseline is the gate. What it does NOT buy: a smaller unit of compilation, parallelism, or
-  caching. The whole-program fixed points (the allocating seeds, the guard law, `rtDeps`,
-  the taint check) still run over the union.
+- **S3a — the MECHANISM, on a two-part cut. LANDED.** N files, ONE module `Rt`, unioned in
+  Elm — not sub-modules. THE AS-BUILT, so a reader can check it against the code:
+  - **The parts.** `osier-compiler/runtime.mid` (part 1: `module Rt`, the export block, the
+    28 declarations, the allocation/GC/root machinery — 12,386 lines, 323 defuns) and
+    `osier-compiler/runtime-2.mid` (part 2: the CEK effect host and the eval machine — 2,649
+    lines, 82 defuns). Part 1 carries the header and the parts after it are HEADERLESS
+    fragments of the same module (the `apply-census.mid` idiom): the union must BE the module
+    text — one header, first — so a second `module Rt` line would be a parse error. The two
+    files concatenated are the old one-file text, byte for byte, which is why a part-1 row is
+    still a row of `runtime.mid`.
+  - **The loader.** `Rt.loadArmParts : Int -> List RuntimePart -> Result String Runtime`
+    (`Rt.elm`), with `RuntimePart = { name, text }`. `loadArm width text` is the same door
+    with ONE part named `runtime.mid`, so every one-text caller (TestMain's rows, the two
+    drivers' old shape) keeps its arity and its banner. Per part: `spliceArm` (a width region
+    may not span a cut — an unterminated one is `spliceArm`'s existing refusal, now naming the
+    part), then `parseModule` (a parse refusal is `<part>:<row>:<col>`), then the merge into
+    one `Module` whose header name every part that carries one must agree with.
+  - **Where the judgments split.** The UNION sees `checkExportsMidc`'s shapes, `keyCheck`,
+    `guardCheck` (a `@x`/`@!x` pair in two different parts still has exactly one active
+    variant), `declCheck` (a defun in part 2 may name a struct declared in part 1),
+    `floatRetTable`, `abiTable` and the four rooting tables. The PARTS see the body check and
+    the lower, with the union's `Env`/decls/float-return set — so a cross-part call typechecks
+    while every rejection's span is a row of the PART, and `Check.checkModulePartsMidc`
+    (`Check.elm`) hands the lane the part a rejection is in. The lane renders with THAT part's
+    text: a J-rule planted in part 2 prints `-- TYPE MISMATCH ---- runtime-2.mid` and part 2's
+    own row (TestMain `S3 (i)`, which pins the same plant in part 1 printing `runtime.mid`).
+  - **Why the emit cannot move.** `activeSurf` pairs the concatenated (ast, lowered) lists
+    positionally — both in PART ORDER — and `spliceSurface` emits in the DSL lists' order with
+    the appends in key order, neither of which is the file's order. The corpus (199/199 at
+    both widths) is the proof; TestMain `S3 (v)` pins "the union is the concatenation" — the
+    two-part load and the one-text load answer the same defun key list.
+  - **The drivers.** `run.js` (`RUNTIME_PARTS`) and `selfhost/NativeMain.elm`
+    (`runtimeParts`) each carry the ORDERED list, because the two lanes must load the same
+    files in the same order or their emits diverge; no Elm type ties a JS array to an Elm
+    list, so `tools/qbe/selfhost-refusals.sh` compares the two spellings as TEXT and checks
+    every named file exists. Every per-part text rewrite the drivers do (the nursery's
+    `QBE_MIDGC_YOUNG` splice, `QBE_NOMKASSERT`'s `mknum!(` rollback) runs PER PART, and the
+    apply-census fragment rides the LAST part on both lanes. The selfhost refuses a missing or
+    empty part BY NAME, for EVERY part — a guard that checked part 1 only would compile half a
+    runtime and report success.
+  - **What it does NOT buy.** A smaller unit of compilation, parallelism, or caching. The
+    whole-program fixed points (the allocating seeds, the guard law, `rtDeps`, the taint
+    check) still run over the union.
+- **S3b — the full cut** (~10 parts at the area seams) is a separate unit, and it is where
+  the `runtime.mid:N` citation re-aim wants a committed cut map.
 - **S4 — the leftovers, each its own unit.** The citation re-aim (`runtime.mid:NNNN` →
   `<part>:M`, ~63 sites in tree), `enum` constants (`E.c` has no expression form), `extern`
   imports (a module re-declares its C symbols), and whatever §6 must reject afterwards.
 
 Two constraints hold across all of them. A cut may not straddle a `// >>> QBE_W32-ONLY` /
-`// <<<` region — `spliceArm` refuses an unterminated or unbalanced one loudly — and the
-width TEXT REGIONS are not this plan's to remove: converting them to `@w32`/`@w64` twin
-defuns is a separate unit with its own oracle and a corpus-visible emit.
+`// <<<` region — `spliceArm` refuses an unterminated or unbalanced one loudly, per part — and
+the width TEXT REGIONS are not this plan's to remove: converting them to `@w32`/`@w64` twin
+defuns is a separate unit with its own oracle and a corpus-visible emit. This cut needs no
+rule-checking at all: all 92 width regions lie inside part 1, so part 2's splice is a no-op
+and no region can straddle the cut.
+
+THE ONE-FILE-ORACLE note, so the next unit is not surprised: `TestMain` still reads ONE text
+(`test-run.js` hands it the two parts' concatenation, which is the old bytes, so its 1,478
+rows keep their meaning), and `runtime.mid` IS part 1 — a `runtime.mid:N` citation is now a
+part-1 row and is still right for rows below 12,387, while a citation into old rows 12,387+
+is one part and one header-line away from `runtime-2.mid` (S4).
 
 ## 8. Where to look
 
@@ -1369,7 +1410,7 @@ defuns is a separate unit with its own oracle and a corpus-visible emit.
 | the interface contracts | `plan.md` §2.5 |
 | a type crossing a module: the exporter, the importer, the by-POINTER cycle | `tools/qbe/fixtures/xmod-shapes.mid`, `xmod-use.mid`, `xmod-ma.mid`/`xmod-mb.mid` |
 | a type crossing a module: the by-VALUE cycle that is refused | `tools/qbe/fixtures/xmod-cyc-a.mid`/`xmod-cyc-b.mid` |
-| the runtime itself, 15.0k lines of mid-c (405 defuns) | `osier-compiler/runtime.mid` |
+| the runtime itself, 15.0k lines of mid-c in TWO parts (§7) | `osier-compiler/runtime.mid` (part 1) + `runtime-2.mid` (part 2) |
 
 **Re-verifying a citation.** A `TestMain` citation here is a row NAME, not a line, so a
 landing cannot rot it: `rg -nF '<row name>' osier-compiler/src/TestMain.elm` must answer

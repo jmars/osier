@@ -397,6 +397,116 @@ checks rt rawMidText =
         ))
     
     
+    -- ===== S3 (mid-c modules): THE RUNTIME AS PARTS =====
+    -- One module `Rt` in N files: each part is spliced for the width and parsed
+    -- on its OWN, the parts are UNIONED into the module-level judgments, and
+    -- the body check and the lower run PER PART so a rejection's row is a row
+    -- of the file that holds it.  These rows build their own two-part texts, so
+    -- they do not depend on where the real files happen to be cut today.
+    , check "S3 (i) PART-NAMED REFUSAL: a body J-rule violation planted in PART 2 renders the BANNER of part 2 (`- runtime-2.mid`) and PART 2's OWN row (`3|`) — the per-part render, not a merged one. The SAME plant in part 1 renders `- runtime.mid`, so the row is fail-able in both directions (a merged render would name one file for both)"
+        (\() ->
+            let
+                head1 =
+                    "module Rt\n\ndefun Rt.a() -> word {\n  return 1;\n}\n"
+
+                planted =
+                    "defun Rt.b() -> word {\n  val v = mknum(1);\n  word n = v;\n  return n;\n}\n"
+
+                bannerOf texts =
+                    case Rt.loadArmParts 64 texts of
+                        Ok loaded ->
+                            case loaded.program True True True of
+                                Err msg ->
+                                    Just msg
+
+                                Ok _ ->
+                                    Nothing
+
+                        Err msg ->
+                            Just msg
+            in
+            case
+                ( bannerOf [ { name = "runtime.mid", text = head1 }, { name = "runtime-2.mid", text = planted } ]
+                , bannerOf [ { name = "runtime.mid", text = head1 ++ planted } ]
+                )
+            of
+                ( Just inPart2, Just inPart1 ) ->
+                    String.contains "- runtime-2.mid" inPart2
+                        && String.contains "3|   word n = v;" inPart2
+                        && String.contains "TYPE MISMATCH" inPart2
+                        && String.contains "- runtime.mid" inPart1
+                        && not (String.contains "runtime-2.mid" inPart1)
+
+                _ ->
+                    False
+        )
+    , check "S3 (ii) CROSS-PART DECLARATION: a struct declared in PART 1 and used by a PART-2 defun lowers — the union's declaration table reaches every part's body walk AND the lowerer (a per-part table would refuse `*Box` as an unknown struct)"
+        (\() ->
+            case
+                Rt.loadArmParts 64
+                    [ { name = "runtime.mid", text = "module Rt\n\nstruct Box { v : word; }\n\ndefun Rt.a() -> word {\n  return 1;\n}\n" }
+                    , { name = "runtime-2.mid", text = "defun Rt.b(p : *Box) -> word {\n  return p->v;\n}\n" }
+                    ]
+            of
+                Ok loaded ->
+                    List.map .key (Result.withDefault [] loaded.parsedSource) == [ "Rt.a", "Rt.b" ]
+
+                Err _ ->
+                    False
+        )
+    , check "S3 (iii) THE GROUP-LEVEL LAW SEES THE UNION: two ACTIVE variants of one key in DIFFERENT parts is J8's reject (exactly one active variant per key is a whole-module law, not a per-part one), and the banner names the part of the defun J8 blames — the FIRST declarer, which is what `guardCheck` counts from"
+        (\() ->
+            case
+                Rt.loadArmParts 64
+                    [ { name = "runtime.mid", text = "module Rt\n\ndefun Rt.a() -> word {\n  return 1;\n}\n" }
+                    , { name = "runtime-2.mid", text = "defun Rt.a() -> word {\n  return 2;\n}\n" }
+                    ]
+            of
+                Ok loaded ->
+                    case loaded.program True True True of
+                        Err msg ->
+                            String.contains "2 defuns are active at once for key 'Rt.a'" msg
+                                && String.contains "- runtime.mid" msg
+
+                        Ok _ ->
+                            False
+
+                Err _ ->
+                    False
+        )
+    , check "S3 (iv) PER-PART SPLICE: an UNTERMINATED width region in PART 2 names the PART it is in — the splice runs per part, so a region cannot span a cut and the refusal says which file to fix"
+        (\() ->
+            case
+                Rt.loadArmParts 64
+                    [ { name = "runtime.mid", text = "module Rt\n\ndefun Rt.a() -> word {\n  return 1;\n}\n" }
+                    , { name = "runtime-2.mid", text = "defun Rt.b() -> word {\n  // >>> QBE_W32-ONLY\n  return 2;\n}\n" }
+                    ]
+            of
+                Err msg ->
+                    String.contains "runtime-2.mid: the width-splice regions are UNTERMINATED" msg
+
+                Ok _ ->
+                    False
+        )
+    , check "S3 (v) THE UNION IS THE CONCATENATION: one module loaded as TWO parts and loaded as ONE concatenated text answer the SAME defun key list, in the same order — the property `activeSurf`'s positional pairing and the byte-identical emit rest on (a part list is a partition of the module, not a reordering)"
+        (\() ->
+            let
+                p1 =
+                    "module Rt\n\ndefun Rt.a() -> word {\n  return 1;\n}\n"
+
+                p2 =
+                    "defun Rt.b() -> word {\n  return 2;\n}\n"
+
+                keysOf r =
+                    List.map .key (Result.withDefault [] r.parsedSource)
+            in
+            case ( Rt.loadArmParts 64 [ { name = "runtime.mid", text = p1 }, { name = "runtime-2.mid", text = p2 } ], Rt.loadArm 64 (p1 ++ p2) ) of
+                ( Ok parts, Ok one ) ->
+                    keysOf parts == keysOf one && keysOf parts == [ "Rt.a", "Rt.b" ]
+
+                _ ->
+                    False
+        )
     , check "RT2 (a) — `numIsFast(v)` IS `tagis(v, 0)`: the SAME Ir node, so BOTH arms emit identically and the interpreter needs no arm (handoff-rt2-fixnumis). The prim exists for the GUARD's sake (the numeric predicate under the name a hot runtime guard asks), NOT as a second emit: `Rt.<`'s body is INTERPRETED by Mid.Interp, so a new Ir node would have required an Interp.elm arm this unit does not own. The row lowers the same defun twice — once with the prim, once with `tagis(v, 0)` — and demands the two IR trees be EQUAL: the IR is arm-agnostic, so equality here is equality on both arms, and a divergence means the prim has grown a lowering of its own, which is the second emit this row forbids."
     (\() ->
         (let

@@ -80,7 +80,7 @@ type alias Flags =
     , groupsJson : String
     , midsJson : String
     , entriesJson : String
-    , runtimeMidJson : String
+    , runtimePartsJson : String
     , qbeFlatten : Bool
     , qbeRep : Bool
     , qbePrimDirect : Bool
@@ -141,6 +141,36 @@ init flags =
     ( (), emit (compileAll flags) )
 
 
+{-| THE RUNTIME'S PARTS, decoded and loaded — the ONE door both compile paths
+go through (the `.ssa`/emit lane and the interpreter).
+
+`flags.runtimePartsJson` is a JSON array of `{ name, text }` in the module's
+PART ORDER: the driver read the files (it owns paths; the core sees only text)
+and hands over the text AFTER its own splices, so this is the same text the
+driver's `Rt` source meant.  `MidRt.loadArmParts` splices each part for the
+width, parses it, unions them, and names the part a rejection is in.
+
+A malformed payload is `err internal: …` rather than an empty part list: an
+empty list is refused by the loader by name, but a payload that does not decode
+is a DRIVER bug and says so.
+-}
+loadRuntime : Flags -> Result String MidRt.Runtime
+loadRuntime flags =
+    case JD.decodeString (JD.list runtimePartDecoder) flags.runtimePartsJson of
+        Err _ ->
+            Err "internal: bad runtimePartsJson (expected [{ name, text }])"
+
+        Ok parts ->
+            MidRt.loadArmParts flags.qbeWordWidth parts
+
+
+runtimePartDecoder : JD.Decoder MidRt.RuntimePart
+runtimePartDecoder =
+    JD.map2 (\n t -> { name = n, text = t })
+        (JD.field "name" JD.string)
+        (JD.field "text" JD.string)
+
+
 compileAll : Flags -> String
 compileAll flags =
     if flags.interpretEntry /= "" then
@@ -149,7 +179,7 @@ compileAll flags =
         -- WORD arm unconditionally — the interpreter's value representation IS
         -- the word arm (Mid.Interp's header), and it is the native lane's
         -- default arm, so both lanes run the same `runtime.mid` regions.
-        case MidRt.loadArm flags.qbeWordWidth flags.runtimeMidJson of
+        case loadRuntime flags of
             Err msg ->
                 encodeStrings [ "err " ++ msg ]
 
@@ -257,7 +287,7 @@ compileAllReport flags =
     -- (perf VR3c; VAL-REMOVAL 0.4) the WIDTH splice: `Mid.Rt.loadArm` selects
     -- the runtime text's width regions.  The representation-arm argument is gone
     -- with the val arm; `QBE_WORDWIDTH=32|64` is the only axis left.
-    case MidRt.loadArm flags.qbeWordWidth flags.runtimeMidJson of
+    case loadRuntime flags of
         Err msg ->
             ( [ "err " ++ msg ], [], [] )
 

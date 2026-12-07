@@ -564,7 +564,7 @@ not export" is distinguishable from "no such module").
 `exports` is the runtime's export BLOCK, carried for honesty: the resolver reads
 `typeExports`, not keys. `ast` has no reader here — `decls` is what every
 judgment walks — and a `Runtime` that loaded at all had a parse that succeeded
-(`loadText` returns `Err` otherwise), so the `Result` is only unwrapped to fill
+(`loadArmParts` returns `Err` otherwise), so the `Result` is only unwrapped to fill
 the field.
 -}
 runtimeTypeModule : MidRt.Runtime -> MidRt.ParsedUserModule

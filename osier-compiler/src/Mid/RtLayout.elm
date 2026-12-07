@@ -954,7 +954,7 @@ type alias ValLayout =
 --      THE `mk*` SAFEPOINT TRAP IS DISCHARGED, AND THE INSTRUCTION THIS ENTRY
 --      CARRIED IS NOW A FACT IN ONE PLACE.  `Mid.Rt.unsafeSafepoint` treats a
 --      `RawMkValue` as a non-safepoint only when the arm's cell writer allocates
---      nothing; the arm is threaded into the walker (`loadArm` -> `loadText` ->
+--      nothing; the arm is threaded into the walker (`loadArm` -> `loadArmParts` ->
 --      `directArm`/`safepoint`/`unsafeSafepoint`) and the answer is
 --      `wordMkAllocSeat`, which names `Rt.allocFloat` for `tagFloat` and NOTHING
 --      for every other code — `mkstr` allocates nothing since perf
