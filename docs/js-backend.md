@@ -346,11 +346,29 @@ js door reaches a VERDICT yet, so the two loops are not comparable until W6 move
   import — node `child_process.spawn` with a real pid, pipes as unlinked temp files, `waitpid` via
   `/proc/<pid>/stat`, `poll` in 2 ms `Atomics.wait` slices; the child arm (`dup2`/`execvp`/`_exit`)
   is compiled but unreachable. Pipelines/subshells/redirects refuse by name at run time.
-- **Heap policy** (W8d): bump heap; `Rt.gcAlloc` is synthesized onto the immortal `__malloc`;
-  `Rt.collect` is a documented no-op (no collector — same reason `WithRoots` is a no-op since W7b).
-  Memory max is pinned at 1024 pages (64 MiB = the native arm's `QBE_HEAP_MB` default; census peak of
-  the effect rows was 8,128 B). Exhaustion is loud: `osier_out_of_memory` import → one stderr line,
-  exit 1 (the old dropped `memory.grow` result is now bounds-checked).
+- **Heap policy** (W8d; the collector is REAL since the GC arc's U4 and the C heap has a LIFETIME
+  since the cheap-lifetime unit): `Rt.gcAlloc`/`Rt.collect` lower from their `runtime.mid` trees into
+  every artifact, so the mid heap is collected and `pinnedMaxPages` is a budget it manages. The
+  **C heap** — the `__malloc` floor the `malloc`/`free` seats, the host's staging blocks, `argv` and
+  a defun's raw cells come out of — is bounded by TWO lifetimes: a `RawAllocN` block (a
+  loop-carried word local's auto-cell, `Stat`/`ReadBlk`/`Exec` struct locals) is carved from the
+  defun's own **module frame** (above its scanned slots, addressed through the header's `live` word),
+  and a runtime `malloc` is reclaimed by a **host-side exact-size free list** behind the `free`
+  seat, so the read buffers and grown line/exec buffers the runtime frees are recycled instead of
+  leaked. Nothing else is reclaimed, and that is enough: at the self-host door's 5.5 s death the
+  ledger was 73.2% the scan loop's auto-cells, 21.9% runtime mallocs the runtime itself freed, 4.9%
+  never-freed blocks. Memory max is pinned at 1024 pages (64 MiB = the native arm's `QBE_HEAP_MB`
+  default; census peak of the effect rows was 8,128 B). Exhaustion is loud: `osier_out_of_memory`
+  import → the seat's census line (`malloc`/`freed`/`reused`/`live`, count and bytes) plus one
+  stderr line, exit 1 (the old dropped `memory.grow` result is now bounds-checked).
+  `OSIER_JS_NOFREE=1` keeps the accounting and stops the reuse — the A/B switch that puts the old
+  immortal heap back on the same artifact when a wrong answer needs attributing.
+- **The C heap's lifetime, after the cheap-lifetime unit (MEASURED, w747)**: the seat's census at
+  the door reads `malloc 22/1,079,640 B freed 296/3,678,680 B reused 290/3,416,304 B live
+  16/817,264 B` (298 of the runtime's malloc calls are answered by reuse), and the door no longer
+  dies on the C heap: it dies on `qbe-rt: midgc: out of memory` (the GC heap's own ceiling) at
+  `__c_cursor() == 1,163,272` against a frame base of 16,853,112. Before the unit the same door died
+  at `__c_cursor() == 16,853,024 == __fr_base()`.
 - **Stack**: self-tail calls compile to wasm `while`-equivalent loops (node has no PTC); a depth guard
   pinned at 2000 wasm frames (half the fattest measured ceiling) fires a named diagnostic. The JS arm
   re-execs at 8192 KiB and turns V8's RangeError into one named line (U3).

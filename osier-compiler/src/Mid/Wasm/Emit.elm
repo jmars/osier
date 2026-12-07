@@ -1160,14 +1160,33 @@ pinnedMaxPages =
     1024
 
 
-{-| GC U1: THE C HEAP'S SIZE, in bytes — the raw, immortal region the
-`malloc`/`free` seats, the host's staging blocks and `argv` come out of.
-MEASURED on the js lane's door and its ten rows: the only large block anything
-there asks this region for is `Rt.hostInit`'s 1.9 MB host blob (effect programs)
-plus the intern table's name buffers, so 16 MiB is ~8x the largest measured
-lifetime total.  Nothing is reclaimed here, so it is a RUN budget — a program
-that exhausts it dies on the named `osier_out_of_memory` line, which is the same
-contract `pinnedMaxPages` states for the whole module.
+{-| GC U1: THE C HEAP'S SIZE, in bytes — the raw region the `malloc`/`free`
+seats, the host's staging blocks, `argv` and a defun's `RawAllocN` blocks come
+out of.
+
+IT IS NOT "IMMORTAL", AND THAT IS THE CHEAP-LIFETIME UNIT'S MEASUREMENT.  The
+ledger at the js self-host door's 5.5 s death (16,777,216 B used, instrumented
+by w744; Mid.Wasm.Emit/Js.Emit's arms are the consumers) was
+  * 73.2% — `Rt.gcScanValueArray`'s TWO `RawAllocN` auto-cells (767,061 calls x
+    2 x 4 B): the collector's own scan loop, one pair per scanned block body per
+    collect.  They are FRAME-scoped by the language's own rule, and (C1) they
+    now come from the defun's module frame — `framePushBytes` reserves
+    `slots + cells`, `emitExp`'s RawAllocN arm addresses cell `k` through the
+    header's `live` word.  Zero C-heap bytes.
+  * 21.9% — runtime `malloc`s the runtime itself FREES (the 64 KiB
+    read-file-as-string tmp, the grown line/exec buffers): `free` was
+    `return 0n`, and (B1) it is now a host-side exact-size free list, so
+    malloc/free of one size is a recycle rather than a fresh block.
+  * 4.9% — never-freed runtime mallocs, dominated by one per-run-shaped
+    804,992 B block.
+
+So the region's requirement is now the run's LIVE set (the never-freed blocks
+plus the buffers in flight), which is what makes 16 MiB a bound with margin
+rather than a run budget: MEASURED at the door, `live 16/817,264 B` with
+`reused 290/3,416,304 B` and `malloc 22/1,079,640 B`.  A program that exhausts
+it still dies on the named `osier_out_of_memory` line — the same contract
+`pinnedMaxPages` states for the whole module — and that line now carries the
+seat's census (`malloc`/`freed`/`reused`/`live`, count and bytes).
 -}
 cHeapBytes : Int
 cHeapBytes =
@@ -1385,12 +1404,23 @@ walker's own named die (tag 7).  It needs no root — a scalar-class argument ca
 only hold a word the collector neither moves nor frees (`Mid.Rt.valParamsTable`'s
 doc says exactly that).
 -}
-framePushBytes : Fx -> Int -> List ( Int, Int ) -> Int -> Bytes
-framePushBytes fx tmp stored slots =
+framePushBytes : Fx -> Int -> List ( Int, Int ) -> Int -> Int -> Bytes
+framePushBytes fx tmp stored slots cells =
     if frameOn fx then
         let
+            -- THE RAW CELL AREA FOLLOWS THE SCANNED SLOTS (the cheap-lifetime
+            -- unit's C1): `RawAllocN` takes its block from HERE instead of the
+            -- immortal C heap, because its lifetime is the native frame's
+            -- (`allocN 8n`, reclaimed at exit).  `live` is the SLOT count
+            -- alone, so `gcMarkRoots` still stops at `slots` and never reads a
+            -- raw word; cell k sits at `24 + stride*slots + wordWidth*k`
+            -- (`emitExp`'s RawAllocN arm computes it through the header's
+            -- `live` word, so the body's address bytes need no second count).
+            -- A CELL IS ONE MACHINE WORD (8 B at both widths) — the old arm's
+            -- own `c.word` — while a scanned slot is one VALUE word (4 B at
+            -- w32), so the two strides are NOT the same number.
             size =
-                frameHeaderBytes + frameSlotStride fx * slots
+                frameHeaderBytes + frameSlotStride fx * slots + wordWidth * cells
 
         in
         List.concat
@@ -1446,12 +1476,15 @@ framePushBytes fx tmp stored slots =
 {-| THE EXIT: restore the chain head from this frame's `next` and give the
 region back.  Emitted before the body's result is re-read, so a return value in
 the wrapper's local is untouched (the pop writes memory only). -}
-framePopBytes : Fx -> Int -> Bytes
-framePopBytes fx slots =
+framePopBytes : Fx -> Int -> Int -> Bytes
+framePopBytes fx slots cells =
     if frameOn fx then
         let
+            -- THE SAME NUMBER THE PUSH RESERVED, cells included: a pop that
+            -- omitted them would leave the module cursor off by
+            -- `wordWidth*cells` after every return.
             size =
-                frameHeaderBytes + frameSlotStride fx * slots
+                frameHeaderBytes + frameSlotStride fx * slots + wordWidth * cells
         in
         store64
             (frameHeadAt fx)
@@ -5089,6 +5122,12 @@ type alias St =
       -- AFTER the body is built and prepended to it.
       slots : Dict Int Int
     , nextSlot : Int
+    , -- GC U4/PART B (the cheap-lifetime unit's C1): THE RAW CELL AREA this
+      -- defun has allocated IN ITS FRAME so far.  One per WORD of a `RawAllocN`
+      -- (`RawAllocN n` advances it by n), and the frame's size is
+      -- `slots + cells`: the cells sit ABOVE the scanned slots, so `live` still
+      -- counts slots alone and the walker never reads a raw word.
+      nextCell : Int
     , -- GC U5: THE `:val` PARAMETERS' (local index, slot) pairs, for the SELF-TAIL
       -- rewrite: a saturated self-call rewrites the parameters, and the frame's
       -- copies of the scanned ones have to be refreshed with them (`emitSelfTail`).
@@ -5233,6 +5272,7 @@ emitFuncFromTree fx defun =
                     , names = Dict.fromList (List.indexedMap (\i b -> ( b.name, i )) lambda.params)
                     , slots = paramsById
                     , nextSlot = Dict.size paramsById
+                    , nextCell = 0
                     , paramSlots =
                         List.map (\( i, slot ) -> ( i, slot ))
                             (List.indexedMap (\i p -> ( p.local, i )) storedParams)
@@ -5308,6 +5348,7 @@ emitFuncFromTree fx defun =
                                         ++ framePushBytes fx frameTmp
                                             (List.indexedMap (\slot p -> ( p.local, slot )) storedParams)
                                             frameSlots
+                                            st1.nextCell
                                         ++ core
                                         ++ lset st1.next
                                         ++ (case fx.depth of
@@ -5317,7 +5358,7 @@ emitFuncFromTree fx defun =
                                                 Nothing ->
                                                     []
                                            )
-                                        ++ framePopBytes fx frameSlots
+                                        ++ framePopBytes fx frameSlots st1.nextCell
                                         ++ lget st1.next
                                         ++ [ 0x0B ]
                                     )
@@ -5966,6 +6007,7 @@ emitIf st block =
                                                   { st3
                                                     | blocks = st.blocks
                                                     , nextSlot = max st2.nextSlot st3.nextSlot
+                                                    , nextCell = max st2.nextCell st3.nextCell
                                                   }
                                                 )
                                             )
@@ -5989,6 +6031,7 @@ emitIf st block =
                                                 , { st3
                                                     | blocks = st.blocks
                                                     , nextSlot = max st2.nextSlot st3.nextSlot
+                                                    , nextCell = max st2.nextCell st3.nextCell
                                                   }
                                                 )
                                             )
@@ -7581,6 +7624,49 @@ emitUnsafe st node =
         -- INVOCATION, not per iteration, because the cell is declared before
         -- the loop and reused by every back edge.
         RawAllocN count ->
+            -- THE CELL COMES FROM THE MODULE FRAME (the cheap-lifetime unit's
+            -- C1).  The block IS the native frame's raw memory — a loop-carried
+            -- word local's auto-cell, or `Stat st;`/`ReadBlk`/`Exec`-shaped
+            -- struct local — so its lifetime is exactly the frame's, and every
+            -- defun on this arm already PUSHES one (`framePushBytes`, framed by
+            -- `frameOn`).  The address is `cursor + 24 + 4*live +
+            -- wordWidth*k`, where `live` is the header word the push wrote:
+            -- cells sit ABOVE the scanned slots, so the walker reads slots only
+            -- and a raw word is never scanned.  `k` is `st.nextCell`, and the
+            -- push's size is `24 + 4*slots + wordWidth*cells`, so the two ends
+            -- of the frame agree by construction (see `framePopBytes`).
+            --
+            -- THE CELL IS THE MACHINE WORD, 8 BYTES AT BOTH WIDTHS, and that
+            -- is the old arm's own size (`allocN`'s `c.word * count`): a cell
+            -- holds a raw word, and the stores the language emits into it are
+            -- `i64.store`s.  A 4-byte stride here overlapped two cells (MEASURED:
+            -- `Rt.cp-length`'s `p`/`c` cells shared 48..55, the walk returned 1
+            -- for every string, and wasm2string's pin went 6:5 -> 6:1).
+            --
+            -- WHY THIS IS THE WHOLE OF THE 73% (MEASURED at the self-host
+            -- door): `Rt.gcScanValueArray`'s `p`/`n` are loop-carried, so the
+            -- lowerer makes each a cell and each collect allocated two of them
+            -- from the immortal C heap — 767,061 calls, 12.3 MB of 16.8 MB.
+            -- Frame cells give back one address computation per cell per call,
+            -- and no allocation at all.
+            if frameOn st.fx then
+                Ok
+                    ( load64 (gget frameCursorGlobal)
+                        ++ i64c 2
+                        ++ [ 0x86 ] -- i64.shl: `live` (slots) x 4, the w32 stride
+                        ++ i64c frameHeaderBytes
+                        ++ [ 0x7C ] -- i64.add: past the three header words
+                        ++ i64c (wordWidth * st.nextCell)
+                        ++ [ 0x7C ] -- i64.add: this call's cell offset
+                    , { st | nextCell = st.nextCell + count }
+                    )
+
+            else
+            -- THE VAL ARM KEEPS THE C HEAP (w720's choice, and it must stay
+            -- BYTE-IDENTICAL: `frameOn` is False there, so there is no frame to
+            -- carve and no depth guard to bound one).  The rest of this arm's
+            -- rationale is unchanged from GC U4/PART A:
+            --
             -- GC U4/PART A RESIDUE (w720): THE CELL COMES FROM THE C HEAP, NOT
             -- THE COLLECTING HEAP.  Two reasons, and the second is the one a
             -- run measured:
