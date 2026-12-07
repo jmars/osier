@@ -1333,8 +1333,10 @@ queue. **S4 is not landed**; each stage is its own unit with its own gate.
   plus the corpus, which must not move: the header is never lowered.
 - **S3a — the MECHANISM, on a two-part cut. LANDED.** N files, ONE module `Rt`, unioned in
   Elm — not sub-modules. THE AS-BUILT, so a reader can check it against the code:
-  - **The parts.** TEN files, `osier-compiler/runtime.mid` (part 1) plus `runtime-2.mid` …
-    `runtime-10.mid`, 15,200 rows and 406 `defun` declarations between them — the same rows
+  - **The parts.** TEN files, `osier-compiler/runtime.mid` (part 1) plus `runtime-literals.mid`
+    … `runtime-effect.mid` (named for what each holds; the RENAME unit moved no byte — the
+    old `runtime-2.mid` … `runtime-10.mid` are these files, one for one), 15,200 rows and 406
+    `defun` declarations between them — the same rows
     and the same defuns the one-file `runtime.mid` held, because the cut moved no byte, only
     file boundaries (S3b, below). Part 1 carries the header and the parts after it are
     HEADERLESS fragments of the same module (the `apply-census.mid` idiom): the union must BE
@@ -1356,7 +1358,7 @@ queue. **S4 is not landed**; each stage is its own unit with its own gate.
     the lower, with the union's `Env`/decls/float-return set — so a cross-part call typechecks
     while every rejection's span is a row of the PART, and `Check.checkModulePartsMidc`
     (`Check.elm`) hands the lane the part a rejection is in. The lane renders with THAT part's
-    text: a J-rule planted in part 2 prints `-- TYPE MISMATCH ---- runtime-2.mid` and part 2's
+    text: a J-rule planted in part 2 prints `-- TYPE MISMATCH ---- runtime-literals.mid` and part 2's
     own row (TestMain `S3 (i)`, which pins the same plant in part 1 printing `runtime.mid`).
   - **Why the emit cannot move.** `activeSurf` pairs the concatenated (ast, lowered) lists
     positionally — both in PART ORDER — and `spliceSurface` emits in the DSL lists' order with
@@ -1383,15 +1385,15 @@ queue. **S4 is not landed**; each stage is its own unit with its own gate.
   | part | rows | what it holds |
   |---|---|---|
   | `runtime.mid` | 1–1,068 | `module Rt`, the export block, `export type Rt.Region`, the FFI boundary's externs, all 28 declarations, the stage-7A–7E declaration seats |
-  | `runtime-2.mid` | 1,069–2,678 | the oversized-literal spelling, the float parse/text, the printer |
-  | `runtime-3.mid` | 2,679–3,527 | the string-stream registry, boxed integers, the intern and values tables, the entry-arg parser, `*argv*` |
-  | `runtime-4.mid` | 3,528–5,942 | the boot (`Rt.boot` and its 2,400 lines of driver contract) |
-  | `runtime-5.mid` | 5,943–7,194 | the js lane's region seat, the word arm's allocation seats, the GC-header kind contract, the allocation census, the vec-store seam |
-  | `runtime-6.mid` | 7,195–8,671 | the nursery (its `QBE_MIDGC_YOUNG` regions start the part) and the verifier |
-  | `runtime-7.mid` | 8,672–9,785 | the `Basics` float kernel, the comparison family, the code-point string seats |
-  | `runtime-8.mid` | 9,786–11,630 | the mid-owned root registry and the stage-6 B0 frame machinery |
-  | `runtime-9.mid` | 11,631–12,551 | the stage-6 B1 apply family, the Q1b staging seat, the deleted-trampoline note |
-  | `runtime-10.mid` | 12,552–15,200 | the CEK effect host (7A–7E), the state/applier/eval tables, the CEK core, the driver |
+  | `runtime-literals.mid` | 1,069–2,678 | the oversized-literal spelling, the float parse/text, the printer |
+  | `runtime-registry.mid` | 2,679–3,527 | the string-stream registry, boxed integers, the intern and values tables, the entry-arg parser, `*argv*` |
+  | `runtime-boot.mid` | 3,528–5,942 | the boot (`Rt.boot` and its 2,400 lines of driver contract) |
+  | `runtime-alloc.mid` | 5,943–7,194 | the js lane's region seat, the word arm's allocation seats, the GC-header kind contract, the allocation census, the vec-store seam |
+  | `runtime-nursery.mid` | 7,195–8,671 | the nursery (its `QBE_MIDGC_YOUNG` regions start the part) and the verifier |
+  | `runtime-float.mid` | 8,672–9,785 | the `Basics` float kernel, the comparison family, the code-point string seats |
+  | `runtime-roots.mid` | 9,786–11,630 | the mid-owned root registry and the stage-6 B0 frame machinery |
+  | `runtime-apply.mid` | 11,631–12,551 | the stage-6 B1 apply family, the Q1b staging seat, the deleted-trampoline note |
+  | `runtime-effect.mid` | 12,552–15,200 | the CEK effect host (7A–7E), the state/applier/eval tables, the CEK core, the driver |
 
   A part is a day's reading, not a section. Every `// >>>` region — 51 `QBE_W32-ONLY`, 41
   `QBE_W64-ONLY`, 3 `QBE_MIDGC_YOUNG-ONLY` — lies WHOLE inside one part (the seams fall on
@@ -1435,7 +1437,7 @@ part as a compiler input, so a cached unit key still means one runtime.
 | the interface contracts | `plan.md` §2.5 |
 | a type crossing a module: the exporter, the importer, the by-POINTER cycle | `tools/qbe/fixtures/xmod-shapes.mid`, `xmod-use.mid`, `xmod-ma.mid`/`xmod-mb.mid` |
 | a type crossing a module: the by-VALUE cycle that is refused | `tools/qbe/fixtures/xmod-cyc-a.mid`/`xmod-cyc-b.mid` |
-| the runtime itself, 15.2k lines of mid-c in TEN parts (§7) | `osier-compiler/runtime.mid` (part 1, the front) … `runtime-10.mid` (the effect host); the cut is `tools/rt-split.py`'s table |
+| the runtime itself, 15.2k lines of mid-c in TEN parts (§7) | `osier-compiler/runtime.mid` (part 1, the front) … `runtime-effect.mid` (the effect host); the cut is `tools/rt-split.py`'s table |
 
 **Re-verifying a citation.** A `TestMain` citation here is a row NAME, not a line, so a
 landing cannot rot it: `rg -nF '<row name>' osier-compiler/src/TestMain.elm` must answer

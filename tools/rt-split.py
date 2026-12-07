@@ -37,15 +37,15 @@ COMPILER = os.path.join(ROOT, 'osier-compiler')
 # (name, first row, last row) — rows of the CONCATENATION, 1-based, inclusive.
 PARTS = [
     ('runtime.mid',      1,    1068),   # front: module Rt, exports, decls, FFI boundary
-    ('runtime-2.mid',    1069, 2678),   # literals, text, printer
-    ('runtime-3.mid',    2679, 3527),   # tables: streams/intern/values/argv
-    ('runtime-4.mid',    3528, 5942),   # boot
-    ('runtime-5.mid',    5943, 7194),   # the allocation/GC seats and the census
-    ('runtime-6.mid',    7195, 8671),   # nursery, verifier
-    ('runtime-7.mid',    8672, 9785),   # float kernel, comparisons, code-point strings
-    ('runtime-8.mid',    9786, 11630),  # the root registry and the frame machinery
-    ('runtime-9.mid',    11631, 12551), # the apply family and the tail-staging seat
-    ('runtime-10.mid',   12552, 15200), # the CEK effect host, the eval machine, the driver
+    ('runtime-literals.mid',  1069, 2678),   # literals, text, printer
+    ('runtime-registry.mid',  2679, 3527),   # tables: streams/intern/values/argv
+    ('runtime-boot.mid',      3528, 5942),   # boot
+    ('runtime-alloc.mid',     5943, 7194),   # the allocation/GC seats and the census
+    ('runtime-nursery.mid',   7195, 8671),   # nursery, verifier
+    ('runtime-float.mid',     8672, 9785),   # float kernel, comparisons, code-point strings
+    ('runtime-roots.mid',     9786, 11630),  # the root registry and the frame machinery
+    ('runtime-apply.mid',     11631, 12551), # the apply family and the tail-staging seat
+    ('runtime-effect.mid',    12552, 15200), # the CEK effect host, the eval machine, the driver
 ]
 
 BANNER = re.compile(r'^// =+ ')

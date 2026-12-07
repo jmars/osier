@@ -383,7 +383,7 @@ checks rt rawMidText =
       -- every `rtProgram`-derived row could pass VACUOUSLY over an empty
       -- program.  This row pins the full surface program (388 defuns — the
       -- MEASURED `defun` count of `spliceArm 64`'s text: 406 `defun` lines in
-      -- runtime.mid + runtime-2.mid (324 + 82) minus the 18 inside QBE_W32-ONLY
+      -- runtime.mid + runtime-literals.mid (324 + 82) minus the 18 inside QBE_W32-ONLY
       -- regions; GC U4/PART A added the 406th, the region seat `Rt.gcInitJs`),
       -- so an empty or truncated load turns it RED, loudly, before any vacuous
       -- row can.
@@ -404,7 +404,7 @@ checks rt rawMidText =
     -- the body check and the lower run PER PART so a rejection's row is a row
     -- of the file that holds it.  These rows build their own two-part texts, so
     -- they do not depend on where the real files happen to be cut today.
-    , check "S3 (i) PART-NAMED REFUSAL: a body J-rule violation planted in PART 2 renders the BANNER of part 2 (`- runtime-2.mid`) and PART 2's OWN row (`3|`) — the per-part render, not a merged one. The SAME plant in part 1 renders `- runtime.mid`, so the row is fail-able in both directions (a merged render would name one file for both)"
+    , check "S3 (i) PART-NAMED REFUSAL: a body J-rule violation planted in PART 2 renders the BANNER of part 2 (`- runtime-literals.mid`) and PART 2's OWN row (`3|`) — the per-part render, not a merged one. The SAME plant in part 1 renders `- runtime.mid`, so the row is fail-able in both directions (a merged render would name one file for both)"
         (\() ->
             let
                 head1 =
@@ -427,16 +427,16 @@ checks rt rawMidText =
                             Just msg
             in
             case
-                ( bannerOf [ { name = "runtime.mid", text = head1 }, { name = "runtime-2.mid", text = planted } ]
+                ( bannerOf [ { name = "runtime.mid", text = head1 }, { name = "runtime-literals.mid", text = planted } ]
                 , bannerOf [ { name = "runtime.mid", text = head1 ++ planted } ]
                 )
             of
                 ( Just inPart2, Just inPart1 ) ->
-                    String.contains "- runtime-2.mid" inPart2
+                    String.contains "- runtime-literals.mid" inPart2
                         && String.contains "3|   word n = v;" inPart2
                         && String.contains "TYPE MISMATCH" inPart2
                         && String.contains "- runtime.mid" inPart1
-                        && not (String.contains "runtime-2.mid" inPart1)
+                        && not (String.contains "runtime-literals.mid" inPart1)
 
                 _ ->
                     False
@@ -446,7 +446,7 @@ checks rt rawMidText =
             case
                 Rt.loadArmParts 64
                     [ { name = "runtime.mid", text = "module Rt\n\nstruct Box { v : word; }\n\ndefun Rt.a() -> word {\n  return 1;\n}\n" }
-                    , { name = "runtime-2.mid", text = "defun Rt.b(p : *Box) -> word {\n  return p->v;\n}\n" }
+                    , { name = "runtime-literals.mid", text = "defun Rt.b(p : *Box) -> word {\n  return p->v;\n}\n" }
                     ]
             of
                 Ok loaded ->
@@ -460,7 +460,7 @@ checks rt rawMidText =
             case
                 Rt.loadArmParts 64
                     [ { name = "runtime.mid", text = "module Rt\n\ndefun Rt.a() -> word {\n  return 1;\n}\n" }
-                    , { name = "runtime-2.mid", text = "defun Rt.a() -> word {\n  return 2;\n}\n" }
+                    , { name = "runtime-literals.mid", text = "defun Rt.a() -> word {\n  return 2;\n}\n" }
                     ]
             of
                 Ok loaded ->
@@ -480,11 +480,11 @@ checks rt rawMidText =
             case
                 Rt.loadArmParts 64
                     [ { name = "runtime.mid", text = "module Rt\n\ndefun Rt.a() -> word {\n  return 1;\n}\n" }
-                    , { name = "runtime-2.mid", text = "defun Rt.b() -> word {\n  // >>> QBE_W32-ONLY\n  return 2;\n}\n" }
+                    , { name = "runtime-literals.mid", text = "defun Rt.b() -> word {\n  // >>> QBE_W32-ONLY\n  return 2;\n}\n" }
                     ]
             of
                 Err msg ->
-                    String.contains "runtime-2.mid: the width-splice regions are UNTERMINATED" msg
+                    String.contains "runtime-literals.mid: the width-splice regions are UNTERMINATED" msg
 
                 Ok _ ->
                     False
@@ -501,7 +501,7 @@ checks rt rawMidText =
                 keysOf r =
                     List.map .key (Result.withDefault [] r.parsedSource)
             in
-            case ( Rt.loadArmParts 64 [ { name = "runtime.mid", text = p1 }, { name = "runtime-2.mid", text = p2 } ], Rt.loadArm 64 (p1 ++ p2) ) of
+            case ( Rt.loadArmParts 64 [ { name = "runtime.mid", text = p1 }, { name = "runtime-literals.mid", text = p2 } ], Rt.loadArm 64 (p1 ++ p2) ) of
                 ( Ok parts, Ok one ) ->
                     keysOf parts == keysOf one && keysOf parts == [ "Rt.a", "Rt.b" ]
 

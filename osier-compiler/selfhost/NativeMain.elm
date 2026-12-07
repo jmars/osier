@@ -626,7 +626,7 @@ readCorpus =
 -- incomplete runtime silently.
 runtimeParts : List String
 runtimeParts =
-    [ "runtime.mid", "runtime-2.mid", "runtime-3.mid", "runtime-4.mid", "runtime-5.mid", "runtime-6.mid", "runtime-7.mid", "runtime-8.mid", "runtime-9.mid", "runtime-10.mid" ]
+    [ "runtime.mid", "runtime-literals.mid", "runtime-registry.mid", "runtime-boot.mid", "runtime-alloc.mid", "runtime-nursery.mid", "runtime-float.mid", "runtime-roots.mid", "runtime-apply.mid", "runtime-effect.mid" ]
 
 
 runtimePartPaths : List String

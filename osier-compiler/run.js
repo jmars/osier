@@ -191,7 +191,7 @@ const CORPUS = [
 // others have none.  The cut is `tools/rt-split.py`'s table: the parts
 // concatenated are the ONE text this lane used to read, byte for byte, so the
 // emit cannot move (the corpus is the proof).
-const RUNTIME_PARTS = ['runtime.mid', 'runtime-2.mid', 'runtime-3.mid', 'runtime-4.mid', 'runtime-5.mid', 'runtime-6.mid', 'runtime-7.mid', 'runtime-8.mid', 'runtime-9.mid', 'runtime-10.mid'];
+const RUNTIME_PARTS = ['runtime.mid', 'runtime-literals.mid', 'runtime-registry.mid', 'runtime-boot.mid', 'runtime-alloc.mid', 'runtime-nursery.mid', 'runtime-float.mid', 'runtime-roots.mid', 'runtime-apply.mid', 'runtime-effect.mid'];
 
 const RUNTIME_PARTS_RAW = RUNTIME_PARTS.map((name) =>
   fs.readFileSync(path.join(__dirname, name), 'utf8')
