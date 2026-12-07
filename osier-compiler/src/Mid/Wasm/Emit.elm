@@ -3037,88 +3037,95 @@ wordHelperFunc fx name =
                 }
 
         "__box_lambda" ->
-            -- W32 P3: THE HOST CLOSURE, in the runtime's OWN shape
-            -- (`Rt.closure`'s four body words) with a host marker where a code
-            -- pointer goes.  MEASURED on a hand-built cell before this body was
-            -- written (handoff-jswasm-w32-result's P3(a) observation):
+            -- GC U6: THE SCANNED CAPTURE BLOCK.  The host closure's cell is a
+            -- SCANNED block in the runtime's own closure shape, and a closure's
+            -- captured heap words are FOLDED INTO IT — so a live cell roots its
+            -- captures, and the captures die with the cell.  (w741 had to clear
+            -- the scan bit: the cell's body was a raw descriptor.  This unit
+            -- makes every walked word a legal Value instead, so the block is
+            -- declared scanned by its kind code and the emitter no longer
+            -- touches a header `__allocK` wrote.)
             --
-            --     cell  : code 6, UNSCANNED, body
-            --             [desc, arity*8, handle+1, 0 | HOST_CODE_MARKER, arity, cache]
-            --     desc  : the last 24 bytes of the SAME block (the
-            --             `descTotalBytes`/`descArityOffset` ABI)
+            --     cell : code 6, SCANNED, count = 4 + cnt value words
+            --            [ desc, arity*8, handle+1, 0, capture 0 … capture cnt-1 ]
+            --     desc : the last 24 bytes of the SAME block, address
+            --            body + (4 + cnt) * wordBytes (the
+            --            `descTotalBytes`/`descArityOffset` ABI)
             --
-            -- GC U4 RESIDUE (w741): ONE BLOCK, AND NOT A VALUE ARRAY.  This
-            -- cell is the runtime's closure DESCRIPTOR, not an array of Values,
-            -- and declaring it scanned (`hdrInt`'s `heapKindScanned tagLambda`)
-            -- made the collector read three non-Values as Values.  MEASURED
-            -- (the tag-7 die on `setops`, heap offset 5464): the cell's body 2
-            -- is `handle + 1`, which the runtime strips with `payload(f,2) - 1`
-            -- — so a handle with `handle & 7 == 6` produces a word whose low 3
-            -- bits are 7, which is the runtime's RESERVED "a collect found this
-            -- body dead" tag (the same integer the stress poison uses).  Any
-            -- other handle read as tag 1 with a tiny value (out of heap range,
-            -- silently ignored), and body 0 — the descriptor's RAW address — was
-            -- never marked at all, so the descriptor block was unrooted BY
-            -- CONSTRUCTION and the sweep reclaimed it under a live closure.
-            --
-            -- So the descriptor is FOLDED INTO THIS CELL and the header says
-            -- scan = 0: nothing in the block points at another block, nothing
-            -- has to be traced, and the closure costs ONE allocation instead of
-            -- two.  The descriptor keeps its 8-byte word stride because its
-            -- readers are `wload` (the machine word, 8 bytes at BOTH widths).
-            --
-            -- and each word's READER is the reason it has this value:
-            --   * body 0 is the DESCRIPTOR ADDRESS: `Rt.applyGo` reads
-            --     `payload(f,0)` and hands it to `wload(code, 0)` — the machine
-            --     word at desc+0, which is the negative marker the two-range
-            --     dispatcher's `i64.lt_s` turns into the `__host_call` arm;
-            --   * body 1 is the REMAINING ARITY AS A FIXNUM (`arity << tagBits`):
+            -- WHY EACH WALKED WORD IS LEGAL (`Rt.kindHdr`'s scan set / the
+            -- "a scanned body holds only legal values" invariant in
+            -- runtime-float.mid):
+            --   * body 0 is the DESCRIPTOR ADDRESS, 8-aligned, so its low three
+            --     bits are 0 and the marker reads it as a FIXNUM and ignores it
+            --     (its reader is `Rt.applyGo`'s `payload(f,0)` -> `wload(code,0)`,
+            --     the negative host marker both dispatchers test);
+            --   * body 1 is the REMAINING ARITY AS A FIXNUM (`arity << tagBits`);
             --     every reader divides by 8 (`payload32(f,1) / 8`);
-            --   * body 2 is the HANDLE TAGGED (`handle + 1`), because every
-            --     reader strips the tag with `payload(f,2) - 1` and passes the
-            --     result to `__host_call` — MEASURED: a cell built with
-            --     `handle+1` there reached the JS seat as exactly `handle`;
-            --   * body 3 is the capture count, 0: a JS closure's captures are
-            --     the function's own, so no wasm-side partial application is
-            --     representable and the remaining arity always equals the arity.
+            --   * body 2 is the HANDLE TAGGED (`handle + 1`), and `$fnIdOf`
+            --     SKIPS every id ≡ 6 (mod 8), so this word is never ≡ 7 — the
+            --     runtime's reserved "dead body" tag, which `Rt.gcMarkValue`
+            --     dies on by name (w741 MEASURED it on `setops`).  Any other
+            --     residue reads as tag 1 with a tiny, out-of-heap value, which
+            --     `Rt.gcMarkPtr`'s range test ignores;
+            --   * body 3 is the capture count, kept 0: `Rt.applyPartGo` reads
+            --     `payload32(f,3) / 8` as the cell's env length and a JS closure
+            --     is always SATURATED (`rem == arity`), so a non-zero count here
+            --     would make the partial arm copy `cnt` garbage words out of the
+            --     handle.  The WALK does not read this word — it reads the
+            --     allocator's count word, which this body rewrites to `4 + cnt`
+            --     AFTER the allocation (the class, and therefore the physical
+            --     size, is already the allocator's and is bigger: the descriptor
+            --     sits past the walked range but inside the block);
+            --   * bodies 4..4+cnt-1 are the CAPTURES — tagged heap words, i.e.
+            --     exactly what roots them.
+            let
+                -- (4 + cnt) * wordBytes + descTotalBytes, the byte size
+                -- `allocKBody` turns into the allocator's class
+                bodyBytes =
+                    lget 2 ++ i64c 4 ++ [ 0x7C ] ++ i64c l.wordBytes ++ [ 0x7E ]
+                        ++ i64c RtLayout.descTotalBytes
+                        ++ [ 0x7C ]
+
+                -- body + (4 + cnt) * wordBytes — where the descriptor lives
+                descAt =
+                    lget 3
+                        ++ i64c (4 * l.wordBytes)
+                        ++ [ 0x7C ]
+                        ++ lget 2
+                        ++ i64c l.wordBytes
+                        ++ [ 0x7E, 0x7C ]
+            in
             Just
                 { name = name
-                , arity = 2
+                , arity = 3
                 , results = 1
                 , body =
-                    -- Locals: 2 = the body.  Nothing is live across the single
-                    -- allocation except the two RAW arguments (a handle and an
-                    -- arity — integers, not heap words), so no staging slot.
+                    -- Locals: 3 = the body.  Nothing is live across the single
+                    -- allocation except the three RAW arguments (a handle, an
+                    -- arity and a count — integers, not heap words), so no
+                    -- staging slot; the host writes the capture words after the
+                    -- call returns, and it cannot collect (host stores only).
                     localGroups [ 1 ]
                         ++ i64c (RtLayout.tagLambda * (2 ^ l.heapKindShift))
-                        ++ i64c ((4 * l.wordBytes) + RtLayout.descTotalBytes)
+                        ++ bodyBytes
                         ++ callIdx allocKIdx
-                        ++ lset 2
+                        ++ lset 3
                         -- body 0 = the descriptor, at the block's own tail
-                        ++ store32 (unit 2 0) (w32 (lget 2) ++ i32c (4 * l.wordBytes) ++ [ 0x6A ])
-                        ++ store32 (unit 2 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
-                        ++ store32 (unit 2 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
-                        ++ store32 (unit 2 3) (i32c 0)
-                        ++ store64 (off (lget 2) (4 * l.wordBytes)) (i64c hostCodeMarker)
-                        ++ store64 (off (lget 2) (4 * l.wordBytes + RtLayout.descArityOffset)) (lget 1)
-                        ++ store64 (off (lget 2) (4 * l.wordBytes + RtLayout.descCacheOffset)) (i64c 0)
-                        -- THE SCAN BIT IS CLEARED AFTER THE ALLOCATION, and this
-                        -- is the one place in the emitter that touches a header
-                        -- `__allocK` wrote.  It has to: `__allocK` passes only
-                        -- the KIND CODE on and both of `Rt.gcAlloc`'s header
-                        -- writers DERIVE scan-ness from it (`scanK = (kind == 4)
-                        -- + (kind == 6) + ...`, runtime-alloc.mid:839-840 and
-                        -- the inline header above it), so code 6 always says
-                        -- "scanned" — correct for the runtime's own closure
-                        -- (`Rt.apply-at` puts a TAGGED captures pointer in body
-                        -- 2) and WRONG for this host-shaped cell, whose body is
-                        -- a descriptor (see the note above).  A read-modify-write
-                        -- rather than a literal so the class field stays the
-                        -- allocator's number.
+                        ++ store32 (unit 3 0) (w32 descAt)
+                        ++ store32 (unit 3 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
+                        ++ store32 (unit 3 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
+                        ++ store32 (unit 3 3) (i32c 0)
+                        ++ store64 descAt (i64c hostCodeMarker)
+                        ++ store64 (off descAt RtLayout.descArityOffset) (lget 1)
+                        ++ store64 (off descAt RtLayout.descCacheOffset) (i64c 0)
+                        -- THE COUNT WORD: the allocator wrote the block's own
+                        -- value-word size there (it sizes the class); the walk
+                        -- must read only the words that are Values, so it is
+                        -- rewritten to `4 + cnt`.
                         ++ store32
-                            (off (lget 2) (0 - headerBytes))
-                            (load32 (off (lget 2) (0 - headerBytes)) ++ i32c (0 - 3) ++ [ 0x71 ])
-                        ++ tagged 2
+                            (off (lget 3) (0 - l.wordBytes))
+                            (w32 (lget 2) ++ i32c 4 ++ [ 0x6A ])
+                        ++ tagged 3
                         ++ [ 0x0B ]
                 }
 

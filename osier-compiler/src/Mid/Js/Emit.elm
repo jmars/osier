@@ -1863,10 +1863,17 @@ emitLam arities l =
         (emitExp ctx l.body)
 
 
-{-| The captures of a `Lam`, registered at CREATION: one `$capReg([v<id>…])`
-over the free binders the body reads.  Creation is the only moment they are
-still named by the creating frame's slots, so it is the only moment nothing can
-be collected out from under the call.
+{-| The captures of a `Lam`, registered at CREATION: `g.cap` carries them and one
+`$capReg(g.cap)` offers them to the residual registry.  Creation is the only
+moment they are still named by the creating frame's slots, so it is the only
+moment nothing can be collected out from under the call.
+
+GC U6: `g.cap` is what makes the SCANNED CAPTURE BLOCK work — `$boxVal` folds
+this list into the closure's cell (`__box_lambda`'s capture words), so a cell
+that is LIVE roots them and they die with it.  The registry stays as the
+RESIDUAL (`OSIER_JS_CAPREG=0` turns it off and MEASURES what the cells leave
+uncovered): the one window a cell cannot cover is a closure that outlives every
+frame that named it and is not yet boxed.
 -}
 captureRegister : Ctx -> List Int -> String
 captureRegister ctx captured =
@@ -1874,7 +1881,11 @@ captureRegister ctx captured =
         ""
 
     else
-        "$capReg([" ++ String.join ", " (List.map (\id -> "v" ++ String.fromInt id) captured) ++ "]); "
+        let
+            ids =
+                "[" ++ String.join ", " (List.map (\id -> "v" ++ String.fromInt id) captured) ++ "]"
+        in
+        "g.cap = " ++ ids ++ "; $capReg(g.cap); "
 
 
 {-| Every id this expression READS (`Var`), not the ones it binds.  A nested
@@ -3259,8 +3270,33 @@ boundaryBoxText layout =
         , "// (the field `$app` reads), which makes the cell always SATURATED on the"
         , "// wasm side.  Before this arm `$bnd` pushed `BigInt(function)` and the"
         , "// process died with a SyntaxError."
+        , "// GC U6: A CLOSURE'S CAPTURES RIDE ITS CELL.  `__box_lambda(handle, arity,"
+        , "// cnt)` builds the cell with `cnt` FOLDED capture words, and the block is"
+        , "// SCANNED, so a live cell roots the words the JS closure holds in"
+        , "// `g.cap` — the reason the permanent registry exists.  Only HEAP words are"
+        , "// folded (a fixnum needs no root, and a captured JS FUNCTION is not a word"
+        , "// and has nothing to root); they are written after the export returns, and"
+        , "// no allocation happens in between, so the words cannot die mid-copy."
+        , "function $boxCaps(w) {"
+        , "  var $cap = (w.cap || []);"
+        , "  var $out = [];"
+        , "  for (var $i = 0; $i < $cap.length; $i = $i + 1) {"
+        , "    var $x = $cap[$i];"
+        , "    if (typeof $x === \"number\" && ($x & 7) === " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") { $out.push($x); }"
+        , "  }"
+        , "  return $out;"
+        , "}"
         , "function $boxVal(w, fl) {"
-        , "  if (typeof w === \"function\") { return $wasmEx.__box_lambda(BigInt($fnIdOf(w)), BigInt(typeof w.a === \"number\" ? w.a : 0)); }"
+        , "  if (typeof w === \"function\") {"
+        , "    var $cs = $boxCaps(w);"
+        , "    var $cell = Number($wasmEx.__box_lambda(BigInt($fnIdOf(w)), BigInt(typeof w.a === \"number\" ? w.a : 0), BigInt($cs.length)));"
+        , "    if ($cs.length > 0) {"
+        , "      var $mv = $wasmMem();"
+        , "      var $body = $cell - 1;"
+        , "      for (var $j = 0; $j < $cs.length; $j = $j + 1) { $mv.setInt32($body + 4 * (4 + $j), $cs[$j] | 0, true); }"
+        , "    }"
+        , "    return BigInt($cell);"
+        , "  }"
         , "  return BigInt(w);"
         , "}"
         , "function $unboxVal(w) {"
@@ -3767,6 +3803,18 @@ captureRootText layout =
         , "var $capWords = 0;"
         , "var $capSeen = new Set();"
         , "var $capDbg = (process.env.OSIER_JS_CAPDBG === '1');"
+        , "// GC U6: THE REGISTRY IS THE RESIDUAL, AND IT IS ON BY DEFAULT.  A"
+        , "// closure's captured heap words now ride its own SCANNED cell"
+        , "// (`__box_lambda`'s folded capture words, Mid.Wasm.Emit), so a capture"
+        , "// NAMED BY A LIVE CELL is rooted already and needs no permanent entry —"
+        , "// `OSIER_JS_CAPREG=0` runs on the cell rule alone and MEASURES what it"
+        , "// leaves uncovered.  It is not the default because the window it covers is"
+        , "// real and measured: a closure that outlives every frame that named it and"
+        , "// is not yet boxed has its captures in `g.cap` and nowhere the marker can"
+        , "// reach (w744's 1.2 s `js: non-exhaustive let pattern`, reproduced at this"
+        , "// unit with the cell in place).  The census rides the debug line either"
+        , "// way."
+        , "var $capRegOn = (process.env.OSIER_JS_CAPREG !== '0');"
         , "var $capPartials = 0;"
         , "var $capSites = {};"
         , "function $capSiteOf() {"
@@ -3810,6 +3858,7 @@ captureRootText layout =
         , "    $capSites[$site] = ($capSites[$site] || 0) + 1;"
         , "    process.stderr.write('cap: partial#' + $capPartials + ' site=' + $site + ' k=' + $args.length + ' words=' + $args.join(',') + String.fromCharCode(10));"
         , "  }"
+        , "  if (!$capRegOn) { return; }"
         , "  for (var $i = 0; $i < $args.length; $i = $i + 1) {"
         , "    var $w = $args[$i];"
         , "    if (typeof $w === 'bigint') { $w = Number($w); }"
@@ -4973,7 +5022,15 @@ wasmHost layout bridge entryShape =
     , "var $fnIds = new Map();"
     , "function $fnIdOf(f) {"
     , "  var id = $fnIds.get(f);"
-    , "  if (id === undefined) { id = $fnTab.length; $fnTab.push(f); $fnIds.set(f, id); }"
+    , "  if (id === undefined) {"
+    , "    id = $fnTab.length;"
+    , "    // GC U6: A TAG-6 CELL'S BODY 2 IS `handle + 1` AND THE CELL IS SCANNED,"
+    , "    // so an id ≡ 6 (mod 8) would put `111` — the runtime's reserved dead-body"
+    , "    // tag — where the marker walks.  Skipping that residue keeps every"
+    , "    // handle's tagged word a tag-1 (out-of-heap, ignored) or fixnum word."
+    , "    if (id % 8 === 6) { id = id + 1; $fnTab.push(null); }"
+    , "    $fnTab.push(f); $fnIds.set(f, id);"
+    , "  }"
     , "  return BigInt(id);"
     , "}"
     ] ++ boundaryBoxText layout ++ frameText layout ++ captureRootText layout ++ [
