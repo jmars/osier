@@ -4216,7 +4216,7 @@ checks rt rawMidText =
     -- WORD arm's text (`RtLayout.word32Layout`, the lane that ships) and its
     -- ABSENCE in the val arm's (its values are JS objects no collector walks, so
     -- a closure there is still `return g` — the emitter's `isWord32Layout` seam).
-    , check "THE JS SHIM'S CLOSURE VALUE MODEL (closure-fold M2/Q4): at w32 a Lam and a `$part` EVALUATE to the scanned tag-6 cell `$mkClosure` builds — its capture words written past the four fixed body words (`4 + $j`) inside the temporary frame that is their only root, one cell per evaluation with NO cache for a defun's — `$app` roots that cell in slot 0 BEFORE the arguments are mirrored and resolves it through `$closureFn` BEFORE the arity check, `$part` carries the OUTER cell as capture 0, `$boxVal` passes a NUMBER through (the value already IS the cell), `$unboxVal` returns the cell and keeps its existence check, the `fns=/cells=` census is the only instrument left — and there is NO capture registry (`$capReg`/`g.cap`/`$capSeen`/`$capRow`/`OSIER_JS_CAPREG` all gone). The val arm carries NONE of it. Differential on the emitted shim text at the two layouts"
+    , check "THE JS SHIM'S CLOSURE VALUE MODEL (closure-fold M2/Q4 + F2 intern): at w32 a Lam and a `$part` EVALUATE to the scanned tag-6 cell `$mkClosure` builds — its capture words written past the four fixed body words (`4 + $j`) inside the temporary frame that is their only root, one cell per evaluation (the HANDLE is interned: `$mkClosure` looks the SITE and every captured value up BEFORE it allocates, so `$fnTab` grows with the distinct closures and not with the evaluations) — `$app` roots the cell it was HANDED in slot 0 BEFORE the arguments are mirrored and resolves it through `$closureFn` BEFORE the arity check, `$part` carries the OUTER cell as capture 0, `$boxVal` passes a NUMBER through (the value already IS the cell), `$unboxVal` returns the cell and keeps its existence check, the `fns=/cells=` census is the only instrument left — and there is NO capture registry (`$capReg`/`g.cap`/`$capSeen`/`$capRow`/`OSIER_JS_CAPREG` all gone). The val arm carries NONE of it. Differential on the emitted shim text at the two layouts"
     (\() ->
         let
             w =
@@ -4235,22 +4235,28 @@ checks rt rawMidText =
                     _ ->
                         False
         in
-        String.contains "function $mkClosure(g, caps, cache) {" w
+        String.contains "function $mkClosure(g, caps, site, isPart) {" w
             && String.contains "var $cs = heapWords(caps);" w
             && String.contains "$rtPush($n);" w
-            && String.contains "__box_lambda($fnIdOf(g)" w
+            && String.contains "__box_lambda(BigInt($handle)" w
             && String.contains "$mv.setInt32($body + 4 * (4 + $j), $cs[$j] | 0, true);" w
-            && String.contains "if (cache !== false) { g.$cell = $cell; }" w
-            && String.contains "var $cell0 = (typeof f === \"function\") ? (f.$cell || 0) : Number(f);" w
+            && String.contains "if ($sameVals($bucket[$b].v, caps)) { $handle = $bucket[$b].h; $internHits = $internHits + 1; break; }" w
+            && String.contains "$bucket.push({ h: $handle, v: caps.slice(0) });" w
+            && before "var $m = $internSites[site];" "__box_lambda(BigInt($handle)"
+            && before "if ($handle === 0) {" "$rtPush($n);"
+            && String.contains "var $cell0 = (typeof f === \"function\") ? 0 : Number(f);" w
             && String.contains "$rtSet(0, $cell0);" w
             && before "$rtSet(0, $cell0);" "$rtSet(1 + $i0, args[$i0]);"
-            && String.contains "return $mkClosure(g, [(f.$cell || 0)].concat(args));" w
-            && String.contains "if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], false)); }" w
+            && String.contains "return $mkClosure(g, [($cellOuter > 0 ? $cellOuter : (Number($fnIdOf(f)) * 8))].concat(args)" w
+            && String.contains "if (args.length < f.a) { return $part(f, args, $cell0); }" w
+            && String.contains "if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], -1)); }" w
             && String.contains "$closureFn(f)" w
             && before "$closureFn(f)" "applied a value that is not a closure"
             && String.contains "var $f = $fnTab[$h];" w
             && String.contains "function $unboxVal(w) {" w
-            && String.contains "fns=' + $fnTab.length + ' cells=' + $cellCount" w
+            && String.contains "if (isPart === true) { $partMisses = $partMisses + 1; } else { $lamMisses = $lamMisses + 1; }" w
+            && String.contains "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' intern=' + $internMisses + ' hits=' + $internHits + ' lmiss=' + $lamMisses + ' pmiss=' + $partMisses; }" w
+            && String.contains "if (process.env.OSIER_JS_CAPDBG === '1' && ($internMisses & 1048575) === 0)" w
             && not (String.contains "$capReg" w)
             && not (String.contains "g.cap" w)
             && not (String.contains "$capSeen" w)
@@ -4259,7 +4265,8 @@ checks rt rawMidText =
             && String.contains "return g;" v
             && not (String.contains "function $mkClosure(" v)
             && not (String.contains "var $cell0" v)
-            && not (String.contains "g.$cell = $cell;" v)
+            && not (String.contains "$internSites" v)
+            && not (String.contains "g.$cell" v)
             && not (String.contains "$rtSet(0" v)
             && not (String.contains "$closureFn" v)
             && not (String.contains "OSIER_JS_CAPDBG" v)
