@@ -1,5 +1,13 @@
 # Where a native self-compile spends its time — the MEASURED anatomy (2026-12-05)
 
+> **SUPERSEDED (2026-12-08) — read `elmc-profile-2026-12-08.md` for the hour.**
+> This file profiles `nested.elm`, a ONE-source workload, i.e. the compile's
+> FIXED term (the corpus + `runtime.mid` pipeline) and not `emit₂`, which is the
+> ~92-minute self-compile of the 90-source selfhost. Its ratios are true of its
+> workload; they are not a model of the hour, and the plan steps ranked by them
+> (the struct-table hoists) measured 0.14% of `emit₂`. The 12-08 file is the
+> same instrument on `emit₂` itself, with `dropped=0`.
+
 The question: `--verify` is ~65 min and an `elmc nested.elm` compile was measured
 at ~61 min (w625 / ledger #1283), so the self-host loop is unusable. The w647 plan
 (`handoff-elmc-speed-plan`) found ONE algorithmic case by reading the code — the
