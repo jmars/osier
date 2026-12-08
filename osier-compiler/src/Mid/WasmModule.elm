@@ -131,15 +131,29 @@ entry, the base64-embedded wasm module + its host for a mid entry.
 
 `typeCtlLit` is the front end's literal-flip switch, threaded here so this lane
 lowers exactly the tree the QBE and JS lanes do for the same flags.
+
+`moduleMb` is THE PROGRAM'S MEMORY BUDGET, in MiB — the host's
+`OSIER_MODULE_MB` (`run.js`'s `qbeModuleMb`, the self-host artifact's
+`Doors.moduleMb`), converted to the module's declared page count here and
+handed to the emit (`Mid.Wasm.Emit.pinnedMaxPages`'s doc has the why).  64 is
+the default and reproduces every existing artifact byte for byte.
 -}
-compileEntry : MidRt.Runtime -> Int -> List String -> List String -> List String -> String -> Bool -> Result String String
-compileEntry rt wordWidth corpusSources groupSources groupMids entryKey typeCtlLit =
+compileEntry : MidRt.Runtime -> Int -> Int -> List String -> List String -> List String -> String -> Bool -> Result String String
+compileEntry rt wordWidth moduleMb corpusSources groupSources groupMids entryKey typeCtlLit =
     case layoutOf wordWidth of
         Err msg ->
             Err msg
 
         Ok layout ->
-            compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLit
+            compileEntryAt layout rt moduleMb corpusSources groupSources groupMids entryKey typeCtlLit
+
+
+{-| MiB to 64 KiB pages: the ONE conversion, so a caller states the budget in
+the unit the host knob is written in.
+-}
+modulePages : Int -> Int
+modulePages mb =
+    mb * 16
 
 
 {-| THE VALUE-LAYOUT SELECTION (VAL-REMOVAL V2/J1/J2): the js/wasm lane's ONE
@@ -193,8 +207,8 @@ by design at this width, and the first end-to-end row is `nested`.
 -}
 
 
-compileEntryAt : RtLayout.ValLayout -> MidRt.Runtime -> List String -> List String -> List String -> String -> Bool -> Result String String
-compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLit =
+compileEntryAt : RtLayout.ValLayout -> MidRt.Runtime -> Int -> List String -> List String -> List String -> String -> Bool -> Result String String
+compileEntryAt layout rt moduleMb corpusSources groupSources groupMids entryKey typeCtlLit =
     -- W3: the group's user `.mid` modules are loaded FIRST, through the QBE
     -- lane's own two-phase loader (`Mid.QbeModule.loadUserMids`: parse all,
     -- then check+lower each against the runtime's exported keys UNION every
@@ -229,7 +243,7 @@ compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLi
                                                                             typeCtlLit
                                                                             userModules
                                                                             groupSources
-                                                                            |> Result.andThen (\program -> emitSplit layout rt.valParams program entryKey)
+                                                                            |> Result.andThen (\program -> emitSplit (modulePages moduleMb) layout rt.valParams program entryKey)
                                                                     )
                                                         )
                                             )
@@ -538,15 +552,15 @@ servedPrims =
 {-| THE SPLIT ITSELF: which half owns the entry, that half's reach from it, and
 the emission.
 -}
-emitSplit : RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> Result String String
-emitSplit layout valParams program entryKey =
+emitSplit : Int -> RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> Result String String
+emitSplit pages layout valParams program entryKey =
     if Set.member entryKey program.frontKeys then
-        emitFront layout valParams program entryKey
+        emitFront pages layout valParams program entryKey
 
     else if Set.member entryKey (midKeys program) then
         reach program (midKeys program) entryKey []
             |> Result.map List.reverse
-            |> Result.andThen (emitWasm layout valParams program entryKey)
+            |> Result.andThen (emitWasm pages layout valParams program entryKey)
 
     else
         Err ("wasm: unknown global referenced: " ++ entryKey)
@@ -562,8 +576,8 @@ lowered to wasm, not the JS transcription.  The edges the front end names are
 seeded after it, so a program that also calls a mid defun gets one module with
 both.
 -}
-emitFront : RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> Result String String
-emitFront layout valParams program entryKey =
+emitFront : Int -> RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> Result String String
+emitFront pages layout valParams program entryKey =
     case reachFront program entryKey [] [] of
         Err msg ->
             Err msg
@@ -580,7 +594,7 @@ emitFront layout valParams program entryKey =
                             ordered =
                                 List.reverse reached
                         in
-                        WasmEmit.emitBoundaryModuleAtWith layout valParams MidRt.rawAbi program.defuns ordered
+                        WasmEmit.emitBoundaryModuleAtWithPages pages layout valParams MidRt.rawAbi program.defuns ordered
                             |> Result.andThen
                                 (\bytes ->
                                     JsEmit.emitProgramWasm
@@ -589,6 +603,7 @@ emitFront layout valParams program entryKey =
                                         , exports = "__boot" :: ordered
                                         , seats = servedSeats
                                         , entry = entryKey
+                                        , modulePages = pages
                                         }
                                         { entry =
                                             Maybe.withDefault (JsEmit.FScalar False)
@@ -701,8 +716,8 @@ bootSeeds =
 {-| The wasm half: the reached mid defuns as a module (exported by key) and the
 host block that instantiates it and calls the entry's export.
 -}
-emitWasm : RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> List String -> Result String String
-emitWasm layout valParams program entryKey keys =
+emitWasm : Int -> RtLayout.ValLayout -> Dict String (List Bool) -> Program -> String -> List String -> Result String String
+emitWasm pages layout valParams program entryKey keys =
     case Dict.get entryKey program.defuns of
         Nothing ->
             Err ("wasm: unknown global referenced: " ++ entryKey)
@@ -724,7 +739,7 @@ emitWasm layout valParams program entryKey keys =
                     )
 
             else
-                WasmEmit.emitModuleAtWith layout valParams MidRt.rawAbi program.defuns keys
+                WasmEmit.emitModuleAtWithPages pages layout valParams MidRt.rawAbi program.defuns keys
                     |> Result.map (\bytes -> hostText (WasmBin.base64 bytes) entryKey)
 
 

@@ -721,6 +721,25 @@ if (QBE_WORDWIDTH_RAW !== undefined && !['32', '64'].includes(QBE_WORDWIDTH_RAW)
   process.exit(2);
 }
 const QBE_WORDWIDTH = QBE_WORDWIDTH_RAW === undefined ? 64 : parseInt(QBE_WORDWIDTH_RAW, 10);
+// OSIER_MODULE_MB=<n> — THE js/wasm ARTIFACT'S MEMORY BUDGET, in MiB
+// (`Mid.Wasm.Emit.pinnedMaxPages`'s doc has the why: the default 64 MiB / 1024
+// pages is the same budget the native arm's heap is written against, and a
+// PROGRAM that IS a compiler — the self-host door — legitimately needs more).
+// UNSET IS 64, so every artifact the gates and the corpus emit is byte-
+// identical to before the knob existed.  It reaches the emit as PAGES
+// (`Mid.WasmModule.compileEntry`'s moduleMb argument), and the emit's own
+// `checkHeapLayout` refuses a ceiling past the word arm's fixnum limit
+// (2^28 = 256 MiB), so the bound is stated where the layout is checked.
+// AN UNKNOWN VALUE IS REFUSED, never resolved to 64 (the QBE_WORDWIDTH rule
+// above): a typo must not measure the default budget and print a headline
+// about the one that was asked for.
+const OSIER_MODULE_MB_RAW = process.env.OSIER_MODULE_MB;
+if (OSIER_MODULE_MB_RAW !== undefined &&
+    !(/^[0-9]+$/.test(OSIER_MODULE_MB_RAW) && parseInt(OSIER_MODULE_MB_RAW, 10) > 0)) {
+  console.error(`run.js: OSIER_MODULE_MB='${OSIER_MODULE_MB_RAW}' is not a memory budget in MiB (expected a positive integer)`);
+  process.exit(2);
+}
+const OSIER_MODULE_MB = OSIER_MODULE_MB_RAW === undefined ? 64 : parseInt(OSIER_MODULE_MB_RAW, 10);
 // THE COMBINATIONS THAT HAVE NO MEANING ARE REFUSED BY NAME, not ignored.
 // After V3 there is exactly ONE arm, so the only pairing left to refuse is the
 // js backend's width: it models the 4-byte word and has no 64-bit instance (a
@@ -962,6 +981,9 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       // this machine and emits nothing, so the width knob has no reader here.  Stated as
       // 64 rather than threaded, so the flag record says what the lane does.
       qbeWordWidth: 64,
+      // ...and the memory budget has no reader here either (this lane emits
+      // nothing).  Stated as the default, for the same reason.
+      qbeModuleMb: 64,
       qbeWordArmProbe: '',
       word32Probe: process.env.OSIER_WORD32_PROBE === '1',
       interpretEntry: entry,
@@ -1093,6 +1115,7 @@ function compileGroups(groups, opts) {
       qbeLeafFree: QBE_LEAFFREE,
       qbeFastPayload: QBE_FASTPAYLOAD,
       qbeWordWidth: QBE_WORDWIDTH,
+      qbeModuleMb: OSIER_MODULE_MB,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',
       word32Probe: process.env.OSIER_WORD32_PROBE === '1',
       interpretEntry: '',

@@ -105,6 +105,10 @@ type alias Flags =
     , qbeLeafFree : Bool
     , qbeFastPayload : Bool
     , qbeWordWidth : Int
+    , -- THE js/wasm ARTIFACT'S MEMORY BUDGET, in MiB (the host's
+      -- OSIER_MODULE_MB, read by run.js; 64 = the emitter's pinnedMaxPages).
+      -- It reaches the emit as pages: Mid.WasmModule.compileEntry.
+      qbeModuleMb : Int
     , qbeWordArmProbe : String
     , -- VAL-REMOVAL V2/J2's LAYOUT PROBE: emit the width-32 probe module (base64
       -- in the group's slot) instead of compiling a program.  `word32ProbeModule`
@@ -336,7 +340,7 @@ compileAllReport flags =
                                             -- JS half reports no holes (it is the
                                             -- Wasm driver's entry, not the
                                             -- checker's).
-                                            case WasmModule.compileEntry rt flags.qbeWordWidth corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
+                                            case WasmModule.compileEntry rt flags.qbeWordWidth flags.qbeModuleMb corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
                                                 Ok js ->
                                                     ( js, "[]", [] )
 

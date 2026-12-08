@@ -4205,6 +4205,44 @@ checks rt rawMidText =
                 False
         )
 
+    -- ============ THE DOOR'S MEMORY BUDGET (door-budget unit) ============
+    -- WHY THIS ROW EXISTS.  `pinnedMaxPages` used to be ONE constant for every
+    -- program; it is now a parameter the host sets (`OSIER_MODULE_MB`, read by
+    -- run.js and by the self-host artifact's own `Doors`), because the js door
+    -- compiles a WHOLE COMPILER whose emit-phase working set is a legitimate
+    -- burst (w763's live census: 36.4 MB at the 38 MB ceiling, flat across the
+    -- run) rather than a row that can be sent to the collector.  Three
+    -- properties, one per conjunct: the number REACHES the emitted module's
+    -- memory section, the DEFAULT path is byte-identical to an explicit 1024
+    -- (so no existing artifact, pin or baseline moves), and a budget past the
+    -- word arm's fixnum ceiling is REFUSED BY NAME rather than emitting a
+    -- layout whose addresses the value model cannot store.
+    , check "DOOR BUDGET (w764): THE MODULE'S MEMORY CEILING IS A PARAMETER — `emitBoundaryModuleAtWithPages 1600` declares min=max=1600 in section 5 (and the GC layout carved out of it moves with the number), the DEFAULTED entry is BYTE-IDENTICAL to an explicit 1024 (the emitter's `pinnedMaxPages`, so every artifact and pin the gates and the corpus emit is unchanged), and 8192 pages (512 MiB) is past the word arm's fixnum ceiling (2^28) so the emit REFUSES by name instead of emitting an unaddressable layout"
+    (\() ->
+        case ( wasmCellProbeAt 1600 wasmNoAllocStub rawMidText, wasmCellProbeAt 1024 wasmNoAllocStub rawMidText ) of
+            ( Ok big, Ok small ) ->
+                wasmMemoryLimits big == Just ( 1600, 1600 )
+                    && wasmMemoryLimits small == Just ( 1024, 1024 )
+                    && big /= small
+                    && (case wasmCellProbe wasmNoAllocStub rawMidText of
+                            Ok deflt ->
+                                deflt == small
+
+                            Err _ ->
+                                False
+                       )
+                    && (case wasmCellProbeAt 8192 wasmNoAllocStub rawMidText of
+                            Err refusal ->
+                                String.contains "fixnum limit" refusal
+
+                            Ok _ ->
+                                False
+                       )
+
+            _ ->
+                False
+    )
+
     -- ============ THE FOLD'S VALUE MODEL ON THE JS SHIM (closure-fold M2, Q4) ============
     -- WHY THIS ROW EXISTS.  `Mid/Js/Emit.elm`'s shim had NO pin at all: the jsrun
     -- rows read BEHAVIOUR, and behaviour stays green through a shim that roots
@@ -18759,6 +18797,16 @@ base (the header read `global.get 17; i32.wrap_i64; i64.load` is gone).
 -}
 wasmCellProbe : Defun -> String -> Result String (List Int)
 wasmCellProbe stubDefun midText =
+    wasmCellProbeAt WasmEmit.pinnedMaxPages stubDefun midText
+
+
+{-| `wasmCellProbe` at an EXPLICIT module memory budget, in 64 KiB pages — the
+door lane's knob (`OSIER_MODULE_MB` → `emitBoundaryModuleAtWithPages`).  The
+defaulted `wasmCellProbe` above passes the emitter's pin, so the two differ only
+in what this argument says.
+-}
+wasmCellProbeAt : Int -> Defun -> String -> Result String (List Int)
+wasmCellProbeAt pages stubDefun midText =
     case Rt.loadArm 32 midText of
         Err e ->
             Err e
@@ -18782,7 +18830,7 @@ wasmCellProbe stubDefun midText =
                     -- `Rt.gcMarkPtr` -> `Rt.gcVD`); the KEYS list is what decides
                     -- which bodies are EMITTED, so the code section is this
                     -- defun's emit plus the boot stubs, not the runtime's.
-                    WasmEmit.emitBoundaryModuleAt RtLayout.word32Layout
+                    WasmEmit.emitBoundaryModuleAtWithPages pages RtLayout.word32Layout Dict.empty
                         Rt.rawAbi
                         (Dict.fromList
                             (List.map (\d -> ( d.key, d )) ((stubDefun :: wasmGlobDataStub :: stubs) ++ List.filter (\d -> List.member d.key ("Rt.gcInitJs" :: wasmSynthKeys)) (primHalf ++ gcHalf)))
@@ -18913,6 +18961,40 @@ ulebGo shift acc bytes =
 
             else
                 ulebGo (shift * 128) acc2 rest
+
+
+{-| A module's MEMORY-SECTION limits (id 5), as `( min, max )` pages.  The
+payload is a one-entry vec of limits: count, flag, min, max — with the two
+counts as ULEB128, and max absent at flag 0 (answered as min, which is what the
+emitter's own `memoryLimits` means by it).
+-}
+wasmMemoryLimits : List Int -> Maybe ( Int, Int )
+wasmMemoryLimits bytes =
+    case wasmSection 5 (List.drop 8 bytes) of
+        Nothing ->
+            Nothing
+
+        Just payload ->
+            case payload of
+                _ :: flag :: rest ->
+                    case uleb rest of
+                        Nothing ->
+                            Nothing
+
+                        Just ( minPages, rest2 ) ->
+                            if flag == 1 then
+                                case uleb rest2 of
+                                    Nothing ->
+                                        Nothing
+
+                                    Just ( maxPages, _ ) ->
+                                        Just ( minPages, maxPages )
+
+                            else
+                                Just ( minPages, minPages )
+
+                _ ->
+                    Nothing
 
 
 {-| A module section's PAYLOAD, by id (the header is 8 bytes: magic + version). -}

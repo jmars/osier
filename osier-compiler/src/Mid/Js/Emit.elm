@@ -203,6 +203,12 @@ type alias WasmBridge =
     , exports : List String
     , seats : Dict String ( Int, String )
     , entry : String
+    , -- THE MODULE'S DECLARED MEMORY MAXIMUM, in 64 KiB pages (the emit's
+      -- `page` budget: `Mid.Wasm.Emit.pinnedMaxPages` or the host's
+      -- `OSIER_MODULE_MB`).  The ONE reader is the exhaustion diagnostic below,
+      -- which states the ceiling in KiB and must not name a number this
+      -- artifact was not compiled with.
+      modulePages : Int
     }
 
 
@@ -566,16 +572,17 @@ wasmEffectDiagnostic =
 {-| W8d: THE HEAP IS EXHAUSTED, and the failure is NAMED (plan §2b's loud-
 exhaustion requirement, risk #3).  `__alloc`/`__malloc` call this import when
 `memory.grow` answers -1, i.e. when the module's pinned maximum
-(`Mid.Wasm.Emit.pinnedMaxPages`) is reached.  Nothing is reclaimed on this arm
+(`Mid.Wasm.Emit.pinnedMaxPages`, or the page count the host asked for with
+`OSIER_MODULE_MB`) is reached.  Nothing is reclaimed on this arm
 (`Rt.collect` is a documented no-op), so the ceiling is a RUN budget rather than
-a live-set bound, and the message says so: raising the pin is not a fix (a
-non-collecting heap's requirement grows with the run), running the program on
-the native arm is.
+a live-set bound, and the message says so: raising the pin is not a fix for a
+leaked run (a non-collecting heap's requirement grows with the run), running the
+program on the native arm is.
 -}
-wasmOutOfMemoryDiagnostic : String
-wasmOutOfMemoryDiagnostic =
+wasmOutOfMemoryDiagnostic : Int -> String
+wasmOutOfMemoryDiagnostic modulePages =
     "wasm: out of memory: the bump heap reached the "
-        ++ ByteString.fromInt (WasmEmit.pinnedMaxPages * 64)
+        ++ ByteString.fromInt (modulePages * 64)
         ++ " KiB ceiling this program is compiled with (or one of the fixed "
         ++ "regions inside it: the C heap reaches the frame region's base).  THE "
         ++ "C HEAP HAS A LIFETIME on this arm: a `RawAllocN` block comes from the "
@@ -4487,7 +4494,7 @@ wasmHost layout bridge entryShape =
     , "    // the seat's free list engaged and what is still held when the C heap"
     , "    // died.  It prints only here, so no passing program's output moves."
     , "    process.stderr.write($cCensus() + String.fromCharCode(10));"
-    , "    process.stderr.write(" ++ jsString wasmOutOfMemoryDiagnostic ++ " + String.fromCharCode(10));"
+    , "    process.stderr.write(" ++ jsString (wasmOutOfMemoryDiagnostic bridge.modulePages) ++ " + String.fromCharCode(10));"
     , "    process.exit(1); return 0n;"
     , "  },"
     , "  getpid: function () { return BigInt(process.pid); },"
