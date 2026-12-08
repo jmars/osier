@@ -1279,7 +1279,16 @@ edges exp =
             [ ( ref.key, Nothing ) ]
 
         StreamRef _ ->
-            []
+            -- A `StreamRef` IS a call (the native lowering, and `Mid.Js.Emit`'s
+            -- arm, read it as `value (symbol name)`).  Without this edge nothing
+            -- seeds `Rt.value`, and the emitted boundary call would name a seat
+            -- this compile did not emit.
+            case servedKey "value" of
+                Just key ->
+                    [ ( "value", Just key ) ]
+
+                Nothing ->
+                    []
 
         Lam lambda ->
             edges lambda.body

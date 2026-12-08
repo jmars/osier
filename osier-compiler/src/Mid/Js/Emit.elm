@@ -65,10 +65,12 @@ module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitLit, em
 --     the DSL/runtime lane, whose value model is the raw memory layout this
 --     backend does not implement (the mid half of it is wasm's — see THE
 --     RUNTIME IS WASM'S below);
---   * `StreamRef`, a destructuring `Let`'s failure path beyond the loud throw,
+--   * a destructuring `Let`'s failure path beyond the loud throw,
 --     a prim `Mid.Rt.impls` does not name, a prim with neither a wasm seat nor a
 --     JS seat (the "declared but not ported" rows of `primTable`), and a
---     non-0-arity entry.
+--     non-0-arity entry.  (`StreamRef` LEFT this list when its seat was ported:
+--     it is the native lowering, `value (symbol name)`, and a stream needs no
+--     effect loop — see the arm below and `docs/js-backend.md` frontier (c).)
 --
 -- ======================== WHAT THE WASM MODULE OWNS NOW (W6) ========================
 -- The owner's rule is "no JS copies of the runtime".  TWO of U2's transcriptions
@@ -1704,26 +1706,16 @@ emitExp arities exp =
             emitExp arities (buildRecordUpdate update)
 
         StreamRef { varName } ->
-            -- REFUSED BY NAME, and the reason is one seat beyond this one (w32
-            -- P5).  A StreamRef IS expressible at this width: it lowers, in the
-            -- native lane, exactly like a symbol literal through the runtime's
-            -- `value` prim, and at w32 a stream is the runtime's code-11 cell
-            -- `[fd, flags]` (`__box_stream` and `Rt.mkStream` build it).  But a
-            -- stream value has no meaning on its own — it is consumed by the
-            -- stream prims, reached from a `Platform.worker`'s boot, and THIS
-            -- emitter refuses the effect loop by name (`__osier_no_effect_loop`).
-            -- So an arm here would build a cell one seat before that refusal, and
-            -- the twelve fixtures that carry a `StreamRef` (readfile
-            -- taskattempt taskpure taskseq execpipe execenv execglob execmal
-            -- execsubchain execchain execbig execnofile) would still not run.
-            -- The port belongs to the unit that lowers the effect loop.
-            Err
-                ("js: StreamRef ("
-                    ++ varName
-                    ++ ") names the runtime's code-"
-                    ++ ByteString.fromInt RtLayout.tagStream
-                    ++ " stream cell [fd, flags], which this half does not lower: the value is only ever consumed by the stream prims through the effect loop, and the effect loop is refused by name here (__osier_no_effect_loop) — port the two together"
-                )
+            -- THE NATIVE LOWERING, VERBATIM (`Mid.Qbe.Lower`'s StreamRef arm):
+            -- the stream's NAME as a symbol Value, then the runtime's `value`
+            -- prim over it, which reads the values table `Rt.boot` installs
+            -- (*stinput*/*stoutput*/*sterror*).  It needs no effect loop: a
+            -- stream is consumed by the fd prims (`read-byte`/`write-byte`),
+            -- which are served seats, so a plain `main` reaches one — MEASURED
+            -- (`readByte stdin` / `writeByte 33 stdout` in a `main : Int`).
+            -- `value` is served too, so this is a boundary call; the reach walk
+            -- (`Mid.WasmModule.edges`) seeds that seat for this construct.
+            emitExp arities (PrimApp { prim = "value", args = [ Lit (LSymbol varName) ] })
 
         other ->
             Err

@@ -3421,6 +3421,38 @@ run w32clos main "$(read_expected w32clos)"
 # handoff-dual-string-review).
 runmid wasm2string main "$(read_expected wasm2string)"
 
+# ============ THE STREAMREF SEAT (stdin/stdout as VALUES-TABLE NAMES) ======
+#
+# `stdin`/`stdout` are not prims: `Mid.FromAst` rewrites the names to
+# `StreamRef`s, and BOTH backends lower a `StreamRef` the same way — the name as
+# a symbol, then the runtime's `value` prim, which reads the values table
+# `Rt.boot` installs (*stinput*/*stoutput*/*sterror*).  A stream is then
+# consumed by ordinary fd prims (`read-byte`/`write-byte`/`open`/`close`), so
+# THE SEAT NEEDS NO EFFECT LOOP and no `Platform.worker`: this fixture is a
+# plain `main : Int`.
+#
+# THE JS HALF USED TO REFUSE IT BY NAME (`js: StreamRef (*stinput*) names the
+# runtime's code-11 stream cell [fd, flags], which this half does not lower …`),
+# and THAT REASON WAS WRONG on both halves: it said the value is only consumed
+# through the effect loop (a plain main consumes one — MEASURED), and the values
+# table it needs is built on this lane too, because `__boot` calls
+# `Rt.boot(mknil)` (the js-argv unit).  What the seat actually needed was the
+# `value` EDGE in the reach walk — without it the emitted boundary call names a
+# seat the compile did not emit.
+#
+# THE FIXTURE: a file stream read in 4-byte chunks (hello.txt's 6 bytes = one
+# full chunk + a two-byte tail, sum 542) plus one byte written to `stdout`
+# through a StreamRef, so the pin is `S542` and the byte's POSITION proves the
+# stream word resolved to fd 1.  MEASURED on the native w64 lane AND at
+# `OSIER_BACKEND=js QBE_WORDWIDTH=32` before it was registered here.
+#
+# WHY `runmid`: the row has to be visible to the JS arm as a no-arg `natrun`
+# twin registered above the JSROWS list, and a `run` row would add a compile
+# group to the corpus baseline's artifact set (a `runmid` row builds on demand in
+# PHASE 2.5 and the js arm compiles it in its own batch), so the corpus stays
+# byte-identical.
+runmid streamref main "$(read_expected streamref)"
+
 # ==================== THE JS/WASM ARM'S ROWS (J4/J6) ====================
 # THE WORD MODEL'S END-TO-END ROWS.  Each row below is a `name fn` PAIR, and
 # every pair names a NO-ARG `natrun` row registered ABOVE: the pair's sources
@@ -3465,11 +3497,17 @@ runmid wasm2string main "$(read_expected wasm2string)"
 #     unit that moves this block (or re-registers) — the sweep's business, not a
 #     hand edit here;
 #   * the 12 StreamRef rows (readfile taskattempt taskpure taskseq execpipe
-#     execenv execglob execmal execsubchain execchain execbig execnofile): the JS
-#     half REFUSES `StreamRef` BY NAME with the code-11 `[fd, flags]` shape in the
-#     message, and an arm alone cannot run them — every one is a
-#     `Platform.worker` program whose boot needs `Rt.hostRun`, refused by name as
-#     the effect loop;
+#     execenv execglob execmal execsubchain execchain execbig execnofile): the
+#     `StreamRef` SEAT ITSELF IS PORTED (the unit that added `streamref` above):
+#     `stdin`/`stdout` lower as `value (symbol name)` in this half too, and the
+#     reach walk seeds that seat.  These twelve are still not registered because
+#     every one is a `Platform.worker` program, and THE WORKER'S DRIVER is the
+#     next seat: `Rt.exec-plan` is declared but not served, so they now refuse at
+#     `js: the prim 'exec-plan' is declared by the runtime (Mid.Rt.impls) but is
+#     NOT served by this compile's wasm module` — MEASURED on taskpure and
+#     readfile after the StreamRef port.  NOT A STREAM PROBLEM: a plain `main`
+#     consumes both streams (that is what `streamref` does); the worker shape is
+#     what needs the exec seat;
 #   * the 3 int-literal refusals (arraybasic arraystress bitwise) — MEASURED and
 #     NOT the i32 band any more: the fixture spells 4294967295, outside
 #     [-2^31, 2^31), which the 4-byte word cannot represent at all;
@@ -3555,6 +3593,7 @@ fastexec main
 nowunit main
 statplus main
 statunit main
+streamref main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROW (U4b, a canary since 2026-12-06) ===
