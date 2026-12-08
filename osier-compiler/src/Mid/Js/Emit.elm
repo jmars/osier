@@ -820,7 +820,17 @@ spillPressure exp =
             0
 
         App app ->
-            max (spillPressure app.fn) (argsPressure app.args)
+            let
+                args =
+                    argsPressure app.args
+            in
+            max (spillPressure app.fn)
+                (if fnAllocates app.fn then
+                    args + 1
+
+                 else
+                    args
+                )
 
         PrimApp app ->
             argsPressure app.args
@@ -881,6 +891,30 @@ argsPressure args =
         (List.indexedMap (\i a -> i + spillPressure a) args
             |> List.foldl max 0
         )
+
+
+{-| Does evaluating this callee ALLOCATE a heap word it then holds in a JS
+temporary?  A `Var` is already mirrored into its frame slot when it is bound, a
+`GRef` is a module-level JS function (V8-rooted, nothing to mark) and a `Lit` is
+an immediate — those three need no slot.  Everything else (a `Lam`, an inner
+`$app`, a `$bnd`, a `Let`/`Case`/`If`) may leave a fresh closure CELL in a JS
+temporary across the arguments' allocations, which is the one unnamed holder
+the fold opens.
+-}
+fnAllocates : Exp -> Bool
+fnAllocates exp =
+    case exp of
+        Var _ ->
+            False
+
+        GRef _ ->
+            False
+
+        Lit _ ->
+            False
+
+        _ ->
+            True
 
 
 letPressure : LetBinder -> Int
@@ -1624,10 +1658,31 @@ emitExp arities exp =
                                     (emitArgs arities app.args)
 
                 _ ->
-                    Result.map2
-                        (\fnText argsText -> "$app(" ++ fnText ++ ", [" ++ argsText ++ "])")
-                        (emitExp arities app.fn)
-                        (emitArgs arities app.args)
+                    -- THE FN POSITION IS A ROOT SEAT UNDER THE FOLD (M1): the
+                    -- callee may now be a CELL the expression just built (a
+                    -- `Lam`, an inner `$app`, a `$bnd`) and the arguments
+                    -- ALLOCATE, so an unspilled callee is a heap word in a JS
+                    -- temporary across a collect — the lift spine
+                    -- (`$app($app(go, [caps]), [own])`) is the door's hottest
+                    -- such site.  `$rtArg` binds it into this function's frame
+                    -- before the first argument is evaluated.
+                    if RtLayout.isWord32Layout arities.layout && fnAllocates app.fn then
+                        Result.map2
+                            (\fnText argsText ->
+                                "$app("
+                                    ++ spillArg arities 0 fnText
+                                    ++ ", ["
+                                    ++ argsText
+                                    ++ "])"
+                            )
+                            (emitExp arities app.fn)
+                            (emitArgs { arities | spillTop = arities.spillTop + 1 } app.args)
+
+                    else
+                        Result.map2
+                            (\fnText argsText -> "$app(" ++ fnText ++ ", [" ++ argsText ++ "])")
+                            (emitExp arities app.fn)
+                            (emitArgs arities app.args)
 
         PrimApp app ->
             emitPrim arities app.prim app.args
@@ -1858,7 +1913,19 @@ emitLam arities l =
                 ++ ByteString.fromInt (List.length l.params)
                 ++ "; "
                 ++ captureRegister ctx captured
-                ++ "return g; })()"
+                ++ "return "
+                ++ (if RtLayout.isWord32Layout arities.layout then
+                        -- THE FOLD (M1): the Lam's VALUE is the scanned cell
+                        -- `$mkClosure` builds — the JS function is only the code
+                        -- half (`$fnTab[handle]`).  The val arm keeps `g`
+                        -- byte-identical: its values are JS objects and no
+                        -- collector walks them.
+                        "$mkClosure(g, " ++ capturedText captured ++ ")"
+
+                    else
+                        "g"
+                   )
+                ++ "; })()"
         )
         (emitExp ctx l.body)
 
@@ -1881,11 +1948,17 @@ captureRegister ctx captured =
         ""
 
     else
-        let
-            ids =
-                "[" ++ String.join ", " (List.map (\id -> "v" ++ String.fromInt id) captured) ++ "]"
-        in
-        "g.cap = " ++ ids ++ "; $capReg(g.cap); "
+        "g.cap = " ++ capturedText captured ++ "; $capReg(g.cap); "
+
+
+{-| The captured binders as a JS array literal.  Under the fold this is what
+goes IN the closure's cell (`$mkClosure(g, [v3, v7])`); for M1 it is also the
+list `captureRegister` hands the residual registry, so the two spellings of
+"the captures" cannot drift apart.
+-}
+capturedText : List Int -> String
+capturedText ids =
+    "[" ++ String.join ", " (List.map (\id -> "v" ++ String.fromInt id) ids) ++ "]"
 
 
 {-| Every id this expression READS (`Var`), not the ones it binds.  A nested
@@ -3136,40 +3209,85 @@ shimClosures layout =
     , "// (`.a`): saturated -> call, under-applied -> a partial closure whose arity"
     , "// is what is left, over-applied -> call, then apply the rest."
     , "//"
-    , "// GC U3: `$app` is also a ROOT SEAT.  Its own argument array and a partial"
-    , "// closure's CAPTURED words are JS-side holders the marker cannot see, and the"
-    , "// callee allocates, so both are mirrored into this call's frame for the"
-    , "// duration: the word first (so `$unboxVal` has not yet replaced it), the"
-    , "// captures next, then the arguments.  A partial that outlives the frame that"
-    , "// built it is NOT covered (a JS closure's environment is not memory) — that"
-    , "// is the capture gap this unit reports."
-    , "function $app(f, args) {"
+    , "// THE FOLD (M1): a closure's VALUE is the SCANNED tag-6 cell `$mkClosure`"
+    , "// builds (`$fnTab[handle]` is only the code half), so `$app` is handed"
+    , "// either a CELL WORD or a plain JS function (a module-level defun, or the"
+    , "// `$fnTab` entry a cell resolves to).  Its ROOT SEAT is the cell — slot 0 of"
+    , "// this call's frame — so the cell's captured words stay reachable while the"
+    , "// callee runs and allocates; the arguments follow in slots 1..n."
+    , "//"
+    , "// $mkClosure(g, caps): build that cell.  The captures are bound into a"
+    , "// TEMPORARY frame across `__box_lambda`'s allocation, which is LOAD-BEARING"
+    , "// and not belt-and-braces: frames mirror a function's OWN binders, so a"
+    , "// nested Lam's free variable that is the OUTER Lam's capture is in no slot"
+    , "// at the inner Lam's creation — the cell this builds is its only root."
     ]
         ++ (if RtLayout.isWord32Layout layout then
-                [ "  var $nc0 = (typeof f === \"function\" && f.cap) ? f.cap.length : 0;"
+                [ "function $mkClosure(g, caps, cache) {"
+                , "  var $cs = heapWords(caps);"
+                , "  var $n = $cs.length;"
+                , "  if ($n > 0) {"
+                , "    $rtPush($n);"
+                , "    for (var $i = 0; $i < $n; $i = $i + 1) { $rtSet($i, $cs[$i]); }"
+                , "  }"
+                , "  var $cell = Number($wasmEx.__box_lambda($fnIdOf(g), BigInt(typeof g.a === \"number\" ? g.a : 0), BigInt($n)));"
+                , "  if ($n > 0) {"
+                , "    // THE VIEW IS REFETCHED AFTER THE ALLOCATION: `__box_lambda` can"
+                , "    // `memory.grow`, and a view taken before it is detached."
+                , "    var $mv = $wasmMem();"
+                , "    var $body = $cell - 1;"
+                , "    for (var $j = 0; $j < $n; $j = $j + 1) { $mv.setInt32($body + 4 * (4 + $j), $cs[$j] | 0, true); }"
+                , "    $rtPop();"
+                , "  }"
+                , "  // A LAM/PARTIAL'S cell NAMES its function (one evaluation, one cell),"
+                , "  // which is what lets `$part` carry the outer cell.  A DEFUN's cell does"
+                , "  // not: one function object is boxed once per crossing, its last cell"
+                , "  // dies with that use, and a cached address would be a FREED block a"
+                , "  // later root seat feeds the marker — `$boxVal` passes `cache === false`."
+                , "  if (cache !== false) { g.$cell = $cell; }"
+                , "  return $cell;"
+                , "}"
+                , "function heapWords(ws) {"
+                , "  var $out = [];"
+                , "  for (var $i = 0; $i < ws.length; $i = $i + 1) {"
+                , "    var $x = ws[$i];"
+                , "    if (typeof $x === \"number\" && ($x & 7) === " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") { $out.push($x); }"
+                , "  }"
+                , "  return $out;"
+                , "}"
+                ]
+
+            else
+                []
+           )
+        ++ [ "function $app(f, args) {"
+    ]
+        ++ (if RtLayout.isWord32Layout layout then
+                [ "  // THE CELL, ROOTED FIRST: the word (not the function object) is what"
+                , "  // this frame can make reachable, and a function's `.cap` array is a JS"
+                , "  // holder the marker cannot see."
+                , "  var $cell0 = (typeof f === \"function\") ? (f.$cell || 0) : Number(f);"
                 , "  var $n0 = args.length;"
-                , "  $rtPush(1 + $nc0 + $n0);"
+                , "  $rtPush(1 + $n0);"
                 , "  try {"
-                , "    $rtSet(0, f);"
+                , "    $rtSet(0, $cell0);"
                 , "    var $i0;"
-                , "    for ($i0 = 0; $i0 < $nc0; $i0 = $i0 + 1) { $rtSet(1 + $i0, f.cap[$i0]); }"
-                , "    for ($i0 = 0; $i0 < $n0; $i0 = $i0 + 1) { $rtSet(1 + $nc0 + $i0, args[$i0]); }"
+                , "    for ($i0 = 0; $i0 < $n0; $i0 = $i0 + 1) { $rtSet(1 + $i0, args[$i0]); }"
                 ]
 
             else
                 []
            )
         ++ (if RtLayout.isWord32Layout layout then
-                -- W32 P3: A CLOSURE READ BACK OUT OF WASM IS A WORD, not a JS
-                -- function — the cons/vector accessors (`$fst`/`$snd`/`$idx`) are
-                -- the module's `__vec_get`, so an element the runtime stored comes
-                -- back as its value word.  This is the ONE place this half applies
-                -- a value, so it is the one place the word becomes a function
-                -- again; `$unboxVal`'s tag-6 arm reads the handle out of the cell
-                -- and answers the `$fnTab` entry.  A word that is not a closure
-                -- still fails the check below, with the same message.
+                -- THE FOLD (M1): a closure that came back out of wasm is the
+                -- tag-6 CELL (a word), so the value must be RESOLVED to its code
+                -- half before the arity check.  `$closureFn` answers the
+                -- `$fnTab` entry for a closure cell, `undefined` for any other
+                -- value (which then fails the check below with the old
+                -- message), and keeps `$unboxVal`'s named die for a cell whose
+                -- handle is not in the table.
 
-                [ "  if (typeof f !== \'function\') { f = $unboxVal(f); }" ]
+                [ "  if (typeof f !== 'function') { var $cf = $closureFn(f); if ($cf !== undefined) { f = $cf; } }" ]
 
             else
                 []
@@ -3194,10 +3312,10 @@ shimClosures layout =
     , "    return $app(f, args.concat(more));"
     , "  };"
     , "  g.a = f.a - args.length;"
-    , "  // GC U3: THE CAPTURED WORDS, FLATTENED.  A partial of a partial appends to"
-    , "  // the same array rather than nesting a second one, so `$app`'s root seat"
-    , "  // reaches every word the closure holds with one loop (and `f`'s own"
-    , "  // captures are a prefix of it)."
+    , "  // M1 keeps `g.cap` as the Lam seat's source for the registry A/B; the"
+    , "  // VALUE is the cell below, whose capture 0 is the OUTER cell (`f.$cell` —"
+    , "  // the cell `$app` just resolved this function from, hence live in slot 0"
+    , "  // of its frame), so a partial's chain of captures cannot be dropped."
     , "  g.cap = (f.cap ? f.cap.concat(args) : args);"
     ]
         ++ (if RtLayout.isWord32Layout layout then
@@ -3212,8 +3330,13 @@ shimClosures layout =
             else
                 []
            )
-        ++ [ "  return g;"
-    , "}"
+        ++ (if RtLayout.isWord32Layout layout then
+                [ "  return $mkClosure(g, [(f.$cell || 0)].concat(args));" ]
+
+            else
+                [ "  return g;" ]
+           )
+        ++ [ "}"
     , ""
     ]
 
@@ -3270,49 +3393,41 @@ boundaryBoxText layout =
         , "// (the field `$app` reads), which makes the cell always SATURATED on the"
         , "// wasm side.  Before this arm `$bnd` pushed `BigInt(function)` and the"
         , "// process died with a SyntaxError."
-        , "// GC U6: A CLOSURE'S CAPTURES RIDE ITS CELL.  `__box_lambda(handle, arity,"
-        , "// cnt)` builds the cell with `cnt` FOLDED capture words, and the block is"
-        , "// SCANNED, so a live cell roots the words the JS closure holds in"
-        , "// `g.cap` — the reason the permanent registry exists.  Only HEAP words are"
+        , "// GC U6/M1: A CLOSURE'S CAPTURES RIDE ITS CELL, and under the fold the cell"
+        , "// is built at CREATION (`$mkClosure`), not at the crossing: a capture list"
+        , "// here only exists for a plain JS function (a module-level defun's, which"
+        , "// has none), so the fold is `w.cap` when one was set.  Only HEAP words are"
         , "// folded (a fixnum needs no root, and a captured JS FUNCTION is not a word"
-        , "// and has nothing to root); they are written after the export returns, and"
-        , "// no allocation happens in between, so the words cannot die mid-copy."
-        , "function $boxCaps(w) {"
-        , "  var $cap = (w.cap || []);"
-        , "  var $out = [];"
-        , "  for (var $i = 0; $i < $cap.length; $i = $i + 1) {"
-        , "    var $x = $cap[$i];"
-        , "    if (typeof $x === \"number\" && ($x & 7) === " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") { $out.push($x); }"
-        , "  }"
-        , "  return $out;"
-        , "}"
+        , "// and has nothing to root)."
         , "function $boxVal(w, fl) {"
-        , "  if (typeof w === \"function\") {"
-        , "    var $cs = $boxCaps(w);"
-        , "    var $cell = Number($wasmEx.__box_lambda(BigInt($fnIdOf(w)), BigInt(typeof w.a === \"number\" ? w.a : 0), BigInt($cs.length)));"
-        , "    if ($cs.length > 0) {"
-        , "      var $mv = $wasmMem();"
-        , "      var $body = $cell - 1;"
-        , "      for (var $j = 0; $j < $cs.length; $j = $j + 1) { $mv.setInt32($body + 4 * (4 + $j), $cs[$j] | 0, true); }"
-        , "    }"
-        , "    return BigInt($cell);"
-        , "  }"
+        , "  // M1: a NUMBER is the value already — a closure's value IS its cell — so"
+        , "  // it crosses unchanged.  No cache on the function: the cell is rooted by"
+        , "  // its uses only, and a cached address outlives it (see `$mkClosure`)."
+        , "  if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], false)); }"
         , "  return BigInt(w);"
         , "}"
+        , "function $closureFn(w) {"
+        , "  // THE CELL'S CODE HALF: body word 2 is `handle + 1`, and `$fnTab` maps the"
+        , "  // handle back to the JS function the cell was built for.  `undefined` for"
+        , "  // any value that is not a closure cell, so the caller can keep its own"
+        , "  // verdict; a cell whose handle is not in the table dies HERE, with the"
+        , "  // sentence the boundary has always used (a runtime-built kind-6 closure's"
+        , "  // body 2 is `caps + 1`, not a handle)."
+        , "  var $x = Number(w);"
+        , "  if (!$isTag($x, " ++ ByteString.fromInt RtLayout.tagLambda ++ ")) { return undefined; }"
+        , "  var $h = Number($wasmEx.__unbox_lambda(BigInt($x)));"
+        , "  var $f = $fnTab[$h];"
+        , "  if (typeof $f !== \"function\") { $die(\"js: wasm boundary: a closure cell carries handle \" + $h + \", which is not in this host's table (a tag-6 cell built in wasm)\"); }"
+        , "  return $f;"
+        , "}"
         , "function $unboxVal(w) {"
-        , "  // W32 P3: THE CLOSURE COMES BACK AS A FUNCTION.  A value crossing out of"
-        , "  // wasm is a WORD, and a closure's word is the tag-6 cell `__box_lambda`"
-        , "  // (or a runtime defun) built; `$fnTab` is the table that maps its handle"
-        , "  // back to the JS function, which is what makes a partial application or a"
-        , "  // `Platform.program` continuation usable on this side again.  Every other"
-        , "  // word is itself."
+        , "  // M1: the closure comes back as the SAME WORD that went in — the cell —"
+        , "  // and `$app` resolves it to its code half on the apply.  The existence"
+        , "  // check stays HERE, at the boundary, so a cell built by wasm that names no"
+        , "  // host function still dies with the same sentence at the same moment"
+        , "  // rather than silently later."
         , "  var x = Number(w);"
-        , "  if ($isTag(x, " ++ ByteString.fromInt RtLayout.tagLambda ++ ")) {"
-        , "    var hid = Number($wasmEx.__unbox_lambda(BigInt(x)));"
-        , "    var hfn = $fnTab[hid];"
-        , "    if (typeof hfn !== \"function\") { $die(\"js: wasm boundary: a closure cell carries handle \" + hid + \", which is not in this host's table (a tag-6 cell built in wasm)\"); }"
-        , "    return hfn;"
-        , "  }"
+        , "  if ($isTag(x, " ++ ByteString.fromInt RtLayout.tagLambda ++ ")) { $closureFn(x); }"
         , "  return x;"
         , "}"
         , "function $bnd(key, args, floats) {"
