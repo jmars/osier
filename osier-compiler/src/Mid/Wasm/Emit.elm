@@ -1337,8 +1337,9 @@ heap ~7.5 MB of its ~127 MB, the tables being 53% of what they describe; that
 trade is MEASURED good: the run after this change reached the peak with the
 `midgc` ceiling never appearing).
 THE 0.6x THIS RULE DOES NOT TAKE, PRICED: the C heap's discipline is 5.1x, and
-5.1 x 1.46 MB a chain is 14.9 MiB of region — 1/14 of the module, ~2.3 MB more
-of heap than the 1/16 taken here.  NOT taken, and the reason is measured rather
+5.1 x 1.46 MB a chain is 14.9 MiB of region — 1/14 of the module at this rung,
+i.e. 1.9 MB more of the module and so ~1.2 MB LESS of the door's heap than the
+1/16 taken here.  NOT taken, and the reason is measured rather
 than argued: the door's next wall after this change is the WASM side's own
 2000-frame budget (`stackLimit`, `wasm: stack depth exceeded`, 55m46s), so the
 last 0.6x of JS-chain margin would spend heap on a seat that is no longer the
