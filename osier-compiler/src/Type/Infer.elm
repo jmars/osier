@@ -5152,10 +5152,10 @@ recursive and form ONE SCC (a sound over-grouping for the tiny corpus).
 -}
 sccOrder : List String -> (String -> List String) -> List (List String)
 sccOrder names refs =
-    sccGo names [] [] refs
+    sccGo names [] [] (Dict.fromList (List.map (\n -> ( n, refs n )) names))
 
 
-sccGo : List String -> List String -> List (List String) -> (String -> List String) -> List (List String)
+sccGo : List String -> List String -> List (List String) -> Dict String (List String) -> List (List String)
 sccGo remaining placed acc refs =
     case remaining of
         [] ->
@@ -5170,7 +5170,21 @@ sccGo remaining placed acc refs =
                     sccGo [] (placed ++ remaining) (remaining :: acc) refs
 
 
-findReady : List String -> List String -> (String -> List String) -> Maybe String
+{-| THE REFERENCE TABLE IS BUILT ONCE PER UNIT, not per probe (w760).
+
+`refs` is `refsOf`, which walks the WHOLE body expression of the function it
+names; `findReady` probes every remaining name on every placement, so the
+table used to be rebuilt O(n²) times per unit, each rebuild re-walking bodies
+— and re-walking them again for the unit's second inference. MEASURED (node
+`--cpu-prof` on this tree's own selfhost emit): 8.7% of the emit's CPU inside
+the `refs` walk, its largest single attributable term, with `List.member` in
+`collectRefsExpr` driving most of the equality time.
+
+`refsOf` is a pure function of `(self, names, groups, name)`, so hoisting it
+to one `Dict` per `sccOrder` call changes no answer: the same lists, in the
+same order, for the same names.
+-}
+findReady : List String -> List String -> Dict String (List String) -> Maybe String
 findReady remaining placed refs =
     case remaining of
         [] ->
@@ -5183,7 +5197,7 @@ findReady remaining placed refs =
             -- type (e.g. `map` used at `Char` by a String helper) would
             -- wrongly constrain its scheme.  Only genuinely mutual recursion
             -- (n -> m -> n, neither placed) still forms one SCC.
-            if List.all (\r -> r == n || List.member r placed) (refs n) then
+            if List.all (\r -> r == n || List.member r placed) (Maybe.withDefault [] (Dict.get n refs)) then
                 Just n
 
             else
