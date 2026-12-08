@@ -1312,9 +1312,15 @@ MEASURED at the js self-host door (w764, `--work /tmp/w764/door2`):
 needs 5 slots (+24 B)` — 524,248 B / 11,898 frames = **44.1 B a frame**, and
 11,898 frames is a FLOOR on the peak (the run died at it; it never reported the
 depth it would have reached).  `$frPeak` (Js/Emit's `$rtPush` census, under
-`OSIER_JS_CAPDBG=1`) is the instrument that reports the actual peak; the sizing
-below is the discipline the C heap was given (`cHeapBytes` = 5.1x its largest
-measured live set), applied to the only depth measurement there is.
+`OSIER_JS_CAPDBG=1`) is the instrument that reports the actual peak, and it has
+now been READ AT THE DOOR (w766, the same run, `--work /tmp/w766/door1`):
+**peak 33,064 frames**, reached in ONE late phase — the depth sits at 1,041
+frames for two thirds of the run (cells 70M..209M), then jumps 20x inside ~1M
+cells (cells 440M: 33,059 -> 33,067) as the emit walks the program's site table
+(`sites=` 134 -> 595, `fns=` 242 -> 812 in the same window) — so 33,064 x 44.1 B
+= **1.46 MB a chain is the REQUIREMENT**, 2.8x what the 1 MiB region's 524 KB
+half held, and the sizing below is the disposition the C heap was given
+(`cHeapBytes` = 5.1x its largest measured live set) applied to it.
 
 THE RULE TAKEN: `frameRegionBytesFor pages = max 1 MiB (pages * 4096)`, i.e. the
 region is **1/16 of the module budget**, floored at the old 1 MiB for a module
@@ -1325,9 +1331,18 @@ large one to a depth its own budget has outgrown; the emit's required depth is a
 property of the PROGRAM being compiled, and a program whose compile needs a
 bigger budget also needs a deeper frame chain.  It also makes the door's rung
 self-sizing: `OSIER_MODULE_MB=200` (3200 pages) is 12.5 MiB of frames, i.e.
-~148,900 frames a chain at 44.1 B — 12.5x the 11,898-frame floor, well inside
-the 5.1x discipline, for 11.5 MiB of the module (which costs the door's heap
-~7.5 MB of its ~127 MB, the tables being 53% of what they describe).
+~148,900 frames a chain at 44.1 B — 4.5x the MEASURED 33,064-frame peak and
+12.5x the 11,898-frame wall, for 11.5 MiB of the module (which costs the door's
+heap ~7.5 MB of its ~127 MB, the tables being 53% of what they describe; that
+trade is MEASURED good: the run after this change reached the peak with the
+`midgc` ceiling never appearing).
+THE 0.6x THIS RULE DOES NOT TAKE, PRICED: the C heap's discipline is 5.1x, and
+5.1 x 1.46 MB a chain is 14.9 MiB of region — 1/14 of the module, ~2.3 MB more
+of heap than the 1/16 taken here.  NOT taken, and the reason is measured rather
+than argued: the door's next wall after this change is the WASM side's own
+2000-frame budget (`stackLimit`, `wasm: stack depth exceeded`, 55m46s), so the
+last 0.6x of JS-chain margin would spend heap on a seat that is no longer the
+wall.  A unit that raises `stackLimit` should re-price this fraction with it.
 
 WHAT A BIGGER REGION COSTS (the geometry w764 named): `gcBase` is
 `frameBase + frameRegionBytesFor pages`, so widening the region SHIFTS every
