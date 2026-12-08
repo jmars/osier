@@ -2950,6 +2950,7 @@ shim layout =
         List.concat
             [ shimWord32 layout
             , shimClosures layout
+            , liveDumpText layout
             , shimText
             ]
 
@@ -3304,6 +3305,12 @@ shimClosures layout =
                 , "// READ ONCE: the periodic census below runs on every closure creation,"
                 , "// and a `process.env` read on that path is ~100 ns x 31M at the door."
                 , "var $capDbg = process.env.OSIER_JS_CAPDBG === '1';"
+                , "// THE LIVE-SET CENSUS'S SWITCH (LIVE-SET unit), read HERE and not in"
+                , "// `liveDumpText`'s block: the exit hook below installs at LOAD time,"
+                , "// before a later block's initializer would have run (MEASURED: with"
+                , "// the var in the later block the hook saw `undefined` and no dump"
+                , "// printed at all on a fixture whose heap never crosses a period)."
+                , "var $liveDbg = process.env.OSIER_JS_LIVEDUMP === '1';"
                 , "// ============ THE SITE HANDLE (closure-fold F2-PROPER) ============"
                 , "// A closure's HANDLE keys on THE SITE ALONE — the number"
                 , "// `stampLamSites` stamped into `$mkClosure`'s third argument — so"
@@ -3379,6 +3386,7 @@ shimClosures layout =
                 , "  var $cell = Number($wasmEx.__box_lambda(BigInt($handle), BigInt(typeof g.a === \"number\" ? g.a : 0), BigInt($n)));"
                 , "  $cellCount = $cellCount + 1;"
                 , "  if ($capDbg && ($cellCount & 1048575) === 0) { process.stderr.write($censusLine() + String.fromCharCode(10)); }"
+                , "  if ($liveDbg && ($cellCount & 65535) === 0) { $liveDump('cells=' + $cellCount); }"
                 , "  if ($n > 0) {"
                 , "    // THE VIEW IS REFETCHED AFTER THE ALLOCATION: `__box_lambda` can"
                 , "    // `memory.grow`, and a view taken before it is detached."
@@ -3401,6 +3409,16 @@ shimClosures layout =
                 , "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' sites=' + $siteCount; }"
                 , "if ($capDbg) {"
                 , "  process.on('exit', function () { process.stderr.write($censusLine() + String.fromCharCode(10)); });"
+                , "}"
+                , "// THE LIVE-SET CENSUS'S OWN EXIT SEAT (LIVE-SET unit): the midgc ceiling"
+                , "// exits through `Rt.die` -> `rawcall exit(1)` -> the host's `exit` seat,"
+                , "// so this dump IS the live set at the death.  Only installed when armed."
+                , "// THE C HEAP'S OWN LIVE SET rides the same seat (`$cCensus`), because the"
+                , "// rebalance this knob measures is a trade: 12 MiB out of `cHeapBytes` is"
+                , "// 12 MiB for the GC ceiling, and the bargain's other side is the C heap's"
+                , "// margin, which must be MEASURED at the same instant rather than assumed."
+                , "if ($liveDbg) {"
+                , "  process.on('exit', function () { $liveDump('exit'); process.stderr.write($cCensus() + String.fromCharCode(10)); });"
                 , "}"
                 ]
 
@@ -3899,6 +3917,219 @@ heapCheckText layout =
     , "    + \"; c-heap \" + ($ccur - $cbase) + \" bytes in [\" + $cbase + \",\" + $ccur + \")\""
     , "    + \"; gc region [\" + $base + \",\" + $cur + \") (\" + $where + \")\""
     , "    + String.fromCharCode(10));"
+    , "}"
+    ]
+
+
+{-| LIVE-SET unit: `OSIER_JS_LIVEDUMP=1` — THE LIVE CENSUS, ON U1's WALK.
+
+THE QUESTION IT ANSWERS.  The js self-host door's last six collects (w758,
+QBE_MIDGC_STATS) show `mark=` climbing 82k -> 680k blocks while `freed=` falls
+663k -> 66k at a CONSTANT `swept=`, i.e. a heap 95% LIVE at the death.  A live
+set that big is either a genuine working-set burst (the emit side holds the
+program it is building) or RETENTION (something holds dead cells).  `mark=`
+alone cannot tell them apart: it is a COUNT.  This census is the COMPOSITION —
+live blocks per object KIND (the header's bits 24..27, runtime-alloc.mid's
+KIND-CONTRACT: 1 string, 2 symbol, 4 cons, 6 lambda, 8 prim, 9 error, 10
+vector, 11 stream, 12 float, 13 bigint, 14 record) with their byte totals,
+plus a bounded sample of retained bodies per kind.
+
+WHERE IT LOOKS, AND WHY THAT IS THE LAST COLLECT'S VERDICT.  The LIVE/DEAD
+question is the block map's (region slot 25, glob word 45): `Rt.gcSweep` sets a
+freed block's granule byte to 2 and `Rt.gcAllocGo`'s pop sets it back to 1, so
+`[heapStart, cursor)` walked with that byte reports EXACTLY the last sweep's
+verdict — unlike the header mark bit, which the sweep CLEARS as it walks
+(`vstore(cursorW, -2, flags - 1)`), so a quiescent heap has no marked block at
+all.  The walk itself is U1's (`heapCheckText`'s ladder: header -> class ->
+size -> next), and its bounds and the block map come from the emitter's OWN
+published layout words (`Mid.Wasm.Emit`'s gc-layout segment, glob words 40+k at
+`cells + 8 + 8k`), never from a second derivation in JavaScript.
+
+WHEN IT RUNS (the seats are the closure census's): every 2^16 closure
+evaluations, and on `exit` — which the midgc ceiling DOES reach, because
+`Rt.die` exits through `rawcall exit(1)` and the host's `exit` seat is
+`process.exit` (MEASURED at the door: w756's V8 OOM fires no `exit` event, but
+w758's death does).  So the last dump of a door run is the live set AT THE
+DEATH, and the periodic lines before it are the trajectory.
+
+COST WHEN ARMED: one pass over the heap per seat (the door's heap is ~715k
+blocks, ~30 ms in JS), and the sample lines are printed only once the heap is
+at least half live — the state the question is about.  DISARMED (the default)
+the seats are one string compare and nothing else, and nothing prints.
+-}
+liveDumpText : RtLayout.ValLayout -> List String
+liveDumpText layout =
+    let
+        wb =
+            ByteString.fromInt layout.wordBytes
+
+        kindName k =
+            case k of
+                1 ->
+                    "string"
+
+                2 ->
+                    "symbol"
+
+                4 ->
+                    "cons"
+
+                6 ->
+                    "lambda"
+
+                8 ->
+                    "prim"
+
+                9 ->
+                    "error"
+
+                10 ->
+                    "vector"
+
+                11 ->
+                    "stream"
+
+                12 ->
+                    "float"
+
+                13 ->
+                    "bigint"
+
+                14 ->
+                    "record"
+
+                _ ->
+                    "k" ++ ByteString.fromInt k
+
+        kindNames =
+            ByteString.join ","
+                (List.map (\k -> jsString (kindName k)) (List.range 0 15))
+    in
+    [ "// ============ LIVE-SET: THE LIVE CENSUS ON U1's WALK (OSIER_JS_LIVEDUMP) ============"
+    , "// ARMED ONCE (`$liveDbg`, read in `shimClosures`'s block so the exit hook"
+    , "// below can see it at load time).  An unarmed run pays one compare per"
+    , "// 2^16 closures and nothing else."
+    , "var $liveKinds = [" ++ kindNames ++ "];"
+    , "// A BOUNDED C STRING: at most 24 bytes, stopped by the NUL, non-printables"
+    , "// as '?', and an address outside the memory answers the empty string.  The"
+    , "// census reads WORDS IT DID NOT WRITE, so no unbounded walk is allowed here."
+    , "function $liveStr($a) {"
+    , "  var $v = $wasmMem();"
+    , "  if (!($a > 0) || $a >= $v.byteLength) { return \"\"; }"
+    , "  var $s = \"\";"
+    , "  var $i;"
+    , "  for ($i = 0; $i < 24; $i = $i + 1) {"
+    , "    var $b = $v.getUint8($a + $i);"
+    , "    if ($b === 0) { break; }"
+    , "    $s = $s + ($b >= 32 && $b < 127 ? String.fromCharCode($b) : \"?\");"
+    , "  }"
+    , "  return $s;"
+    , "}"
+    , "// ONE RETAINED BODY, as the words that identify it per kind: a closure's"
+    , "// [desc, arity<<3, handle+1, 0] (`Mid.Js.Emit`'s `$mkClosure` body), a"
+    , "// record's names base (its LAST body word, `Rt.allocRecord`) and the first"
+    , "// two field NAMES behind it, a string's/symbol's inline bytes."
+    , "function $liveSample($off, $kind, $cnt, $g) {"
+    , "  var $w = " ++ wb ++ ";"
+    , "  var $t = 'k' + $kind + '(' + $liveKinds[$kind] + ') n=' + $cnt + ' w=[';"
+    , "  var $i;"
+    , "  for ($i = 0; $i < 4; $i = $i + 1) { $t = $t + ($i > 0 ? ' ' : '') + ($g.getInt32($off + $i * $w, true) >>> 0); }"
+    , "  $t = $t + ']';"
+    , "  if ($kind === 1 || $kind === 2) { $t = $t + ' s=\"' + $liveStr($g.getInt32($off, true)) + '\"'; }"
+    , "  if ($kind === 6) { $t = $t + ' arity=' + ($g.getInt32($off + $w, true) >> 3) + ' handle=' + ($g.getInt32($off + 2 * $w, true) - 1); }"
+    , "  if ($kind === 14 && $cnt >= 2) {"
+    , "    var $nb = $g.getInt32($off + ($cnt - 1) * $w, true);"
+    , "    $t = $t + ' names=\"' + $liveStr($g.getInt32($nb, true)) + ',' + $liveStr($g.getInt32($nb + $w, true)) + '\"';"
+    , "  }"
+    , "  return $t;"
+    , "}"
+    , "function $liveDump($where) {"
+    , "  if (!$liveDbg) { return; }"
+    , "  var $g = $wasmMem();"
+    , "  var $w = " ++ wb ++ ";"
+    , "  // THE EMITTER'S PUBLISHED LAYOUT (`Mid.Wasm.Emit`'s gc-layout segment at"
+    , "  // glob word 40, 8-byte words, base `cells + 8`): 40 base, 41 heapStart,"
+    , "  // 42 heapEnd, 43 capEnd, 44 classTab, 45 bmPtr."
+    , "  var $cells = Number($hostCells()) + 8;"
+    , "  var $region = Number($g.getBigInt64($cells + 8 * 40, true));"
+    , "  var $base = Number($g.getBigInt64($cells + 8 * 41, true));"
+    , "  var $capEnd = Number($g.getBigInt64($cells + 8 * 43, true));"
+    , "  var $bm = Number($g.getBigInt64($cells + 8 * 45, true));"
+    , "  // THE BUMP CURSOR: `Region` slot 3 (runtime.mid's layout table — the same"
+    , "  // slot `Rt.gcSweep` reads as `region->cursor`).  THE STRUCT'S `word`"
+    , "  // FIELDS ARE 8 BYTES AT EVERY VALUE WIDTH, not `layout.wordBytes`: MEASURED"
+    , "  // on a w32 artifact, slot 0 reads 331941693251 (the MIDGC magic, which"
+    , "  // cannot fit in four bytes), slot 2 reads glob word 41 and slot 3 reads the"
+    , "  // sweep's own cursor.  A 4-byte read answers 0 here and the dump is empty,"
+    , "  // which is how this stride was found."
+    , "  var $cur = Number($g.getBigInt64($region + 8 * 3, true));"
+    , "  // NO REGION, OR NO ALLOCATION YET: silent.  The driver's PARENT process (it"
+    , "  // re-execs itself with `--stack-size`) instantiates the module and never"
+    , "  // boots it, so its region word is published and its cursor is still 0 — a"
+    , "  // dump there would be a line about a heap nothing has used."
+    , "  if ($region === 0 || $cur === 0) { return; }"
+    , "  var $n = [];"
+    , "  var $b = [];"
+    , "  var $smp = [];"
+    , "  var $off = $base;"
+    , "  var $blocks = 0;"
+    , "  var $live = 0;"
+    , "  var $liveB = 0;"
+    , "  var $dead = 0;"
+    , "  var $badAt = -1;"
+    , "  if (!($base > 0) || !($cur >= $base) || !($cur <= $capEnd) || !($bm > 0)) {"
+    , "    process.stderr.write('livedump: ' + $where + ' NO LAYOUT (region=' + $region + ' base=' + $base + ' cur=' + $cur + ' capEnd=' + $capEnd + ' bm=' + $bm + ')' + String.fromCharCode(10));"
+    , "    return;"
+    , "  }"
+    , "  while ($off < $cur) {"
+    , "    // THE HEADER IS THE TWO VALUE WORDS *BELOW* THE BODY (`Rt.gcAlloc`'s"
+    , "    // `vstore(cursor, -2, hdrW)` / `vstore(cursor, -1, countW)`): flags at"
+    , "    // `off - 2w`, the allocator's count at `off - w`."
+    , "    var $hdr = $g.getInt32($off - 2 * $w, true);"
+    , "    var $cls = ($hdr >>> 2) & 4194303;"
+    , "    if ($cls < 1) { $badAt = $off; break; }"
+    , "    var $size = $cls <= 512 ? $cls * 8 * $w : (4096 + ($cls - 512) * 4096) * $w;"
+    , "    var $kind = ($hdr >>> 24) & 15;"
+    , "    // THE BLOCK MAP'S GRANULE INDEX, spelled exactly as `Rt.gcAlloc` writes"
+    , "    // it: `((off) >> 3) / VALBYTES`."
+    , "    var $state = $g.getUint8($bm + Math.floor(Math.floor(($off - $base) / 8) / $w));"
+    , "    $blocks = $blocks + 1;"
+    , "    if ($state === 1) {"
+    , "      $live = $live + 1;"
+    , "      $liveB = $liveB + $size;"
+    , "      $n[$kind] = ($n[$kind] || 0) + 1;"
+    , "      $b[$kind] = ($b[$kind] || 0) + $size;"
+    , "      if ($smp[$kind] === undefined) { $smp[$kind] = []; }"
+    , "      if ($smp[$kind].length < 2) { $smp[$kind].push($liveSample($off, $kind, $g.getInt32($off - $w, true) >>> 0, $g)); }"
+    , "    } else {"
+    , "      $dead = $dead + 1;"
+    , "    }"
+    , "    $off = $off + $size;"
+    , "  }"
+    , "  var $hist = '';"
+    , "  var $k;"
+    , "  for ($k = 0; $k < 16; $k = $k + 1) {"
+    , "    if ($n[$k] !== undefined && $n[$k] > 0) { $hist = $hist + ($hist === '' ? '' : ' ') + $liveKinds[$k] + '=' + $n[$k] + '/' + $b[$k] + 'B'; }"
+    , "  }"
+    , "  process.stderr.write('livedump: ' + $where"
+    , "    + ' blocks=' + $blocks"
+    , "    + ' heap=[' + $base + ',' + $cur + ') bytes=' + ($cur - $base)"
+    , "    + ' live=' + $live + ' liveB=' + $liveB + ' dead=' + $dead"
+    , "    + ' walkOK=' + (($off === $cur && $badAt < 0) ? 1 : 0)"
+    , "    + ($badAt < 0 ? '' : ' BADHDR@' + $badAt)"
+    , "    + ' hist: ' + $hist + String.fromCharCode(10));"
+    , "  // THE BODIES, once the heap is at least half live — the state this census"
+    , "  // exists for.  Two per kind, sixteen kinds at most.  (Captured on the walk,"
+    , "  // printed only here, so the BIAS of the capture is independent of when the"
+    , "  // printing would have been interesting.)"
+    , "  if ($live * 2 >= $blocks) {"
+    , "    for ($k = 0; $k < 16; $k = $k + 1) {"
+    , "      if ($smp[$k] !== undefined) {"
+    , "        var $j;"
+    , "        for ($j = 0; $j < $smp[$k].length; $j = $j + 1) { process.stderr.write('livedump: sample ' + $smp[$k][$j] + String.fromCharCode(10)); }"
+    , "      }"
+    , "    }"
+    , "  }"
     , "}"
     ]
 
