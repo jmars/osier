@@ -1181,16 +1181,46 @@ by w744; Mid.Wasm.Emit/Js.Emit's arms are the consumers) was
     804,992 B block.
 
 So the region's requirement is now the run's LIVE set (the never-freed blocks
-plus the buffers in flight), which is what makes 16 MiB a bound with margin
-rather than a run budget: MEASURED at the door, `live 16/817,264 B` with
+plus the buffers in flight), which is what makes a small bound a bound with
+margin rather than a run budget: MEASURED at the door, `live 16/817,264 B` with
 `reused 290/3,416,304 B` and `malloc 22/1,079,640 B`.  A program that exhausts
 it still dies on the named `osier_out_of_memory` line — the same contract
 `pinnedMaxPages` states for the whole module — and that line now carries the
 seat's census (`malloc`/`freed`/`reused`/`live`, count and bytes).
+
+THE SIZE IS NOW 4 MiB, AND THE 12 MiB IT GIVES BACK IS THE LIVE-SET UNIT'S
+REBALANCE (the cheap-lifetime plan's M-F, priced there and never taken).  The
+number that decides it is the MIDGC CEILING, not the C heap's own comfort:
+`gcLayoutFor` carves the GC region out of what is left under `pinnedMaxPages`,
+so every byte reserved here is a byte the collector cannot use, and the js
+self-host door DIED at exactly that ceiling with a ~92%-live heap (`mark=679762
+of 745889 blocks`, `liveB` 29.5 MB of a 32.1 MB swept range) — i.e. the wall
+was the heap's SIZE, not a leak.  The trigger is measured, not assumed: at that
+death the C heap's LIVE set was `live 17/817,368 B` (the census on the same
+exit seat as the live dump), so 4 MiB is 5.1x the largest measured live set and
+the 16 MiB was 20x it.  `OSIER_JS_LIVEDUMP=1` (the js lane's live census) is
+what says the ceiling died of a WORKING SET rather than retention: over 1,555
+dumps of the door, EVERY kind's live count falls back as well as rises (lambda
+2,689 -> 234,450 blocks), the peaks are FLAT across the run's four quarters
+(29.6 / 33.7 / 35.5 / 30.9 MB) and no kind ratchets up.
+
+WHAT THE REBALANCE BOUGHT, MEASURED (the same door, before -> after):
+`midgc: out of memory: heap at its ceiling of 30 MB` -> `38 MB`;
+`swept=` 32,102,304 -> 40,294,304 B; collects 1,195 -> 1,814; closure
+evaluations 53.0M -> 101.9M (1.92x further into the emit, `fns=242
+sites=134` unchanged).  Only 8.2 MB of the 12 reached the GC heap: the
+collector's OWN tables (mark stack, remembered set, block map) are sized
+against `capBytes`, so ~3.8 MB of the gain is spent before the first block.
+THE SAME WALL IS STILL THE WALL — the live set at the second death is 36.4 MB
+of a 40.3 MB swept range, so the emit's working set grows with the progress a
+bigger heap buys; what would let it finish is a bigger module pin (which
+`pinnedMaxPages` refuses to be a knob) or a streaming emitter, not this
+constant.  That is the next unit's question, recorded here because this
+constant's doc is where a reader will look.
 -}
 cHeapBytes : Int
 cHeapBytes =
-    16 * 1024 * 1024
+    4 * 1024 * 1024
 
 
 {-| GC U1: THE FRAME REGION'S SIZE, in bytes — RESERVED AND UNUSED by this unit.
