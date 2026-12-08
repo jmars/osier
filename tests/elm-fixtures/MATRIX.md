@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**664 registered checks.** Run from the repo root, the gate prints
-`PASS=664 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**668 registered checks.** Run from the repo root, the gate prints
+`PASS=668 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -635,93 +635,97 @@ fails loudly rather than letting this listing go stale.
 | 575 | `statplus` | `jsrun` | `main` | `"statplus-ok"` | — | — | `statplus.elm` |
 | 576 | `statunit` | `jsrun` | `main` | `"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok"` | — | — | `statunit.elm` |
 | 577 | `streamref` | `jsrun` | `main` | `S542` | — | — | `streamref.elm` |
-| 578 | `nested` | `jsfallback` | `main` | `7` | — | — | `nested.elm` |
-| 579 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
-| 580 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
-| 581 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
-| 582 | `a3_given_parked` | `givenrow` | `main` | `15` | — | — | `a3_given_parked.elm` |
-| 583 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
-| 584 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
-| 585 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
-| 586 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a3_given_rank2.elm` |
-| 587 | `a3_given_wildcard` | `givenreject` | — | `cannot unify a with A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
-| 588 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
-| 589 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
-| 590 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
-| 591 | `hkt_id` | `run` | `main` | `"ok"` | — | — | `hkt_id.elm` |
-| 592 | `hkt_wrap` | `run` | `main` | `"5"` | — | — | `hkt_wrap.elm` |
-| 593 | `hkt_param` | `run` | `main` | `"1:2"` | — | — | `hkt_param.elm` |
-| 594 | `hkt_flip` | `run` | `main` | `"1"` | — | — | `hkt_flip.elm` |
-| 595 | `hkt_alias` | `run` | `main` | `"1"` | — | — | `hkt_alias.elm` |
-| 596 | `hkt_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_arity.elm` |
-| 597 | `hkt_role` | `elmerr` | — | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` | — | — | `hkt_role.elm` |
-| 598 | `hkt_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_typepos.elm` |
-| 599 | `hkt_domain` | `elmerr` | — | `a type constructor variable may not take a constructor variable as an argument` | — | — | `hkt_domain.elm` |
-| 600 | `hkt_binder` | `run` | `main` | `"ok"` | — | — | `hkt_binder.elm` |
-| 601 | `hkt_binder_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_binder_arity.elm` |
-| 602 | `hkt_binder_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_binder_typepos.elm` |
-| 603 | `hkt_binder_rigid` | `elmerr` | — | `type variable f is rigid (from the signature) and cannot be unified with List` | — | — | `hkt_binder_rigid.elm` |
-| 604 | `hkt_binder_escape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `hkt_binder_escape.elm` |
-| 605 | `hkt_binder_arity2` | `run` | `main` | `"1"` | — | — | `hkt_binder_arity2.elm` |
-| 606 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
-| 607 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
-| 608 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
-| 609 | `hkt_functor_list` | `run` | `main` | `"1,2"` | — | — | `hkt_functor_list.elm` |
-| 610 | `hkt_functor_maybe` | `run` | `main` | `"7"` | — | — | `hkt_functor_maybe.elm` |
-| 611 | `hkt_functor_wrongarity` | `elmerr` | — | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` | — | — | `hkt_functor_wrongarity.elm` |
-| 612 | `hkt_functor_wrongtype` | `elmerr` | — | `cannot unify List Int with Prelude.Maybe number` | — | — | `hkt_functor_wrongtype.elm` |
-| 613 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
-| 614 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
-| 615 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
-| 616 | `hkt_partial_saturated` | `elmerr` | — | `List is a type, not a type constructor: Functor's parameter f expects Type -> Type` | — | — | `hkt_partial_saturated.elm` |
-| 617 | `hkt_partial_overapply` | `elmerr` | — | `cannot unify f with HktPartialOverapply.Const Int String` | — | — | `hkt_partial_overapply.elm` |
-| 618 | `p0_bare` | `elmerr` | — | `cannot unify a with P0Bare.Const a` | — | — | `p0_bare.elm` |
-| 619 | `p0_bare_builtin` | `elmerr` | — | `cannot unify a with List` | — | — | `p0_bare_builtin.elm` |
-| 620 | `p0_bare_undecl` | `elmerr` | — | `cannot unify a with P0BareUndecl.Foo` | — | — | `p0_bare_undecl.elm` |
-| 621 | `p0_bare_jsarray` | `elmerr` | — | `cannot unify a with P0BareJsArray.JsArray` | — | — | `p0_bare_jsarray.elm` |
-| 622 | `p0_bare_word` | `p0_bare_word` | `main` | `0` | — | — | `p0_bare_word.elm` |
-| 623 | `xmod-use` | `midrun` | `main` | `34` | — | — | `xmod-use.elm` |
-| 624 | `xmod-use-w32` | `midrun32` | `main` | `34` | — | — | `xmod-use.elm` |
-| 625 | `xmod-shadow` | `midrun` | `main` | `12` | — | — | `xmod-shadow.elm` |
-| 626 | `xmod-pass` | `midrun` | `main` | `3` | — | — | `xmod-pass.elm` |
-| 627 | `xmod-mutual` | `midrun` | `main` | `7` | — | — | `xmod-mutual.elm` |
-| 628 | `xmod-valslocal` | `midrun` | `main` | `1` | — | — | `xmod-valslocal.elm` |
-| 629 | `xmod-mismatch` | `midrefuse` | — | `needs *LinkBase.Link, got *Link` | — | — | `xmod-mismatch.elm` |
-| 630 | `xmod-private` | `midrefuse` | — | `which module Priv does not` | — | — | `xmod-snoop.elm` |
-| 631 | `xmod-mutual-byvalue` | `midrefuse` | — | `contains itself BY VALUE (A -> CycB.B -> A)` | — | — | `xmod-mneg.elm` |
-| 632 | `xmod-union-param` | `midrefuse` | — | `'U.Box b' — a struct local whose reference field sits in a union block` | — | — | `xmod-uparam.elm` |
-| 633 | `xmod-union-local` | `midrefuse` | — | `'U.Box b' — a struct local whose reference field sits in a union block` | — | — | `xmod-ulocal.elm` |
-| 634 | `xmod-dup` | `midrefuse` | — | `is exported by two modules` | — | — | `xmod-dup.elm` |
-| 635 | `xmod-unexp` | `midrefuse` | — | `which module Unex does not export` | — | — | `xmod-unexp.elm` |
-| 636 | `xmod-dotted` | `midrefuse` | — | `is dotted` | — | — | `xmod-dotted.elm` |
-| 637 | `xmod-fptr` | `midrefuse` | — | `is not a type of module` | — | — | `xmod-fptr.elm` |
-| 638 | `xmod-privsig` | `midrefuse` | — | `but module Privsig does` | — | — | `xmod-privsig.elm` |
-| 639 | `xmod-rt` | `midrun` | `main` | `741` | — | — | `xmod-rt.elm` |
-| 640 | `xmod-rt-w32` | `midrun32` | `main` | `741` | — | — | `xmod-rt.elm` |
-| 641 | `xmod-rtpriv` | `midrefuse` | — | `which module Rt does not export` | — | — | `xmod-rtpriv.elm` |
-| 642 | `enumconst` | `midrun` | `main` | `1801` | — | — | `enumconst.elm` |
-| 643 | `xmod-enum` | `midrun` | `main` | `453` | — | — | `xmod-enum.elm` |
-| 644 | `enum-noconst` | `midrefuse` | — | `enum 'RootKind' has no constant 'pt'` | — | — | `enum-noconst.elm` |
-| 645 | `xmod-rtext` | `midrun` | `main` | `909` | — | — | `xmod-rtext.elm` |
-| 646 | `widthsel` | `midrun` | `main` | `8` | — | — | `widthsel.elm` |
-| 647 | `widthsel-w32` | `midrun32` | `main` | `4` | — | — | `widthsel.elm` |
-| 648 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
-| 649 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
-| 650 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
-| 651 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
-| 652 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
-| 653 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
-| 654 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
-| 655 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
-| 656 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
-| 657 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
-| 658 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
-| 659 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
-| 660 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
-| 661 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
-| 662 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
-| 663 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
-| 664 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
+| 578 | `taskpure` | `jsrun` | `main` | `42` | — | — | `taskpure.elm` |
+| 579 | `taskseq` | `jsrun` | `main` | `6` | — | — | `taskseq.elm` |
+| 580 | `execenv` | `jsrun` | `main` | `"hello\|1\|/tmp"` | — | — | `execenv.elm` |
+| 581 | `taskattempt` | `jsrun` | `main` | `"boom"` | — | — | `taskattempt.elm` |
+| 582 | `nested` | `jsfallback` | `main` | `7` | — | — | `nested.elm` |
+| 583 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
+| 584 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
+| 585 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
+| 586 | `a3_given_parked` | `givenrow` | `main` | `15` | — | — | `a3_given_parked.elm` |
+| 587 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
+| 588 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
+| 589 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
+| 590 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a3_given_rank2.elm` |
+| 591 | `a3_given_wildcard` | `givenreject` | — | `cannot unify a with A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
+| 592 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
+| 593 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
+| 594 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
+| 595 | `hkt_id` | `run` | `main` | `"ok"` | — | — | `hkt_id.elm` |
+| 596 | `hkt_wrap` | `run` | `main` | `"5"` | — | — | `hkt_wrap.elm` |
+| 597 | `hkt_param` | `run` | `main` | `"1:2"` | — | — | `hkt_param.elm` |
+| 598 | `hkt_flip` | `run` | `main` | `"1"` | — | — | `hkt_flip.elm` |
+| 599 | `hkt_alias` | `run` | `main` | `"1"` | — | — | `hkt_alias.elm` |
+| 600 | `hkt_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_arity.elm` |
+| 601 | `hkt_role` | `elmerr` | — | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` | — | — | `hkt_role.elm` |
+| 602 | `hkt_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_typepos.elm` |
+| 603 | `hkt_domain` | `elmerr` | — | `a type constructor variable may not take a constructor variable as an argument` | — | — | `hkt_domain.elm` |
+| 604 | `hkt_binder` | `run` | `main` | `"ok"` | — | — | `hkt_binder.elm` |
+| 605 | `hkt_binder_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_binder_arity.elm` |
+| 606 | `hkt_binder_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_binder_typepos.elm` |
+| 607 | `hkt_binder_rigid` | `elmerr` | — | `type variable f is rigid (from the signature) and cannot be unified with List` | — | — | `hkt_binder_rigid.elm` |
+| 608 | `hkt_binder_escape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `hkt_binder_escape.elm` |
+| 609 | `hkt_binder_arity2` | `run` | `main` | `"1"` | — | — | `hkt_binder_arity2.elm` |
+| 610 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
+| 611 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
+| 612 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
+| 613 | `hkt_functor_list` | `run` | `main` | `"1,2"` | — | — | `hkt_functor_list.elm` |
+| 614 | `hkt_functor_maybe` | `run` | `main` | `"7"` | — | — | `hkt_functor_maybe.elm` |
+| 615 | `hkt_functor_wrongarity` | `elmerr` | — | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` | — | — | `hkt_functor_wrongarity.elm` |
+| 616 | `hkt_functor_wrongtype` | `elmerr` | — | `cannot unify List Int with Prelude.Maybe number` | — | — | `hkt_functor_wrongtype.elm` |
+| 617 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
+| 618 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
+| 619 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
+| 620 | `hkt_partial_saturated` | `elmerr` | — | `List is a type, not a type constructor: Functor's parameter f expects Type -> Type` | — | — | `hkt_partial_saturated.elm` |
+| 621 | `hkt_partial_overapply` | `elmerr` | — | `cannot unify f with HktPartialOverapply.Const Int String` | — | — | `hkt_partial_overapply.elm` |
+| 622 | `p0_bare` | `elmerr` | — | `cannot unify a with P0Bare.Const a` | — | — | `p0_bare.elm` |
+| 623 | `p0_bare_builtin` | `elmerr` | — | `cannot unify a with List` | — | — | `p0_bare_builtin.elm` |
+| 624 | `p0_bare_undecl` | `elmerr` | — | `cannot unify a with P0BareUndecl.Foo` | — | — | `p0_bare_undecl.elm` |
+| 625 | `p0_bare_jsarray` | `elmerr` | — | `cannot unify a with P0BareJsArray.JsArray` | — | — | `p0_bare_jsarray.elm` |
+| 626 | `p0_bare_word` | `p0_bare_word` | `main` | `0` | — | — | `p0_bare_word.elm` |
+| 627 | `xmod-use` | `midrun` | `main` | `34` | — | — | `xmod-use.elm` |
+| 628 | `xmod-use-w32` | `midrun32` | `main` | `34` | — | — | `xmod-use.elm` |
+| 629 | `xmod-shadow` | `midrun` | `main` | `12` | — | — | `xmod-shadow.elm` |
+| 630 | `xmod-pass` | `midrun` | `main` | `3` | — | — | `xmod-pass.elm` |
+| 631 | `xmod-mutual` | `midrun` | `main` | `7` | — | — | `xmod-mutual.elm` |
+| 632 | `xmod-valslocal` | `midrun` | `main` | `1` | — | — | `xmod-valslocal.elm` |
+| 633 | `xmod-mismatch` | `midrefuse` | — | `needs *LinkBase.Link, got *Link` | — | — | `xmod-mismatch.elm` |
+| 634 | `xmod-private` | `midrefuse` | — | `which module Priv does not` | — | — | `xmod-snoop.elm` |
+| 635 | `xmod-mutual-byvalue` | `midrefuse` | — | `contains itself BY VALUE (A -> CycB.B -> A)` | — | — | `xmod-mneg.elm` |
+| 636 | `xmod-union-param` | `midrefuse` | — | `'U.Box b' — a struct local whose reference field sits in a union block` | — | — | `xmod-uparam.elm` |
+| 637 | `xmod-union-local` | `midrefuse` | — | `'U.Box b' — a struct local whose reference field sits in a union block` | — | — | `xmod-ulocal.elm` |
+| 638 | `xmod-dup` | `midrefuse` | — | `is exported by two modules` | — | — | `xmod-dup.elm` |
+| 639 | `xmod-unexp` | `midrefuse` | — | `which module Unex does not export` | — | — | `xmod-unexp.elm` |
+| 640 | `xmod-dotted` | `midrefuse` | — | `is dotted` | — | — | `xmod-dotted.elm` |
+| 641 | `xmod-fptr` | `midrefuse` | — | `is not a type of module` | — | — | `xmod-fptr.elm` |
+| 642 | `xmod-privsig` | `midrefuse` | — | `but module Privsig does` | — | — | `xmod-privsig.elm` |
+| 643 | `xmod-rt` | `midrun` | `main` | `741` | — | — | `xmod-rt.elm` |
+| 644 | `xmod-rt-w32` | `midrun32` | `main` | `741` | — | — | `xmod-rt.elm` |
+| 645 | `xmod-rtpriv` | `midrefuse` | — | `which module Rt does not export` | — | — | `xmod-rtpriv.elm` |
+| 646 | `enumconst` | `midrun` | `main` | `1801` | — | — | `enumconst.elm` |
+| 647 | `xmod-enum` | `midrun` | `main` | `453` | — | — | `xmod-enum.elm` |
+| 648 | `enum-noconst` | `midrefuse` | — | `enum 'RootKind' has no constant 'pt'` | — | — | `enum-noconst.elm` |
+| 649 | `xmod-rtext` | `midrun` | `main` | `909` | — | — | `xmod-rtext.elm` |
+| 650 | `widthsel` | `midrun` | `main` | `8` | — | — | `widthsel.elm` |
+| 651 | `widthsel-w32` | `midrun32` | `main` | `4` | — | — | `widthsel.elm` |
+| 652 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
+| 653 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
+| 654 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
+| 655 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
+| 656 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
+| 657 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
+| 658 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
+| 659 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
+| 660 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
+| 661 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
+| 662 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
+| 663 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
+| 664 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
+| 665 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
+| 666 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
+| 667 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
+| 668 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 664 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 668 checks.

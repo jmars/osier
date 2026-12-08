@@ -66,8 +66,9 @@ module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, closureMode
 --     backend does not implement (the mid half of it is wasm's — see THE
 --     RUNTIME IS WASM'S below);
 --   * a destructuring `Let`'s failure path beyond the loud throw,
---     a prim `Mid.Rt.impls` does not name, a prim with neither a wasm seat nor a
---     JS seat (the "declared but not ported" rows of `primTable`), and a
+--     a prim `Mid.Rt.impls` does not name, a prim with no served seat (the
+--     exec-host unit served the LAST one, `exec-plan`, so every declared prim
+--     is a boundary call and this refusal is the mis-named-prim case only), and a
 --     non-0-arity entry.  (`StreamRef` LEFT this list when its seat was ported:
 --     it is the native lowering, `value (symbol name)`, and a stream needs no
 --     effect loop — see the arm below and `docs/js-backend.md` frontier (c).)
@@ -91,8 +92,9 @@ module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, closureMode
 -- WHAT IS STILL HERE (W6b's census).  The owner's rule — "no JS copies of the
 -- runtime" — now holds for the whole prim surface: W6b DELETED the JS
 -- transcription behind every primTable row whose prim `Mid.WasmModule`'s
--- `servedPrims` serves (73 of the 74 in `Mid.Rt.impls`; `exec-plan` is refused
--- by name there, with its 23 imports listed).  What this file still emits is the
+-- `servedPrims` serves, and the exec-host unit served the LAST one
+-- (`exec-plan`), so every prim `Mid.Rt.impls` declares is a boundary call and
+-- there is no `primTable`-style fallback left.  What this file still emits is the
 -- VALUE MODEL and the boundary mechanics, and neither is a runtime rule:
 --
 --   * the tagged-object constructors, accessors and encoder (`$NIL`/`$mkstr`/
@@ -191,10 +193,10 @@ served prim AND (W3) a user `.mid` module's defun the front end names — so the
 membership test below is the one rule that decides "boundary call", whichever
 half of the mid side the key lives in.
 
-W6: a row is `(arity, Rt key)` — the arity from `Mid.Rt.impls` — and a prim NOT
-in this table falls back to its JS seat (`emitPrimShim`).  The table is the set
-the wasm emitter can PROVE; `Mid.WasmModule.servedSeats` carries the measurement
-of what is still missing and why.
+W6: a row is `(arity, Rt key)` — the arity from `Mid.Rt.impls`.  Every prim the
+runtime declares is a row since the exec-host unit served `exec-plan` (the last
+one off `Mid.WasmModule.servedPrims`), so a prim missing from this table is a
+mis-named prim and is refused by name rather than falling back to a JS seat.
 -}
 type alias WasmBridge =
     { b64 : String
@@ -2571,10 +2573,10 @@ bndCall key argsText shapesText =
         ++ ")"
 
 
-{-| A prim: a BOUNDARY CALL when this compile's wasm module serves its seat,
-otherwise its JS seat (`emitPrimShim`) — W2's subset rule, which W6 could only
-narrow, not close: see `servedSeats` in `Mid.WasmModule` for the measured reason
-the remaining seats are still JS.  The arity is the runtime's either way, so a
+{-| A prim: a BOUNDARY CALL when this compile's wasm module serves its seat.
+EVERY prim `Mid.Rt.impls` declares is a served seat since the `exec-plan`
+(exec-host) unit, so the `Nothing` arm is the mis-named-prim case only — a
+front-end bug, refused rather than guessed.  The arity is the runtime's, so a
 wrong-arity tree reports arity rather than being mistaken for an unknown prim.
 -}
 emitPrim : Ctx -> String -> List Exp -> Result String String
@@ -2595,7 +2597,13 @@ emitPrim arities prim args =
                 Result.map (\( a, f ) -> bndCall key a f) (emitBndArgs arities args)
 
         Nothing ->
-            emitPrimShim arities prim args
+            Err
+                ("js: PrimApp '"
+                    ++ prim
+                    ++ "' is not a prim this compile serves, and it is not one the runtime "
+                    ++ "declares either (Mid.Rt.impls) — a mis-named prim is a front-end bug, "
+                    ++ "refused rather than guessed"
+                )
 
 
 {-| A prim the wasm module serves: its arity (the runtime's, from the bridge's
@@ -2604,67 +2612,6 @@ seat table) and the mid key the boundary calls.
 servedSeat : Ctx -> String -> Maybe ( Int, String )
 servedSeat ctx prim =
     Dict.get prim ctx.bridge.seats
-
-
-emitPrimShim : Ctx -> String -> List Exp -> Result String String
-emitPrimShim arities prim args =
-    case primSeat prim of
-        Nothing ->
-            Err
-                ("js: PrimApp '"
-                    ++ prim
-                    ++ "' is not a prim the runtime declares (Mid.Rt.impls) — "
-                    ++ "a mis-named prim is a front-end bug, refused rather than guessed"
-                )
-
-        Just arity ->
-            if arity /= List.length args then
-                Err
-                    ("js: PrimApp '"
-                        ++ prim
-                        ++ "' takes "
-                        ++ ByteString.fromInt arity
-                        ++ " args, the tree has "
-                        ++ ByteString.fromInt (List.length args)
-                    )
-
-            else
-                Err
-                    ("js: the prim '"
-                        ++ prim
-                        ++ "' is declared by the runtime (Mid.Rt.impls) but is NOT served by this compile's wasm module "
-                        ++ "(Mid.WasmModule.servedSeats) and has no JS seat any more (W6b deleted the last transcriptions)"
-                    )
-
-
-{-| The prims with NO route in this compile: `Mid.Rt.impls` declares them and
-`Mid.WasmModule.servedPrims` does not serve them, so there is nothing to emit —
-the row carries the runtime's arity so the refusal can name the SEAT rather than
-the tree (W6b: this table used to also carry `(shim function, ported)`; every
-ported row's prim is served now, `exec-plan` is the only row left, and its JS
-seat is gone with the rest).
--}
-primSeat : String -> Maybe Int
-primSeat prim =
-    Dict.get prim primTable
-
-
-primTable : Dict String Int
-primTable =
-    Dict.fromList
-        [ -- DECLARED, NOT SERVED: `exec-plan`'s closure needs a PROCESS-SPAWNING
-          -- host (`fork`/`execvp`/`pipe`/`waitpid`/`dup`/`dup2`/`mkstemp`/
-          -- `unlink`/`kill`/`lseek`/`_exit` plus `openat`/`read`/`close`/
-          -- `chdir`/`getenv`/`getcwd`/`rt_glob_addr` — 23 imports in all, the
-          -- full set in `Mid.WasmModule`'s note), so `servedPrims` refuses it BY
-          -- NAME and a program that calls it is refused here, by name.
-          ( "exec-plan", 1 )
-        ]
-
-
-
-
-
 
 
 -- ============================ LITERALS ============================

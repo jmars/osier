@@ -304,8 +304,7 @@ requires a callable` — MEASURED on the first cut of this list (`open` ->
 `openat`, `intern`/`value` -> `rt_glob_addr`).  W7c is the unit that GREW that
 table (libm, `openat`/`read`/`close`/`__errno_location`, `chdir`/`getcwd`/
 `getenv`/`setenv`, `rt_glob_addr`, and the directory seats `opendir`/`readdir`/
-`closedir`/`fnmatch`), so the second class below is now empty except for
-`exec-plan`.
+`closedir`/`fnmatch`), so the second class below is now empty.
 
 THE EXCLUDED SEATS, by the answer that excluded them (W7b's re-probe re-ran
 this for all 74 prims AFTER the emitter gained its `WithRoots` arm: every one of
@@ -327,11 +326,15 @@ them now LOWERS, so the "does not lower" class is empty):
     `closedir`/`fnmatch`/`rt_glob_addr`), the whole float kernel
     `sqrt`/`log`/`logBase`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`/
     `round`/`floor`/`ceiling` (libm: `sqrt`, `log`, `sin`, … `floor`, `ceil`),
-    and `exec-plan`.  All of them are on the list above except `exec-plan`,
-    whose import set is a PROCESS-SPAWNING host (`fork`/`execvp`/`pipe`/
+    and `exec-plan`.  All of them are on the list above.  `exec-plan` was the
+    LAST one: its import set is a PROCESS-SPAWNING host (`fork`/`execvp`/`pipe`/
     `waitpid`/`dup`/`dup2`/`mkstemp`/`unlink`/`kill`/`lseek`/`_exit`, 23 seats
-    in all) rather than a libc leaf — it is refused BY NAME and is the
-    remaining effect-host work.
+    in all), and W8f built that host — `fork` is INTERCEPTED into
+    `__osier_spawn` and every other seat is in `$wasmEnv` — so the rule that
+    kept it off the list no longer binds.  Its entry in the list records the
+    measured verdicts (`handoff-js-selfhost-result` obs 44: twelve LINK, three
+    print their pins, the pipeline/redirect ones refuse at a NAMED run-time
+    seat).
 
 Those two classes are the W7b boundary, and each one is a host-side or GC-side
 gap, not an emitter gap — the emitter lowers every seat above.  W7b CLOSED the
@@ -339,7 +342,7 @@ third class: `WithRoots` used to stop `cons`, `@p`, `shen.str->bytes`,
 `recToChain`, `glob` and `exec-plan`, and it is now the documented no-op the QBE
 lane makes it (`Mid.Wasm.Emit`'s arm), which is what puts the first four on the
 list above; `glob`/`exec-plan` stayed off it on their imports alone, and W7c's
-host table is what puts `glob` on.
+host table is what puts `glob` on, W8f's exec seam what puts `exec-plan` on.
 
 A FOURTH BOUND, MEASURED AFTER THE LIST ABOVE WAS FIXED, and NOT one this list
 can answer: the wasm2js FALLBACK path (`OSIER_NO_WASM=1`, tools/wasm/
@@ -509,14 +512,26 @@ servedPrims =
     -- `d_name` is at +19 (the offset the runtime reads), fnmatch's 0/1 — and the
     -- matcher is the flags==0 POSIX subset (`*`, `?`, `[...]`, `\`).
     , "glob"
-    -- NOT HERE: `exec-plan`.  Its closure imports `fork`/`execvp`/`pipe`/
-    -- `waitpid`/`dup`/`dup2`/`mkstemp`/`unlink`/`kill`/`lseek`/`_exit` plus
-    -- `openat`/`read`/`close`/`chdir`/`getenv`/`getcwd`/`rt_glob_addr` — 23
-    -- seats, i.e. a PROCESS-SPAWNING host (fds inherited across fork, pipes,
-    -- wait status words).  The brief's rule is "only if the import set stays
-    -- small, else refuse by name", and it does not: serving it would turn every
-    -- program that merely CALLS `exec-plan` into a link error where it has a
-    -- working JS seat today.  It stays the remaining effect-host work, named.
+    -- THE EFFECT HOST'S PROCESS SEAT: `exec-plan` — the worker driver's prim,
+    -- so it is what every `Platform.worker` program reaches.  It was the LAST
+    -- seat off this list and it came off on the SAME rule as every group above,
+    -- not by relaxing it: its closure's 23 imports are ALL host seats now.
+    -- `fork` is not an import at all any more (`Mid.Wasm.Emit` INTERCEPTS it
+    -- into `__osier_spawn`, so the child is a real process the host reaps), and
+    -- the rest are W8f's exec seam in `Mid.Js.Emit`'s `$wasmEnv`: `pipe` (a
+    -- temp file the child inherits, the ends named in the caller's 8-byte
+    -- `*HostPipe`), `waitpid` (the parent's poll loop, the status word read from
+    -- `/proc/<pid>/stat`), `mkstemp`/`unlink` (the body-write temp file),
+    -- `dup2`/`execvp`/`_exit` (the forked child's own steps — REFUSED BY NAME,
+    -- because the intercept means they never run; reaching one is a bug and
+    -- must be loud), `dup`/`kill`/`lseek` (the process/seek seats no served path
+    -- reaches), plus the W7c file/cwd/env group (`openat`/`read`/`close`/
+    -- `chdir`/`getenv`/`getcwd`/`rt_glob_addr`).  MEASURED, all twelve
+    -- `Platform.worker` fixtures LINK; the three whose plan the seam hosts
+    -- exactly (taskpure, taskseq, execenv) print their native pins byte for
+    -- byte, and the pipeline/redirect ones refuse at the host's NAMED run-time
+    -- seat instead of at compile time (docs/js-backend.md frontier (c)).
+    , "exec-plan"
     ]
 
 

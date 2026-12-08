@@ -3496,18 +3496,46 @@ runmid streamref main "$(read_expected streamref)"
 #     this block, so the resolution loop cannot see them: they join the set in the
 #     unit that moves this block (or re-registers) — the sweep's business, not a
 #     hand edit here;
-#   * the 12 StreamRef rows (readfile taskattempt taskpure taskseq execpipe
-#     execenv execglob execmal execsubchain execchain execbig execnofile): the
-#     `StreamRef` SEAT ITSELF IS PORTED (the unit that added `streamref` above):
-#     `stdin`/`stdout` lower as `value (symbol name)` in this half too, and the
-#     reach walk seeds that seat.  These twelve are still not registered because
-#     every one is a `Platform.worker` program, and THE WORKER'S DRIVER is the
-#     next seat: `Rt.exec-plan` is declared but not served, so they now refuse at
-#     `js: the prim 'exec-plan' is declared by the runtime (Mid.Rt.impls) but is
-#     NOT served by this compile's wasm module` — MEASURED on taskpure and
-#     readfile after the StreamRef port.  NOT A STREAM PROBLEM: a plain `main`
-#     consumes both streams (that is what `streamref` does); the worker shape is
-#     what needs the exec seat;
+#   * THE TWELVE `Platform.worker` ROWS (readfile taskattempt taskpure taskseq
+#     execpipe execenv execglob execmal execsubchain execchain execbig
+#     execnofile) — the LAST class off this list, and now FOUR OF THEM ARE IN
+#     IT: `taskpure` (42), `taskseq` (6), `execenv` ("hello|1|/tmp") and
+#     `taskattempt` ("boom") are registered above, each MEASURED at
+#     `OSIER_BACKEND=js QBE_WORDWIDTH=32` (compile rc 0, `node <artifact>` from
+#     $ROOT printing its own expected/ pin byte for byte, three runs each).  The
+#     seat that unblocked them is the worker's DRIVER: `Rt.exec-plan` is SERVED
+#     now (the exec-host unit), because W8f's process host already provided every
+#     import its closure names — `fork` is intercepted into `__osier_spawn`, so
+#     the child is real.  NOT A STREAM PROBLEM on any of the twelve: a plain
+#     `main` consumes both streams (that is what `streamref` does).
+#     THE OTHER EIGHT, each with the verdict the same measurement returned:
+#       - execpipe execchain execsubchain execbig execnofile: COMPILE and then
+#         REFUSE at the host's NAMED run-time seat — `wasm: the effect loop
+#         reached a seat this emitter does not host yet (W8f): … [seat:
+#         __osier_spawn]`, rc 1.  Their plans are a PIPELINE, a SUBshell or a
+#         REDIRECT, which the synchronous prim runner forks with its own dup2
+#         wiring; the exec seam hosts the single-command leaf only.  A refusal
+#         row of their own is what this arm should grow when it grows a kind for
+#         "refused BY NAME" (today it has `jsrun` = stdout must equal the pin,
+#         so a compile-then-refuse fixture has nowhere to sit);
+#       - execglob: RUNS TO COMPLETION and DIVERGES — the `.`/`..` dirents are
+#         missing from every listing (`"…/?|."` where the native pin is
+#         `"…/?|.,.."`), so the host's `readdir` seat is the gap, not exec;
+#       - execmal: the malformed-plan HALT is lost — rc 1 with NOTHING on either
+#         stream where the native lane prints `qbe-rt: qbe-rt: halt (a Mid prim
+#         reached its halt arm)`.  Cause, MEASURED: the decode's halt arm is a
+#         `rawcall rt_halt`, which the NATIVE lane retargets to `Rt.halt` (which
+#         writes the sentence to fd 2 first) and the js host's seat answers
+#         `process.exit(1)` with no write (a traced `fs.writeSync` sees no call
+#         at all).  That is a HOST-SEAT gap reachable by every halt arm on this
+#         lane (registry/literals/float too), NOT an exec-plan one — its own
+#         unit's;
+#       - readfile: BOTH STREAMS MATCH the native pin, but the pin is the 2>&1
+#         COMBINATION (`runtime: cannot open file for read-file-as-string` on
+#         stderr, then stdout) and this arm compares stdout only, so the row
+#         cannot be registered without a kind that compares both.  Measured, not
+#         guessed: stdout `"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok"`,
+#         stderr the one diagnostic line;
 #   * the 3 int-literal refusals (arraybasic arraystress bitwise) — MEASURED and
 #     NOT the i32 band any more: the fixture spells 4294967295, outside
 #     [-2^31, 2^31), which the 4-byte word cannot represent at all;
@@ -3594,6 +3622,10 @@ nowunit main
 statplus main
 statunit main
 streamref main
+taskpure main
+taskseq main
+execenv main
+taskattempt main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROW (U4b, a canary since 2026-12-06) ===
