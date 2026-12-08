@@ -83,17 +83,36 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   the callee's cell — each arm now stores the answer in a fresh cell and returns that. The boot also
   reads the model back OUT of the destination cell (`Rt.main`'s `vecload(modelslot, 0)`); printing
   the cell address printed an untagged word as a number (MEASURED: `9269`).
-  (c) 12 StreamRef rows: the JS half still REFUSES `StreamRef` BY NAME with the code-11 `[fd, flags]`
-  shape spelled in the message, and the reason is now MEASURED to be TWO seats rather than one.
-  (i) A stream value is looked up through the runtime's values table, which `Rt.boot` installs —
-  and `Rt.main` is the only caller of `Rt.boot`, while the wasm side's boot is `__boot`, so on this
-  lane the table (and the three std streams in it) is never built. (ii) Every one of the twelve is a
-  `Platform.worker` program, and `Platform.worker` is `Runtime.worker`, the ELM-side SYNCHRONOUS
-  driver: its `drive`/`runTask` emits the `exec-plan` prim, which this lane refuses BY NAME (the
-  23-import process-spawning host in `Mid.WasmModule`). Porting the `StreamRef` arm alone (one line:
-  the native lowering is `Symbol varName; Prim "value"`) gets PAST that refusal and then refuses at
-  `exec-plan` — MEASURED on `taskpure`. So the twelve need the worker/sync boot and `exec-plan`'s
-  synchronous runner, which is a unit of its own, not an effect-loop arm.
+  (c) 12 StreamRef rows: THE `StreamRef` SEAT IS PORTED (2026-12-07, the
+  STREAMREF unit); what still blocks the twelve is the WORKER SHAPE, not the
+  stream. `stdin`/`stdout` are not prims — `Mid.FromAst` rewrites the names to
+  `StreamRef`s and both backends lower one the same way, `value (symbol name)`,
+  the runtime's lookup in the values table `Rt.boot` installs. Two facts that
+  the old refusal had WRONG, both MEASURED: (i) the values table IS built on
+  this lane — `__boot` runs `Rt.boot(mknil)` (the js-argv unit), so the
+  `*stinput*`/`*stoutput*` rows and their code-11 `[fd, flags]` cells exist
+  before any program code runs; (ii) a stream needs NO effect loop to be
+  CONSUMED — `read-byte`/`write-byte`/`open`/`close` are ordinary served prims,
+  so a plain `main : Int` reads and writes both streams (`streamref`: 'S' to
+  `stdout`, hello.txt read as a 4-byte-chunk stream, sum 542 — native w64
+  `S542`, js/w32 `S542`). The one thing the port DID need was a reach edge: a
+  `StreamRef` is a call (`Mid.WasmModule.edges`), and without it the emitted
+  boundary call named a seat the compile had not emitted. The twelve fixtures
+  still refuse, now at the next seat: every one is a `Platform.worker` program,
+  and `Rt.exec-plan` — the worker driver's prim — is declared but not served
+  (`js: the prim 'exec-plan' is declared by the runtime (Mid.Rt.impls) but is
+  NOT served by this compile's wasm module`, MEASURED on taskpure and readfile).
+  That refusal is now STALE AS A REASON though its effect stands: W8f's exec
+  seam DOES provide the seats (`fork` is intercepted to `__osier_spawn`, the
+  pipes are files, waitpid/exit status via `/proc`), and a MEASURED experiment
+  (this unit's scratch tree, `"exec-plan"` added to `servedPrims`) makes
+  taskpure (42), taskseq (6) and execenv (`"hello|1|/tmp"`) match their pins
+  byte for byte while the pipeline/redirect rows (execpipe execsubchain
+  execchain execbig execnofile) compile and then refuse at the host's NAMED
+  runtime seat (`the forked child's own stdio … [seat: __osier_spawn]`). Serving
+  it is therefore a real unit with its own edge list, NOT a stream seat and not
+  a one-line widening: it moves the twelve from a compile-time refusal to a run
+  one for the five that still cannot run.
   (d) the 3 int-literal refusals (arraybasic arraystress bitwise) are NOT the i32 band any more: the
   fixture spells `4294967295`, outside `[-2^31, 2^31)`, i.e. an Int the 4-byte word cannot represent
   at all — refused by name and correctly so. `fdstream` compiles and runs and dies in the host's
@@ -195,8 +214,8 @@ the entry key is read from each fixture's own `module` line, never hand-copied).
 registration are excluded by their own shape, not by preference: `w32vunit` is a `runmid` row whose
 group also carries `W32VUnitMid.mid` (a single-fixture door refuses `unknown name: W32VUnitMid.el` —
 MEASURED), and the four `sh64*` rows pin the 64-bit shift shims rather than the word boundary. A
-door the lane REFUSES BY NAME is reported REFUSED, not FAILED (StreamRef and exec-plan are the two
-known ones, frontier (c)/(d) above). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
+door the lane REFUSES BY NAME is reported REFUSED, not FAILED (exec-plan is the one stream-adjacent
+one left — frontier (c)/(d) above; `StreamRef` itself is ported). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
 pin, 3 a lane wall (the emit refused, or every selected door stopped on one of the lane's own
 sentences — today the wasm half's 2000-frame non-tail budget), 2 tooling. `--wall` pins the two things
 that HOLD — W1 the emit completes, W2 an artifact is handed its argv AND reads its environment — and
@@ -443,8 +462,8 @@ store) + `handoff-jsbackend-wordport-plan` (REV 3, the J1–J7 plan) + `handoff-
 #929 (wave 1 landing), #992/#993 (the per-landing protocol), #952 (the wasm safepoint coupling),
 #1007 (--js-only retired, superseded by the row filter), #1026 (TestMain integrity), #1029
 (F12 review + the --only loss). Sweep oracle: the 180-row no-arg natrun set through the js/wasm
-arm; final state 154 MATCH / 26 REFUSE / 0 DIVERGE (the 26 refusals are named: StreamRef, staging
-type errors, exec-redirect plans). Lane docs of record: this file + `handoff-jsbackend-v2w1-ctx`
+arm; final state 154 MATCH / 26 REFUSE / 0 DIVERGE (the 26 refusals are named: staging
+type errors, exec-redirect plans; `StreamRef` left that list when its seat was ported). Lane docs of record: this file + `handoff-jsbackend-v2w1-ctx`
 (wave 1's brief, the wave 2 material) + `handoff-jsbackend-v2w1-result` (wave 1's full record).
 
 ## Perf vs native (measured 2026-11-28, tools/bench/osier-bench-js.sh, median of 3, arms alternated, host load 2.09/32 cores — a shared box, so treat ratios as indicative)
