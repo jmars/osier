@@ -127,6 +127,11 @@ type alias Doors =
     { entry : String
     , backend : String
     , wordWidth : Int
+    , -- THE js/wasm ARTIFACT'S MEMORY BUDGET, in MiB (run.js's
+      -- `qbeModuleMb`; `Mid.Wasm.Emit.pinnedMaxPages`'s doc has the why).
+      -- 64 is the emitter's own default, and `doorsForKnobs` refuses a value
+      -- that is not a positive integer instead of resolving it to 64.
+      moduleMb : Int
     , typeCtlLit : Bool
     , applyCensus : Bool
     , flags : QbeModule.Flags
@@ -952,7 +957,7 @@ renderJob doors entryKey rt corpus ( job, elmGroup ) midResult =
             -- caused it, while the QBE lane's `err ` payload IS the artifact
             -- convention the corpus and the compile_error rows read.
             if doors.backend == "js" then
-                case WasmModule.compileEntry rt doors.wordWidth corpus elmGroup midTexts entryKey doors.typeCtlLit of
+                case WasmModule.compileEntry rt doors.wordWidth doors.moduleMb corpus elmGroup midTexts entryKey doors.typeCtlLit of
                     Ok js ->
                         js
 
@@ -1604,6 +1609,7 @@ envNames =
     , "QBE_MIDGC"
     , "QBE_MIDDRIVER"
     , "OSIER_WORD32_PROBE"
+    , "OSIER_MODULE_MB"
     ]
 
 
@@ -1738,32 +1744,51 @@ doorsForKnobs override env =
 
         widthRaw =
             knob "QBE_WORDWIDTH" env
+
+        -- `OSIER_MODULE_MB` — the js/wasm artifact's memory budget, run.js's
+        -- own knob and its own default.  It is read in the SAME place as the
+        -- width because it changes the ARTIFACT's shape (the module's declared
+        -- memory maximum + the GC layout carved out of it), so it belongs to
+        -- the flags a compile is valid under, not to a diagnostic.
+        moduleMbRaw =
+            knob "OSIER_MODULE_MB" env
+
+        moduleMb =
+            if moduleMbRaw == "" then
+                Just 64
+
+            else
+                String.toInt moduleMbRaw
     in
-    if backend /= "qbe" && backend /= "js" then
+    if moduleMb == Nothing || Maybe.withDefault 0 moduleMb < 1 then
+        Err ("OSIER_MODULE_MB='" ++ moduleMbRaw ++ "' is not a memory budget in MiB (expected a positive integer)")
+
+    else if backend /= "qbe" && backend /= "js" then
         Err ("OSIER_BACKEND='" ++ backend ++ "' is not a backend (expected 'qbe' or 'js')")
 
     else if knob "OSIER_HOLE_MODEL" env /= "" then
         Err holeModelRefusal
 
     else if widthRaw == "32" then
-        Ok (doorsWith backend 32 env)
+        Ok (doorsWith backend 32 moduleMb env)
 
     else if widthRaw == "64" || widthRaw == "" then
         if backend == "js" then
             Err "OSIER_BACKEND=js has no 64-bit word — a 64-bit word does not fit a JS number; BigInt is parked (plan F1). Set QBE_WORDWIDTH=32 for the js word model"
 
         else
-            Ok (doorsWith backend 64 env)
+            Ok (doorsWith backend 64 moduleMb env)
 
     else
         Err ("QBE_WORDWIDTH='" ++ widthRaw ++ "' is not a word width (expected '32' or '64')")
 
 
-doorsWith : String -> Int -> List ( String, String ) -> Doors
-doorsWith backend width env =
+doorsWith : String -> Int -> Maybe Int -> List ( String, String ) -> Doors
+doorsWith backend width moduleMb env =
     { entry = knob "QBE_ENTRY" env
     , backend = backend
     , wordWidth = width
+    , moduleMb = Maybe.withDefault 64 moduleMb
     , typeCtlLit = onUnlessOne "QBE_NOTYPECTLIT" env
     , applyCensus = onIfOne "QBE_APPLY_CENSUS" env
     , flags = flagsFromEnv width env

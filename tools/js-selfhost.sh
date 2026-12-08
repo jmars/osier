@@ -184,6 +184,38 @@ ELMC="${JS_SELFHOST_ELMC:-$ROOT/out/bin/qelmc}"
 # artifact's own pin.
 JS_STACK_KB="${JS_SELFHOST_STACK_KB:-1048576}"
 
+# THE DOOR LANE'S MEMORY BUDGET.  `OSIER_MODULE_MB` is the emit's knob for the
+# artifact's DECLARED MEMORY CEILING in MiB (`Mid.Wasm.Emit.pinnedMaxPages`: the
+# default 64 MiB = 1024 pages, the same budget the native arm's heap is written
+# against).  The loop needs more of it than any pin because of WHAT IT COMPILES:
+# the compiler artifact's own working set during a door is a legitimate BURST —
+# MEASURED (w763, with the live census on the same run) 36.4 MB live at the
+# 38 MB ceiling, peaks FLAT across the run's four quarters and no kind
+# ratcheting, i.e. the ceiling was marginal for the whole run and the death was
+# a peak landing on an allocation that no longer fitted.
+#
+# ONE MiB OF BUDGET IS NOT ONE MiB OF HEAP — `gcLayoutFor` sizes the collector's
+# own tables against the heap's capacity, at 53% of it — so the ceiling this
+# buys is `(MiB - 5.5) / 1.53`: MEASURED 38.4 MB of heap at 64 MiB and 61 MB at
+# 100 MiB (the rung this script shipped first: the door still died,
+# `qbe-rt: midgc: out of memory: heap at its ceiling of 61 MB`, 37 min in).
+# 200 MiB is 3200 pages and ~127 MB of heap — 3.5x the rung where the burst was
+# measured, and still under the emit's fixnum ceiling (256 MiB, the bound
+# `checkHeapLayout` refuses past).  MEASURED AT 200 MiB: the `midgc` ceiling is
+# no longer the wall at all (47 min, no out-of-memory line) — the door stops one
+# region over, on `js: gc frame region exhausted: 524248 bytes hold 11898 frames
+# and this one needs 5 slots (+24 B)`.  That region is `frameRegionBytes`, a
+# different seat; this knob's rung is therefore finished, and the next unit sizes
+# the frame arena from that line.  `JS_SELFHOST_MODULE_MB=<n>` sets another rung.
+#
+# IT IS EXPORTED, so BOTH stages see the one number: stage 1's emit gives the
+# COMPILER ARTIFACT its ceiling (its mid heap is where the emit's working set
+# lives — the front half is JS, the runtime it calls is the embedded wasm), and
+# stage 2's doors inherit it for the artifacts they emit.  NO GATE ROW SETS IT:
+# `tests/elm-fixtures/run-elm-gate.sh` and the corpus run with it unset, so the
+# default 64 MiB — and every pin and baseline taken against it — is unchanged.
+export OSIER_MODULE_MB="${JS_SELFHOST_MODULE_MB:-200}"
+
 # ============================ stage 1: emit₁ ============================
 # The QBE lane's own shape (tools/qbe/qbe-selfhost.sh:emit_ssa): the batch
 # compile writes to the output the MANIFEST names, so every output is patched

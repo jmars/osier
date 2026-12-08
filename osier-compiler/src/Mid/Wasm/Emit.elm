@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitBoundaryModuleAtWith, emitModuleAt, emitModuleAtWith, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
+module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitBoundaryModuleAtWith, emitBoundaryModuleAtWithPages, emitModuleAt, emitModuleAtWith, emitModuleAtWithPages, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -360,7 +360,7 @@ word is still refused by name at `emitWith` until the value-model port lands
 -}
 emitModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitModuleAt layout =
-    emitWith layout False Dict.empty
+    emitModuleAtWithPages pinnedMaxPages layout Dict.empty
 
 
 {-| The same module, WITH the runtime's declared parameter classes (`MidRt.Runtime`'s
@@ -370,7 +370,17 @@ audits) keeps the all-`:val` default rather than inventing one.
 -}
 emitModuleAtWith : RtLayout.ValLayout -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitModuleAtWith layout =
-    emitWith layout False
+    emitModuleAtWithPages pinnedMaxPages layout
+
+
+{-| `emitModuleAtWith` at an EXPLICIT module memory maximum, in 64 KiB pages —
+THE PROGRAM-SIZED BUDGET (`pinnedMaxPages`'s doc has the why and the host's
+knob, `OSIER_MODULE_MB`).  The defaulted entries above pass `pinnedMaxPages`, so
+every caller that does not ask keeps the 64 MiB ceiling byte for byte.
+-}
+emitModuleAtWithPages : Int -> RtLayout.ValLayout -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitModuleAtWithPages modulePages layout =
+    emitWith modulePages layout False
 
 
 {-| The boundary module at an EXPLICIT value-layout instance.  See
@@ -379,14 +389,23 @@ PROGRAM at word32 is refused by name in `emitWith`.
 -}
 emitBoundaryModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitBoundaryModuleAt layout =
-    emitWith layout True Dict.empty
+    emitBoundaryModuleAtWithPages pinnedMaxPages layout Dict.empty
 
 
 {-| `emitBoundaryModuleAt` with the parameter-class table (see `emitModuleAtWith`).
 -}
 emitBoundaryModuleAtWith : RtLayout.ValLayout -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitBoundaryModuleAtWith layout =
-    emitWith layout True
+    emitBoundaryModuleAtWithPages pinnedMaxPages layout
+
+
+{-| `emitBoundaryModuleAtWith` at an EXPLICIT module memory maximum, in 64 KiB
+pages — the door lane's `OSIER_MODULE_MB` reaches the emit here (see
+`pinnedMaxPages`).
+-}
+emitBoundaryModuleAtWithPages : Int -> RtLayout.ValLayout -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitBoundaryModuleAtWithPages modulePages layout =
+    emitWith modulePages layout True
 
 
 {-| The first argument is the runtime's WORD-ABI defun set (`Mid.Rt.rawAbi`).
@@ -396,8 +415,8 @@ from the same set (`s.c.abi` in `Mid.Qbe.Lower.isRawWordExp`).  Passing it in
 rather than re-deriving it is the same rule the rest of this module follows: the
 runtime is the one place that knows its own calling convention.
 -}
-emitWith : RtLayout.ValLayout -> Bool -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
-emitWith layout boundary valParamClasses rawAbiKeys defuns keys =
+emitWith : Int -> RtLayout.ValLayout -> Bool -> Dict String (List Bool) -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitWith modulePages layout boundary valParamClasses rawAbiKeys defuns keys =
     case sequence (List.map (lookup defuns) keys) of
         Err msg ->
             Err msg
@@ -554,7 +573,7 @@ emitWith layout boundary valParamClasses rawAbiKeys defuns keys =
                 -- memory maximum, and the js lane's layout (below) carves the
                 -- collector's tables and heap inside [gcBase, gcEnd).
                 gcEnd =
-                    pinnedMaxPages * 65536
+                    modulePages * 65536
 
                 gcLayoutMaybe =
                     if boundary && RtLayout.isWord32Layout layout then
@@ -578,7 +597,7 @@ emitWith layout boundary valParamClasses rawAbiKeys defuns keys =
                         Nothing ->
                             []
             in
-            case ( checkImports imports, checkHeapLayout gcBase ) of
+            case ( checkImports imports, checkHeapLayout modulePages gcBase ) of
                 ( Err msg, _ ) ->
                     Err msg
 
@@ -648,6 +667,7 @@ emitWith layout boundary valParamClasses rawAbiKeys defuns keys =
                             , cHeapEnd = cHeapEnd
                             , gcBase = gcBase
                             , frameBase = frameBase
+                            , pages = modulePages
                             , cells = cellsBase
                             , depth =
                                 if boundary then
@@ -754,6 +774,7 @@ emitWith layout boundary valParamClasses rawAbiKeys defuns keys =
                                                 (statics ++ layoutSegments)
                                                 cHeapBase
                                                 gcBase
+                                                modulePages
                                                 (if RtLayout.isWord32Layout layout then
                                                     Just (frameBase + frameRegionBytes)
 
@@ -886,12 +907,13 @@ assemble :
     -> List ( String, Int, List Int )
     -> Int
     -> Int
+    -> Int
     -> Maybe Int
     -> List Int
     -> List ( Int, Bytes )
     -> List ( String, Int )
     -> Result String Bytes
-assemble boundary imports helpers funcs picked statics cHeapBase gcBase frameTopMaybe typeKeys synthetic tableEntries =
+assemble boundary imports helpers funcs picked statics cHeapBase gcBase modulePages frameTopMaybe typeKeys synthetic tableEntries =
     let
         helperKeys =
             List.map (\h -> typeKey h.arity h.results) helpers
@@ -1067,7 +1089,7 @@ assemble boundary imports helpers funcs picked statics cHeapBase gcBase frameTop
             -- mapping must already cover it or the first store past the old base
             -- traps.  Growth stays available for the C heap below it.
             if boundary && frameTopMaybe /= Nothing then
-                max 1 (((pinnedMaxPages * 65536) + 65535) // 65536)
+                max 1 modulePages
 
             else
                 max 1 ((gcBase + 65535) // 65536)
@@ -1075,9 +1097,10 @@ assemble boundary imports helpers funcs picked statics cHeapBase gcBase frameTop
         -- W8d: THE PINNED CEILING.  The memory's MAXIMUM is a compile-time
         -- number, so a `memory.grow` past it answers -1 and `__alloc` turns
         -- that into the named out-of-memory diagnostic instead of a silent
-        -- wrong or an engine trap.  See `pinnedMaxPages` for the derivation.
+        -- wrong or an engine trap.  See `pinnedMaxPages` for the derivation
+        -- and for the host knob that raises it for a program that needs more.
         maxPages =
-            max pages pinnedMaxPages
+            max pages modulePages
 
         importSection =
             if List.isEmpty imports then
@@ -1148,12 +1171,55 @@ staticBase =
     exhaustion point reachable (and cheap to probe) and the failure NAMED
     (`__alloc`'s failed `memory.grow` -> `osier_out_of_memory`).
 
-RAISING IT IS NOT A KNOB, and it is not how a row that needs more is fixed
-(plan risk #3): a sweep row that exhausts this pin is the signal that the
+RAISING IT IS NOT A KNOB FOR A ROW, and it is not how a row that needs more is
+fixed (plan risk #3): a sweep row that exhausts this pin is the signal that the
 collecting-GC unit is due, because a non-collecting heap's requirement grows
 with the RUN's allocation and no pin can follow it.  The 177-row sweep is the
 measurement that the pin holds for every served row today; the census is the
 measurement that it is not merely large.
+
+BUT IT IS A HOST KNOB FOR A WHOLE-COMPILER PROGRAM (`OSIER_MODULE_MB`), and the
+distinction is the point: a ROW's requirement is the collector's job, while a
+PROGRAM that IS a compiler legitimately holds a bigger working set than any
+fixed 64 MiB module — MEASURED at the self-host door, whose emit-phase working
+set is a BURST (w763: 36.4 MB live at the death, flat peaks across the run, no
+kind ratchets), i.e. the ceiling was marginal for the whole run and the death
+is a peak landing on an allocation that no longer fitted.  So the emit takes
+the page count as a PARAMETER (`emitBoundaryModuleAtWithPages` /
+`emitModuleAtWithPages`, reached from `Mid.WasmModule.compileEntry`'s
+`moduleMb`) and the host sets it:
+
+  * `OSIER_MODULE_MB`, in MiB → `moduleMb * 16` pages (1 page = 64 KiB).  Unset
+    or empty is 64, i.e. this constant: every artifact the gates and the corpus
+    emit is byte-identical to before the knob existed.
+  * READ ONCE FROM THE ENVIRONMENT, at boot, on both compiler drivers —
+    `osier-compiler/run.js`'s flag vector (`qbeModuleMb`) and the self-host
+    artifact's own `Doors` (`selfhost/NativeMain.elm`) — so a bootstrapped
+    compiler and a run.js compile answer the same number.
+  * The EMIT-time bound stays `checkHeapLayout`'s: past the word arm's fixnum
+    ceiling (2^28 = 256 MiB, i.e. 4096 pages) the emit refuses by name, and an
+    invalid value is refused by the reader, so the knob cannot silently widen a
+    layout the value model cannot address.
+  * WHAT A MiB OF BUDGET BUYS IS NOT A MiB OF HEAP, and that is the number a
+    resizer needs: `gcLayoutFor` sizes the collector's OWN tables against the
+    heap's capacity — a mark stack and a remembered set of one 8-byte entry per
+    granule (32 B at the w32 word) plus a one-byte-per-granule block map, i.e.
+    `capBytes/4 + capBytes/4 + capBytes/32` — so the tables cost 53% of the
+    heap they describe and `heapBytes ≈ (moduleMiB - 5.5) / 1.53`.  MEASURED on
+    this file's own rungs: 1024 pages -> predicted 37.6 MB, MEASURED 38.4 MB
+    (40,294,304 B swept); 1600 pages -> predicted 60.3 MB, MEASURED 61 MB
+    (`midgc: out of memory: heap at its ceiling of 61 MB` at the door, 37 min
+    in).  So the DOOR needs ~1.53x the budget of the heap it wants, and the
+    fixnum ceiling tops the achievable heap out at ~164 MB.
+  * `tools/js-selfhost.sh` is the one caller that sets it for its door runs
+    (`JS_SELFHOST_MODULE_MB`, default 200 MiB → 3200 pages, ~127 MB of heap by
+    that identity).  MEASURED AT THAT RUNG: the door ran 47 min with NO `midgc`
+    death at all — the GC heap ceiling stopped being the wall, and the door
+    stopped one region over instead, on `js: gc frame region exhausted: 524248
+    bytes hold 11898 frames and this one needs 5 slots (+24 B)` (that region is
+    `frameRegionBytes`, a DIFFERENT constant, and its own line states the size).
+    So this knob's job is done where the wall leaves its region; sizing the
+    frame arena is the next unit's question, not a bigger number here.
 -}
 pinnedMaxPages : Int
 pinnedMaxPages =
@@ -1213,10 +1279,13 @@ collector's OWN tables (mark stack, remembered set, block map) are sized
 against `capBytes`, so ~3.8 MB of the gain is spent before the first block.
 THE SAME WALL IS STILL THE WALL — the live set at the second death is 36.4 MB
 of a 40.3 MB swept range, so the emit's working set grows with the progress a
-bigger heap buys; what would let it finish is a bigger module pin (which
-`pinnedMaxPages` refuses to be a knob) or a streaming emitter, not this
-constant.  That is the next unit's question, recorded here because this
-constant's doc is where a reader will look.
+bigger heap buys; what would let it finish is a bigger module pin or a
+streaming emitter, not this constant.  The pin is now the DOOR-LANE KNOB
+`OSIER_MODULE_MB` (see `pinnedMaxPages`: `tools/js-selfhost.sh` sets 200 MiB for
+its door runs, i.e. 3200 pages), and a streaming emitter is still the
+structural answer a reviewer should price before another resize.  That is the
+next unit's question, recorded here because this constant's doc is where a
+reader will look.
 -}
 cHeapBytes : Int
 cHeapBytes =
@@ -1759,18 +1828,20 @@ isJust m =
 
 
 {-| GC U1: THE LAYOUT'S OWN GUARD.  Every address this emitter hands out must
-stay inside the module's declared memory (`pinnedMaxPages` pages), and — because
+stay inside the module's declared memory (`modulePages` pages), and — because
 the word arm stores a body address as a FIXNUM (`mknum(body)` is a raw shift,
 `RtLayout.wordFixnumLimitOf` = 2^28) — every address must be below 2^28 as well.
 64 MiB satisfies both by construction, so the check is a statement of the
 invariant rather than a tuning knob: a layout whose GC heap does not fit is an
-emit-time error naming the numbers, never a truncated pointer at run time.
+emit-time error naming the numbers, never a truncated pointer at run time.  It
+is also the BOUND ON `OSIER_MODULE_MB`: past the fixnum ceiling (256 MiB) the
+emit refuses by name, which is why the knob is sized in tens of MiB, not GiB.
 -}
-checkHeapLayout : Int -> Result String ()
-checkHeapLayout gcBase =
+checkHeapLayout : Int -> Int -> Result String ()
+checkHeapLayout modulePages gcBase =
     let
         ceiling =
-            pinnedMaxPages * 65536
+            modulePages * 65536
 
         fixnumCeiling =
             -- The SMALLER of the two arms' limits (the 4-byte word's i29), so
@@ -4216,7 +4287,7 @@ has to grow and an index can never fall outside it.
 -}
 stressMapBytes : Fx -> Int -> Int
 stressMapBytes fx granule =
-    ((pinnedMaxPages * 65536) - fx.gcBase) // granule + 1
+    ((fx.pages * 65536) - fx.gcBase) // granule + 1
 
 
 {-| i32 locals: `localGroups` declares i64 groups, and every counter, index and
@@ -5116,6 +5187,11 @@ type alias Fx =
       -- `frameBase + frameRegionBytes`), read by the host through `__fr_base`
       -- / `__fr_end` and bumped by the JS-side frame discipline.
       frameBase : Int
+    , -- GC U1: THE MODULE'S DECLARED MEMORY MAXIMUM, in 64 KiB pages — the
+      -- budget `pinnedMaxPages` names, or the number the caller passed for this
+      -- program (`emitModuleAtWithPages` / `emitBoundaryModuleAtWithPages`, the
+      -- host's `OSIER_MODULE_MB`).  Every region below is carved out of it.
+      pages : Int
     , cells : Int
     , depth : Maybe Int
     , rawAbi : Set String
