@@ -118,22 +118,29 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   `stdout`, hello.txt read as a 4-byte-chunk stream, sum 542 — native w64
   `S542`, js/w32 `S542`). The one thing the port DID need was a reach edge: a
   `StreamRef` is a call (`Mid.WasmModule.edges`), and without it the emitted
-  boundary call named a seat the compile had not emitted. The twelve fixtures
-  still refuse, now at the next seat: every one is a `Platform.worker` program,
-  and `Rt.exec-plan` — the worker driver's prim — is declared but not served
-  (`js: the prim 'exec-plan' is declared by the runtime (Mid.Rt.impls) but is
-  NOT served by this compile's wasm module`, MEASURED on taskpure and readfile).
-  That refusal is now STALE AS A REASON though its effect stands: W8f's exec
-  seam DOES provide the seats (`fork` is intercepted to `__osier_spawn`, the
-  pipes are files, waitpid/exit status via `/proc`), and a MEASURED experiment
-  (this unit's scratch tree, `"exec-plan"` added to `servedPrims`) makes
-  taskpure (42), taskseq (6) and execenv (`"hello|1|/tmp"`) match their pins
-  byte for byte while the pipeline/redirect rows (execpipe execsubchain
-  execchain execbig execnofile) compile and then refuse at the host's NAMED
-  runtime seat (`the forked child's own stdio … [seat: __osier_spawn]`). Serving
-  it is therefore a real unit with its own edge list, NOT a stream seat and not
-  a one-line widening: it moves the twelve from a compile-time refusal to a run
-  one for the five that still cannot run.
+  boundary call named a seat the compile had not emitted. The twelve fixtures then
+  refused at the next seat — every one is a `Platform.worker` program — and
+  `Rt.exec-plan` — the worker driver's prim — was SERVED by the `exec-host` unit
+  (2026-12-08), which is what the twelve `Platform.worker` fixtures were waiting on:
+  the refusal `js: the prim 'exec-plan' is declared by the runtime (Mid.Rt.impls) but
+  is NOT served by this compile's wasm module` was STALE AS A REASON even before it
+  was removed, because W8f's exec seam already provided every import its closure
+  names (`fork` is intercepted to `__osier_spawn`, the pipes are files, waitpid/exit
+  status via `/proc`). MEASURED, all twelve LINK and four RUN GREEN: `taskpure` 42,
+  `taskseq` 6, `execenv` `"hello|1|/tmp"`, `taskattempt` `"boom"` — registered as
+  `jsrun` rows over their existing native twins. The other eight, each with the
+  measured verdict: the five pipeline/subshell/redirect rows (execpipe execchain
+  execsubchain execbig execnofile) refuse at the host's NAMED run-time seat
+  (`… need a real fork or a seekable fd, and one wasm instance has neither …
+  [seat: __osier_spawn]`, rc 1) because the synchronous prim runner forks a plan
+  with its own dup2 wiring and the exec seam hosts the single-command leaf only;
+  `execglob` runs and DIVERGES (the `.`/`..` dirents are missing — the host
+  `readdir` seat, not exec); `execmal`'s malformed-plan HALT is lost (rc 1, no
+  output, where native prints `qbe-rt: qbe-rt: halt (a Mid prim reached its halt
+  arm)` — the decode's `rawcall rt_halt` is retargeted to `Rt.halt` on the NATIVE
+  lane and to a silent `process.exit(1)` by the js host seat, a gap every halt arm
+  on this lane shares); `readfile` MATCHES on both streams but its pin is the 2>&1
+  combination and the `jsrun` arm compares stdout only.
   (d) the 3 int-literal refusals (arraybasic arraystress bitwise) are NOT the i32 band any more: the
   fixture spells `4294967295`, outside `[-2^31, 2^31)`, i.e. an Int the 4-byte word cannot represent
   at all — refused by name and correctly so. `fdstream` compiles and runs and dies in the host's
@@ -235,8 +242,8 @@ the entry key is read from each fixture's own `module` line, never hand-copied).
 registration are excluded by their own shape, not by preference: `w32vunit` is a `runmid` row whose
 group also carries `W32VUnitMid.mid` (a single-fixture door refuses `unknown name: W32VUnitMid.el` —
 MEASURED), and the four `sh64*` rows pin the 64-bit shift shims rather than the word boundary. A
-door the lane REFUSES BY NAME is reported REFUSED, not FAILED (exec-plan is the one stream-adjacent
-one left — frontier (c)/(d) above; `StreamRef` itself is ported). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
+door the lane REFUSES BY NAME is reported REFUSED, not FAILED (frontier (c)/(d) above; `StreamRef` itself
+is ported and `exec-plan` is served, so a worker door now reaches the exec seam's own seat refusals). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
 pin, 3 a lane wall (the emit refused, or every selected door stopped on one of the lane's own
 sentences — per DOOR, and today the GC heap's 30 MB ceiling), 2 tooling. `--wall` pins the two things
 that HOLD — W1 the emit completes, W2 an artifact is handed its argv AND reads its environment — and
