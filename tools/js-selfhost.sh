@@ -70,16 +70,18 @@
 #     wall.  (W5) `ParserFast.maxExactInteger` was 2^53 (0 mod 2^32 at w32) and
 #     refused EVERY positive literal; the bound is width-aware now (2147483647
 #     at w32).  The loop is what FOUND W5.
-#   * WHAT STOPS THE DOOR NOW is the wasm half's `Mid.Wasm.Emit.stackLimit` —
-#     2000 nested NON-TAIL wasm frames — and the sentence is the artifact's own:
-#       wasm: stack depth exceeded: a non-tail call ran past the 2000-frame
-#       wasm budget pinned by this program - ...
-#     MEASURED (2026-12-07, loadavg 2.7-4.9): `--only '^(nested)$'` emits in
-#     75.3-77.1 s and the door dies on that sentence in 0.79-0.81 s — at the
-#     artifact's OWN 8192 KiB pin AND at this script's 1 GiB, i.e. the budget is
-#     the emitted PROGRAM's and no `--stack-size` moves it.  `is_lane_wall`
-#     below classifies it, so the loop reports it as a LANE WALL (exit 3) and
-#     never as a door that disagreed with its pin.
+#   * THE WALL THE DOOR STOPS ON MOVES, so this script names a CLASS and not one
+#     sentence: `lane_wall_name` below is the table of the lane's own sentences,
+#     each with a name and the site that emits it, and a door that dies on one is
+#     a LANE WALL (exit 3) reported WITH that name — never a door that disagreed
+#     with its pin.  The history, for reading an old log: W6's 2000-frame wasm
+#     budget (`wasm: stack depth exceeded`, 0.8 s, at both stack pins) stood
+#     until the GC arc's U4 made the mid heap COLLECTED (w749: `qbe-rt: midgc:
+#     out of memory` at 5.75 s — the heap's own 30 MB ceiling, live == the
+#     ceiling), and the closure fold's M2 then made a closure a scanned cell
+#     (w755: V8's `Map maximum size exceeded` in `$fnIdOf` at 4.5 min, 19,173,963
+#     distinct closures — the 2^24-entries cap x 8/7 from the handle skip — with
+#     the `fns=`/`cells=` census in the same log).
 #
 # --wall: THE LANE'S PINS, so no future unit makes this script's advice stale
 # silently:
@@ -94,7 +96,7 @@
 # Exit (loop modes): 0 every selected door PASSed or was REFUSED by name; 1 a
 # door FAILed (the artifact disagreed with its native pin); 3 a lane wall (the
 # emit refused, or every selected door stopped on one of the lane's own
-# sentences — today the wasm half's 2000-frame non-tail budget); 2 tooling
+# sentences, named by `lane_wall_name`); 2 tooling
 # (missing compiler.js, node, jq, manifest, elmc).
 set -uo pipefail
 
@@ -259,17 +261,72 @@ is_named_refusal() { # $1 = the compiler's stderr
 # THE LANE'S OWN SENTENCES (docs/js-backend.md's loop section): the artifact
 # reached a wall this lane has, not a verdict about the door's program.  A door
 # that stops on one is REFUSED (reported, not FAILed) and the loop exits 3.
-# `wasm: stack depth exceeded` is the wasm half's 2000-frame NON-TAIL budget
-# (`Mid.Wasm.Emit.stackLimit`); it is spelled WITHOUT the `js/` prefix because
-# the W3 and GC landings moved the door past the JS half — the old `js/wasm:`
-# spelling contains this one, so both still match.  `wasm: out of memory` is the
-# arena/C heap; `cannot be represented exactly` is the width bound.
+#
+# EVERY WALL HAS A NAME, and the NAME is what the loop reports — the class's own
+# line, not a stderr dump that begins at an instrument line somewhere above it.
+# FIRST MATCH WINS, so a sentence another one CONTAINS is listed after its
+# container.  A death that matches none of these is NOT a lane wall (it is the
+# door's verdict or an unexplained death) and the loop keeps saying so.
+lane_wall_name() { # $1 = the door's log -> "<class>: <the line>" or nothing
+  local t="$1" line
+  # THE PRE-F2 CLOSURE-HANDLE CAP: V8 caps a Map at 2^24 entries, `$fnIdOf`'s
+  # `$fnIds` gets one per closure EVALUATION under the fold (Js/Emit.elm's
+  # `$fnIdOf`, filled by `$mkClosure`), and the `id === 6 (mod 8)` handle skip
+  # puts `$fnTab.length` at 2^24 * 8/7 = 19,173,961.  F2 (per-site handles) is
+  # the unit that removes it; `OSIER_JS_CAPDBG=1`'s `fns=`/`cells=` census in
+  # the same log is the count.
+  if line="$(printf '%s' "$t" | grep -m1 'Map maximum size exceeded')"; then
+    printf 'pre-F2 closure-handle cap (V8 Map 2^24 in $fnIdOf): %s\n' "$line"
+    return 0
+  fi
+  # THE OTHER SHAPE OF THE SAME V8 WALL: node's own heap, which is where the
+  # `$fnTab`/`$fnIds` growth lands if the Map is not the first thing to go.
+  if line="$(printf '%s' "$t" | grep -m1 'JavaScript heap out of memory')"; then
+    printf 'V8 heap (node): %s\n' "$line"
+    return 0
+  fi
+  # THE JS HALF'S OWN FRAME REGION (`$rtPush`, Js/Emit.elm): its line carries
+  # the region's bytes, the frames it holds and the slots the new one wants, so
+  # it is the measurement of the depth a full parse needs.
+  if line="$(printf '%s' "$t" | grep -m1 'js: gc frame region exhausted')"; then
+    printf 'JS GC frame region: %s\n' "$line"
+    return 0
+  fi
+  # THE GC HEAP'S OWN CEILING (runtime-alloc.mid's collect): the collector's
+  # budget, not the door's answer — two lines, the numbered one first.
+  if line="$(printf '%s' "$t" | grep -m1 'qbe-rt: midgc: out of memory')"; then
+    printf 'GC heap ceiling (midgc): %s\n' "$line"
+    return 0
+  fi
+  # `wasm: stack depth exceeded` is the wasm half's 2000-frame NON-TAIL budget
+  # (`Mid.Wasm.Emit.stackLimit`); it is spelled WITHOUT the `js/` prefix because
+  # the W3 and GC landings moved the door past the JS half — the old `js/wasm:`
+  # spelling contains this one, so both still match.
+  if line="$(printf '%s' "$t" | grep -m1 'wasm: stack depth exceeded')"; then
+    printf 'wasm non-tail frame budget: %s\n' "$line"
+    return 0
+  fi
+  # `wasm: out of memory` is the bump heap / C heap ceiling (the seat
+  # `osier_out_of_memory`), and its `js: c heap census:` line is THE SAME SEAT's
+  # instrument printed one line above it — named with this class, never alone.
+  if line="$(printf '%s' "$t" | grep -m1 'wasm: out of memory')"; then
+    printf 'wasm bump heap / C heap: %s\n' "$line"
+    return 0
+  fi
+  # `cannot be represented exactly` is the w32 width bound (the front end).
+  if line="$(printf '%s' "$t" | grep -m1 'cannot be represented exactly')"; then
+    printf 'w32 width bound: %s\n' "$line"
+    return 0
+  fi
+  return 0
+}
+
 is_lane_wall() { # $1 = the door's log
-  printf '%s' "$1" | grep -q 'wasm: stack depth exceeded\|wasm: out of memory\|cannot be represented exactly'
+  [ -n "$(lane_wall_name "$1")" ]
 }
 
 compile_door() { # $1 = name, $2 = output .js -> 0 ok (stdout empty), 1 refused, 2 tooling
-  local name="$1" out="$2" entry stderr rc
+  local name="$1" out="$2" entry stderr rc wall
   entry="$(fixture_entry "$name")" || { err "door '$name': cannot read the module/entry from $FIX/$name.elm"; return 2; }
   local log="$WORK/$name.compile.log"
   if [ "$LANE" = js ]; then
@@ -296,8 +353,11 @@ compile_door() { # $1 = name, $2 = output .js -> 0 ok (stdout empty), 1 refused,
   rc=$?
   stderr="$(cat "$log")"
   # A LANE WALL FIRST: it is this lane's sentence, not a verdict about the door.
-  if is_lane_wall "$stderr"; then
-    LANE_WALL="$(printf '%s' "$stderr" | tr '\n' ' ' | cut -c1-400)"
+  # The class's NAME and its own line go into LANE_WALL (the loop's report);
+  # the whole log still goes out here for the reader who wants the stack.
+  wall="$(lane_wall_name "$stderr")"
+  if [ -n "$wall" ]; then
+    LANE_WALL="$(printf '%s' "$wall" | tr '\n' ' ' | cut -c1-400)"
     printf '%s\n' "$stderr" >&2
     return 1
   fi
@@ -434,7 +494,7 @@ EOF
     say "js-selfhost: W1 regressed — the js lane cannot emit the manifest, so the loop cannot run (see docs/js-backend.md's loop section)."
     exit 1
   fi
-  say "js-selfhost: W1 and W2 hold — the artifact boots, parses its argv and reads its env. The DOOR still stops on a wall the compiler has (W3/W4/W5 are met; the wasm half's 2000-frame NON-TAIL budget is the named one), which the loop reports as a LANE WALL and exits 3; run the loop to see it, and docs/js-backend.md's loop section for the measurements."
+  say "js-selfhost: W1 and W2 hold — the artifact boots, parses its argv and reads its env. The DOOR still stops on a wall the compiler has (W3/W4/W5 are met; the class it stops on is named by \`lane_wall_name\` in this script and by the loop's own report), which the loop reports as a LANE WALL and exits 3; run the loop to see it, and docs/js-backend.md's loop section for the measurements."
   exit 0
 }
 
@@ -514,7 +574,7 @@ run_loop() {
   say "js-selfhost: lane $LANE — PASS=$pass FAIL=$fail REFUSED=$refused of ${#sel[@]} door(s)"
   [ "$fail" = 0 ] || exit 1
   if [ "$pass" -eq 0 ] && [ -n "$LANE_WALL" ]; then
-    err "WALL: no door reached a verdict — the lane stopped on its own wall (docs/js-backend.md's loop section; the wasm half's 2000-frame non-tail budget is today's):"
+    err "WALL: no door reached a verdict — the lane stopped on its own wall (docs/js-backend.md's loop section):"
     printf '   %s\n' "$LANE_WALL" >&2
     exit 3
   fi
