@@ -1874,7 +1874,14 @@ dispatcherFunc fx ( name, arity ) =
                                             )
                                             (List.range 0 (nargs - 1))
                                         )
-                                    ++ lget 1
+                                    -- F2-PROPER: THE CODE WORD, NOT THE HANDLE.  A
+                                    -- handle is per SITE once the code half is
+                                    -- per-site, so the host cannot find a
+                                    -- closure's captures from it; the code word
+                                    -- below is `0 - cell` (`__box_lambda` writes
+                                    -- it), which the host decodes back to the
+                                    -- cell it must apply.
+                                    ++ lget 0
                                     ++ i64c nargs
                                     ++ lget block
                                     ++ callIdx hostIdx
@@ -1945,12 +1952,14 @@ arm, `fn` — the negative host marker — went straight into `call_indirect` as
 table index.  MEASURED on a hand-built cell: `table index is out of bounds`.
 
 The arm is the same test `rt_callN` makes (`fn < 0`, `i64.lt_s`), then
-`__host_call(caps, nargs, args)` with `caps` the untagged handle the caller
-already computed and `args` the caller's OWN value-cell block — which is why the
-two seats agree at the 4-byte word without a copy.  `napp != 0` is refused by a
+`__host_call(code, nargs, args)` with `code` the closure's own descriptor word 0
+(`0 - cell` at the w32 arm, so the host decodes the CELL it must apply — F2-PROPER;
+it was the untagged handle before the code half went per-site) and `args` the
+caller's OWN value-cell block — which is why the two seats agree at the 4-byte
+word without a copy.  `napp != 0` is refused by a
 trap rather than served: an applied-capture host call cannot be represented (a
-JS closure's captures live in the JS function), so any such call is a defect
-upstream and must not be silently answered.  A module that does not import
+JS closure's captures live in its cell), so any such call is a defect upstream
+and must not be silently answered.  A module that does not import
 `__host_call` (which `dispatcherFunc` already refuses) gets no arm, so its host
 closures still trap at `call_indirect` — fail-closed, never a wrong call.
 -}
@@ -1971,12 +1980,17 @@ twoRangeHost fx =
                 ++ [ 0x52 ]
                 ++ [ 0x04, 0x40 ]
                 ++ [ 0x00, 0x0B ]
-                ++ lget 1
+                -- F2-PROPER: `lget 0` (the code word `0 - cell`), not `lget 1`
+                -- (the handle): the host reads the closure's captures out of the
+                -- CELL, and a per-site handle no longer names one.  See
+                -- `dispatcherFunc`'s host arm for the full reason.
+                ++ lget 0
                 ++ lget 4
                 ++ lget 3
                 ++ callIdx hostIdx
                 -- BOXED IN A CELL, `dispatcherFunc`'s host arm and the reason
-                -- there stated: the caller does `vecload(r, 0)`.
+                -- there stated: the caller does `vecload(r, 0)`.  `lset 8`/
+                -- `lset 9` are this body's two spare locals (the arms use 5/6/7).
                 ++ lset 8
                 ++ i64c c.size
                 ++ callIdx allocIdx
@@ -3115,7 +3129,18 @@ wordHelperFunc fx name =
                         ++ store32 (unit 3 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
                         ++ store32 (unit 3 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
                         ++ store32 (unit 3 3) (i32c 0)
-                        ++ store64 descAt (i64c hostCodeMarker)
+                        -- F2-PROPER: THE CODE WORD IS `0 - cell`, NOT THE CONSTANT
+                        -- `hostCodeMarker`.  Both dispatchers hand the JS half the
+                        -- code word (not the handle) so the host can read the
+                        -- closure's captures out of the very cell that was
+                        -- applied, and the desc address is known RIGHT HERE
+                        -- (descAt = body + (4+cnt)*word) — the cell word is
+                        -- `tagged 3`.  It stays NEGATIVE (a cell address is a
+                        -- positive 8-aligned body), so `rt_callN`/`rt_call2r`'s
+                        -- `fn < 0` host test, `Rt.apply-at`'s and `Rt.applyGo`'s
+                        -- `wload(code, 0)` handoff, and the probe's sign pin are
+                        -- all unchanged.
+                        ++ store64 descAt (i64c 0 ++ tagged 3 ++ [ 0x7D ])
                         ++ store64 (off descAt RtLayout.descArityOffset) (lget 1)
                         ++ store64 (off descAt RtLayout.descCacheOffset) (i64c 0)
                         -- THE COUNT WORD: the allocator wrote the block's own
@@ -5553,10 +5578,13 @@ synthesizedBody fx defun =
         Nothing
 
 
-{-| W8e: the code word a JS-half closure's descriptor carries.  A table slot is
-a non-negative index into the function table, so a NEGATIVE code word can only
-mean "this body is a JS function" — which is the one bit `rt_callN` needs to
-decide between `call_indirect` and `__host_call`.
+{-| W8e: the code word a JS-half closure's descriptor carries — at the VAL arm
+only, since F2-PROPER.  At the w32 (WORD) arm the descriptor's word 0 is
+`0 - cell` instead (see `__box_lambda`'s seat): the host has to be handed the
+CELL whose captures it reads, and the desc's code word is the one word both
+dispatchers forward.  The constant keeps its meaning — a table slot is a
+non-negative index into the function table, so a NEGATIVE code word means "this
+body lives in the JS half" — and it is still exactly what `rt_callN` tests.
 -}
 hostCodeMarker : Int
 hostCodeMarker =

@@ -228,13 +228,25 @@ ok(num(E.__unbox_int(W(boxed))) === 123456789, '__unbox_int reads the boxed i32 
 // the port had to MEASURE before writing a body:
 //   * the cell's four body words are the runtime's own closure shape
 //     (`Rt.closure`): [desc, arity<<tagBits, handle+1, cnt<<tagBits];
-//   * the desc's word 0 is the NEGATIVE host marker both dispatchers test
+//   * the desc's word 0 is the NEGATIVE code word both dispatchers test
 //     (`rt_callN` and the two-range `rt_call2r`) and desc+8 is the arity;
 //   * a cell built by `__box_lambda` really is applied inside wasm — the
 //     artifact's own `Rt.apply-at` and `Rt.applyGo` (the two dispatchers) reach
-//     `__host_call` with the handle, the argument count and the VALUE WORDS.
+//     `__host_call` with the CELL, the argument count and the VALUE WORDS.
+//
+// CLOSURE-FOLD F2-PROPER MOVED TWO PINS HERE, and the moves are the point:
+//   (1) `HANDLE` is a SITE, not an evaluation's id — the host resolves a
+//       closure's code from its handle ONCE per site and reads the captures out
+//       of the CELL it is applied with, so the cell is what must cross;
+//   (2) desc word 0 is `0 - cell` (a cell address is positive and 8-aligned, so
+//       the word stays negative and both dispatchers' `fn < 0` test is
+//       unchanged), and `__host_call`'s first argument is that word decoded back
+//       to the cell.  `cellOf` below is the host's decoder, and the assertion is
+//       that what arrives IS this artifact's own cell — not merely that some
+//       number arrived.
 const HANDLE = 7;
 const ARITY = 2;
+const cellOf = (h) => 0 - Number(h);
 // GC U6: the third argument is the number of FOLDED capture words (0 here —
 // the capture array is exercised by the fixtures' stress pins, not this probe).
 const lam = num(E.__box_lambda(W(HANDLE), W(ARITY), W(0)));
@@ -261,9 +273,9 @@ ok(lamArity === ARITY * 8 && lamCaps === HANDLE + 1 && mem.getInt32(lamBody + 12
   'the body is [desc, arity<<3, handle+1, 0]',
   'arity=' + lamArity + ' caps=' + lamCaps + ' cnt=' + mem.getInt32(lamBody + 12, true));
 
-ok(mem.getBigInt64(lamDesc, true) < 0n && Number(mem.getBigInt64(lamDesc + 8, true)) === ARITY,
-  'the desc carries the NEGATIVE host marker at +0 and the arity at +8',
-  'marker=' + mem.getBigInt64(lamDesc, true) + ' arity=' + mem.getBigInt64(lamDesc + 8, true));
+ok(mem.getBigInt64(lamDesc, true) < 0n && Number(mem.getBigInt64(lamDesc + 8, true)) === ARITY && cellOf(mem.getBigInt64(lamDesc, true)) === lam,
+  'the desc carries the NEGATIVE code word `0 - cell` at +0 and the arity at +8',
+  'marker=' + mem.getBigInt64(lamDesc, true) + ' cell=' + cellOf(mem.getBigInt64(lamDesc, true)) + ' lam=' + lam + ' arity=' + mem.getBigInt64(lamDesc + 8, true));
 
 // THE APPLY, through BOTH dispatchers.  `Rt.apply-at` is the value-ABI applier
 // (its saturated arm calls `rt_callN`); `Rt.applyGo` is the same apply with the
@@ -278,9 +290,9 @@ try {
   hostCalls.length = 0;
   E['Rt.apply-at'](W(lam), W(lamArgs * 8), W(ARITY * 8));
   const c = hostCalls[0];
-  atOk = hostCalls.length === 1 && c.handle === HANDLE && c.nargs === ARITY &&
+  atOk = hostCalls.length === 1 && cellOf(c.handle) === lam && c.nargs === ARITY &&
     c.words.length === 2 && c.words[0] === 16 && c.words[1] === 24;
-  got.push('apply-at:' + JSON.stringify(hostCalls.map((h) => [h.handle, h.nargs, h.words])));
+  got.push('apply-at:' + JSON.stringify(hostCalls.map((h) => [h.handle, cellOf(h.handle), h.nargs, h.words])));
 } catch (e) { got.push('apply-at THREW ' + (e && e.message)); }
 try {
   hostCalls.length = 0;
@@ -292,12 +304,12 @@ try {
   mem.setBigInt64(st + 24, 0n, true);
   E['Rt.applyGo'](W(st * 8), W(lam));
   const c = hostCalls[0];
-  goOk = hostCalls.length === 1 && c.handle === HANDLE && c.nargs === ARITY &&
+  goOk = hostCalls.length === 1 && cellOf(c.handle) === lam && c.nargs === ARITY &&
     c.words.length === 2 && c.words[0] === 16 && c.words[1] === 24;
-  got.push('applyGo:' + JSON.stringify(hostCalls.map((h) => [h.handle, h.nargs, h.words])));
+  got.push('applyGo:' + JSON.stringify(hostCalls.map((h) => [h.handle, cellOf(h.handle), h.nargs, h.words])));
 } catch (e) { got.push('applyGo THREW ' + (e && e.message)); }
 ok(atOk && goOk,
-  'a boxed closure applied inside wasm reaches __host_call with (handle, nargs, value words)',
+  'a boxed closure applied inside wasm reaches __host_call with (the CELL decoded from `0 - cell`, nargs, value words)',
   got.join(' '));
 
 console.log(fails === 0 ? 'PROBE PASS 25/25' : 'PROBE FAIL ' + fails + '/25');
