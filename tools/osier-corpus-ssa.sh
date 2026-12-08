@@ -43,6 +43,25 @@
 #   tools/osier-corpus-ssa.sh --freeze    # (re)write tools/osier-corpus-baseline.ssa.sha256
 #   OSIER_CORPUS_WIDTH=32 tools/osier-corpus-ssa.sh --freeze
 #                                         # (re)write the w32 baseline instead
+#   tools/osier-corpus-ssa.sh --freeze --allow-midcval-stale
+#                                         # freeze although the midcval canary
+#                                         # disagrees (see THE MIDCVAL CANARY)
+#
+# THE MIDCVAL CANARY (the freeze door's own staleness check).  The frame-contract
+# phase runs only inside tests/elm-fixtures/run-elm-gate.sh, so a landing that
+# re-freezes the corpus WITHOUT running the gate used to move
+# tools/midcval/gate-baseline.tsv silently (w754 named the recurrence, after
+# 1019daa): the next gate run then reds on a baseline nobody meant to move.  A
+# --freeze is the moment the emit was blessed, so it is also the moment to ask
+# the validator whether the frozen baseline still describes it — ONE artifact
+# (dictbasic) emitted the way the GATE emits its own (a one-group
+# `run.js --batch`; MEASURED byte-identical to this script's per-group shape),
+# swept through the same gate-sweep.sh the gate runs.  SILENT on agreement;
+# LOUD — and the freeze REFUSED, before any baseline is written — on a
+# disagreement; loud (but not refused) when the canary cannot run at all,
+# because a check that silently does not run is the hole this closes.  THE
+# CANARY EMITS AT THE GATE'S WIDTH (the default): gate-baseline.tsv is frozen
+# from the gate's own QBE batch, so a w32 corpus freeze does not stale it.
 #
 # THE FAST PATH (opt-in): OSIER_CORPUS_VIA_RUNNER=1 runs the same 199 checks
 # through tools/test-runner/runner.js against the runner's OWN content-keyed
@@ -69,12 +88,93 @@ case "$WIDTH" in
       exit 2 ;;
 esac
 MODE=check
-[ "${1:-}" = "--freeze" ] && MODE=freeze
+ALLOW_MIDCVAL_STALE=0
+for _a in "$@"; do
+  case "$_a" in
+    --freeze) MODE=freeze ;;
+    --allow-midcval-stale) ALLOW_MIDCVAL_STALE=1 ;;
+    *) echo "osier-corpus-ssa: unknown argument '$_a'" >&2; exit 2 ;;
+  esac
+done
+if [ "$MODE" != freeze ] && [ "$ALLOW_MIDCVAL_STALE" = 1 ]; then
+  echo "osier-corpus-ssa: --allow-midcval-stale is a --freeze flag (the canary runs only on a freeze)" >&2
+  exit 2
+fi
 
 command -v node >/dev/null 2>&1 || { echo "osier-corpus-ssa: node not found" >&2; exit 2; }
 command -v jq   >/dev/null 2>&1 || { echo "osier-corpus-ssa: jq not found" >&2; exit 2; }
 [ -f "$ROOT/osier-compiler/compiler.js" ] || {
   echo "osier-corpus-ssa: osier-compiler/compiler.js missing (run build.sh)" >&2; exit 2; }
+
+# ---- the midcval canary (see THE MIDCVAL CANARY in the header) ----
+# $1 = the gate's manifest (optional; built here when empty/absent), $2 = 1 to
+# let a disagreement through as a warning.  Returns 1 only when it REFUSES, and
+# it always runs BEFORE the freeze writes a baseline, so a refusal leaves both
+# baselines exactly as they were.
+midcval_canary() { # $1 = manifest (may be ""), $2 = 1 to allow a stale baseline
+  local m="${1:-}" allow="${2:-0}" d name line srcs entry rc
+  local bin="${MIDCVAL_BIN:-$ROOT/lean/.lake/build/bin/midcval}"
+  if [ -z "$m" ] || [ ! -f "$m" ]; then
+    m="$(ELM_GATE_MANIFEST_ONLY=1 "$GATE" 2>/dev/null)" || m=""
+  fi
+  if [ -z "$m" ] || [ ! -f "$m" ]; then
+    echo "osier-corpus-ssa: WARNING: the midcval canary did NOT run — the gate refused to build its manifest," >&2
+    echo "  so tools/midcval/gate-baseline.tsv was NOT compared against this emit." >&2
+    return 0
+  fi
+  if [ ! -x "$bin" ]; then
+    echo "osier-corpus-ssa: WARNING: the midcval canary did NOT run — no validator binary at $bin," >&2
+    echo "  so tools/midcval/gate-baseline.tsv was NOT compared against this emit.  Build it (cd lean && lake build midcval)." >&2
+    return 0
+  fi
+  line="$(jq -r '.groups[] | [(.output | split("/")[-1] | sub("\\.(csexp|ssa)$"; "")),
+                            (.sources | join(" ")), .entry] | join("|")' "$m" \
+          | awk -F'|' '$1=="dictbasic"{print; exit}')"
+  if [ -z "$line" ]; then
+    echo "osier-corpus-ssa: WARNING: the midcval canary did NOT run — the gate's manifest has no 'dictbasic' group" >&2
+    return 0
+  fi
+  IFS='|' read -r name srcs entry <<< "$line"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/osier-midcval-canary.XXXXXX")" || {
+    echo "osier-corpus-ssa: WARNING: the midcval canary did NOT run (mktemp failed)" >&2
+    return 0; }
+  # THE GATE'S OWN EMIT SHAPE (a one-group --batch), at the gate's width: the
+  # baseline was frozen from the gate's QBE batch, and this script's per-group
+  # shape is byte-identical (MEASURED, sha256 18daf7c6… for dictbasic on both).
+  jq -n --arg out "$d/$name.ssa" --arg entry "$entry" \
+        --argjson srcs "$(printf '%s\n' $srcs | jq -R . | jq -s .)" \
+        '{groups:[{sources:$srcs, output:$out, entry:$entry}]}' > "$d/manifest.json" || {
+    echo "osier-corpus-ssa: WARNING: the midcval canary did NOT run (could not write its one-group manifest)" >&2
+    rm -rf "$d"; return 0; }
+  if ! ( cd "$ROOT/osier-compiler" && env -u QBE_WORDWIDTH -u OSIER_CORPUS_WIDTH \
+           node run.js --batch "$d/manifest.json" --jobs 1 ) > "$d/emit.log" 2>&1 \
+     || [ ! -s "$d/$name.ssa" ]; then
+    echo "osier-corpus-ssa: WARNING: the midcval canary did NOT run — its emit of $name failed:" >&2
+    tail -n 3 "$d/emit.log" | sed 's/^/  /' >&2
+    rm -rf "$d"; return 0
+  fi
+  printf '%s\n' "$d/$name.ssa" > "$d/list.txt"
+  MIDCVAL_BIN="$bin" bash "$ROOT/tools/midcval/gate-sweep.sh" \
+      --list "$d/list.txt" --jobs 1 --no-fixtures > "$d/sweep.txt" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then rm -rf "$d"; return 0; fi
+  if [ "$rc" -ne 1 ]; then
+    echo "osier-corpus-ssa: WARNING: the midcval canary could not judge $name (gate-sweep exit $rc):" >&2
+    head -n 12 "$d/sweep.txt" | sed 's/^/  /' >&2
+    rm -rf "$d"; return 0
+  fi
+  if [ "$allow" = 1 ]; then
+    echo "osier-corpus-ssa: WARNING: the midcval canary DISAGREES — this emit moves $name off tools/midcval/gate-baseline.tsv (allowed by --allow-midcval-stale):" >&2
+  else
+    echo "osier-corpus-ssa: REFUSED: the midcval canary DISAGREES — this emit moves $name off tools/midcval/gate-baseline.tsv, so this freeze would silently stale it (re-run with --allow-midcval-stale to freeze anyway):" >&2
+  fi
+  head -n 12 "$d/sweep.txt" | sed 's/^/  /' >&2
+  echo "  the baseline is re-frozen from the GATE's whole artifact set, not one row: ELM_GATE_MANIFEST_ONLY=1 tests/elm-fixtures/run-elm-gate.sh," >&2
+  echo "  node run.js --batch on that manifest, then tools/midcval/gate-sweep.sh --freeze --list <that set> (tools/midcval/README.md's gate phase)." >&2
+  rm -rf "$d"
+  [ "$allow" = 1 ] && return 0
+  return 1
+}
 
 # ---- the runner's fast path (opt-in) ----
 # The runner builds the same plan from this gate's manifest (ELM_GATE_MANIFEST_ONLY=1)
@@ -95,6 +195,9 @@ if [ "${OSIER_CORPUS_VIA_RUNNER:-0}" = "1" ]; then
     [ -n "${OSIER_CORPUS_REASON:-}" ] || {
       echo "osier-corpus-ssa: a --freeze via the runner needs OSIER_CORPUS_REASON (the reason is recorded)" >&2
       exit 2; }
+    # THE CANARY BEFORE THE WRITE (the runner rewrites the baseline itself, so a
+    # refusal after it would leave the freeze half-applied).
+    midcval_canary "" "$ALLOW_MIDCVAL_STALE" || exit 1
     exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J -u OSIER_CORPUS_WIDTH \
       node "$ROOT/tools/test-runner/runner.js" --corpus --update \
       --corpus-width "$WIDTH" --baseline "$BASELINE" \
@@ -173,6 +276,10 @@ n_emitted="$(ls "$WORK/ssa"/*.ssa | wc -l | tr -d ' ')"
 (cd "$WORK/ssa" && for f in *.ssa; do sha256sum "$f"; done) | sort -k2 > "$WORK/current.sha"
 
 if [ "$MODE" = freeze ]; then
+  # THE CANARY BEFORE THE WRITE: this emission moved nothing (or did), and the
+  # midcval baseline describes the same emit — a disagreement means the freeze
+  # would stale it, so the freeze is refused before a byte is written.
+  midcval_canary "$MANIFEST" "$ALLOW_MIDCVAL_STALE" || exit 1
   sort -k2 > "$BASELINE" < "$WORK/current.sha"
   echo "osier-corpus-ssa: FROZE $n_emitted .ssa hashes into $BASELINE"
   echo "  (a later re-freeze is a COMMIT that says why — the 8da6fd7 discipline)"

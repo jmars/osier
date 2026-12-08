@@ -262,6 +262,12 @@ is_named_refusal() { # $1 = the compiler's stderr
 # reached a wall this lane has, not a verdict about the door's program.  A door
 # that stops on one is REFUSED (reported, not FAILed) and the loop exits 3.
 #
+# THE WALL IS THE DOOR'S, NOT THE RUN'S (w757): LANE_WALL is cleared before
+# every door, so a door that dies on ITS OWN named refusal is reported as
+# "named by the lane" even when an earlier door in the same run hit a wall —
+# and the exit-3 report names every wall WITH the door that hit it, instead of
+# whichever door's wall happened to be set first.
+#
 # EVERY WALL HAS A NAME, and the NAME is what the loop reports — the class's own
 # line, not a stderr dump that begins at an instrument line somewhere above it.
 # FIRST MATCH WINS, so a sentence another one CONTAINS is listed after its
@@ -272,9 +278,9 @@ lane_wall_name() { # $1 = the door's log -> "<class>: <the line>" or nothing
   # THE PRE-F2 CLOSURE-HANDLE CAP: V8 caps a Map at 2^24 entries, `$fnIdOf`'s
   # `$fnIds` gets one per closure EVALUATION under the fold (Js/Emit.elm's
   # `$fnIdOf`, filled by `$mkClosure`), and the `id === 6 (mod 8)` handle skip
-  # puts `$fnTab.length` at 2^24 * 8/7 = 19,173,961.  F2 (per-site handles) is
-  # the unit that removes it; `OSIER_JS_CAPDBG=1`'s `fns=`/`cells=` census in
-  # the same log is the count.
+  # puts `$fnTab.length` at 2^24 * 8/7 = 19,173,961.  F2 (per-site handles,
+  # w756/w758) removed it — the class stays so an OLD log still reads;
+  # `OSIER_JS_CAPDBG=1`'s `fns=`/`cells=` census is the count.
   if line="$(printf '%s' "$t" | grep -m1 'Map maximum size exceeded')"; then
     printf 'pre-F2 closure-handle cap (V8 Map 2^24 in $fnIdOf): %s\n' "$line"
     return 0
@@ -500,7 +506,11 @@ EOF
 
 run_loop() {
   local name sel=() pass=0 fail=0 refused=0 rc t0 t1 t_emit
+  # LANE_WALL is compile_door's own answer for the door it just ran, so it is
+  # cleared before each door; WALLS keeps every door's wall, with its name, for
+  # the exit-3 report.
   LANE_WALL=""
+  local WALLS=()
 
   for name in "${DOORS[@]}"; do
     if [ -n "$ONLY" ]; then
@@ -538,6 +548,7 @@ run_loop() {
 
   for name in "${sel[@]}"; do
     t0="$(now)"
+    LANE_WALL=""          # per door: compile_door sets it only for its own refusal
     compile_door "$name" "$WORK/$name.js"
     rc=$?
     if [ "$rc" = 2 ]; then
@@ -548,6 +559,7 @@ run_loop() {
       refused=$((refused + 1))
       if [ -n "$LANE_WALL" ]; then
         say "REFUSED $name (a lane WALL, not the door -- see below)"
+        WALLS+=("$name: $LANE_WALL")
       else
         say "REFUSED $name (named by the lane)"
       fi
@@ -573,9 +585,10 @@ run_loop() {
   say ""
   say "js-selfhost: lane $LANE — PASS=$pass FAIL=$fail REFUSED=$refused of ${#sel[@]} door(s)"
   [ "$fail" = 0 ] || exit 1
-  if [ "$pass" -eq 0 ] && [ -n "$LANE_WALL" ]; then
+  if [ "$pass" -eq 0 ] && [ "${#WALLS[@]}" -gt 0 ]; then
     err "WALL: no door reached a verdict — the lane stopped on its own wall (docs/js-backend.md's loop section):"
-    printf '   %s\n' "$LANE_WALL" >&2
+    local w
+    for w in "${WALLS[@]}"; do printf '   %s\n' "$w" >&2; done
     exit 3
   fi
   [ "$pass" -gt 0 ] || { err "no door PASSed (a loop that proves nothing is not green)"; exit 1; }

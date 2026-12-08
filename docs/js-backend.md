@@ -238,16 +238,21 @@ MEASURED), and the four `sh64*` rows pin the 64-bit shift shims rather than the 
 door the lane REFUSES BY NAME is reported REFUSED, not FAILED (exec-plan is the one stream-adjacent
 one left — frontier (c)/(d) above; `StreamRef` itself is ported). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
 pin, 3 a lane wall (the emit refused, or every selected door stopped on one of the lane's own
-sentences — today the wasm half's 2000-frame non-tail budget), 2 tooling. `--wall` pins the two things
+sentences — per DOOR, and today the GC heap's 30 MB ceiling), 2 tooling. `--wall` pins the two things
 that HOLD — W1 the emit completes, W2 an artifact is handed its argv AND reads its environment — and
 fails the moment either regresses.
 
-THE LANE'S STATE, MEASURED 2026-12-07 on main 0cece58 (the HARNESS-PASS unit; 32 cores, loadavg
-2.7-4.9 with other workers on the host): the loop RUNS end to end and still stops on a wall the
-compiler has — not on the script's plumbing. `--only '^(nested)$'` emits the manifest in 75.3-77.1 s
-(6,981,984 B artifact), then the door reaches its wall in 0.79-0.81 s and the script exits 3 naming
-it. W3, W4 and W5 are MET (below), and the wall that replaced them is the wasm half's own frame
-budget, not the JS stack and not the arena: see (W6).
+THE LANE'S STATE, MEASURED 2026-12-08 on main `6f37062` (the closure fold's
+F1/F2 landings; 32 cores): the loop RUNS end to end and still stops on a wall
+the compiler has — not on the script's plumbing. `--only '^(nested)$'` emits the
+manifest in 134.8 s (9,344,546 B artifact) and the door then runs ~5m40s into
+the self-hosted compile (8m10s for the whole run) before dying on the GC heap's
+own 30 MB ceiling; the script exits 3 naming the door AND the class:
+`nested: GC heap ceiling (midgc): qbe-rt: midgc: out of memory: heap at its
+ceiling of 30 MB (initial 30 MB)`. W3, W4 and W5 are MET (below), and the wall
+that replaced them has MOVED twice since it was first measured (2026-12-07:
+`wasm: stack depth exceeded` at 0.79-0.81 s): see (W6), which is the arc's
+history and today's class.
 
 REGRESSION NOTE (2026-12-06, the JS-DOOR unit, MEASURED): the ten `jsrun` rows were compiled and
 run at `OSIER_BACKEND=js QBE_WORDWIDTH=32` through `tests/elm-fixtures/run-elm-gate.sh --only
@@ -258,12 +263,13 @@ twins, the ten `jsrun` rows (`nested 7`, `w32vunit 160`, `w32biglit 300000000`, 
 `nested` `jsfallback` canary, 65.6 s. The js artifacts are what those two fixes change, so this is the
 arm they could break.
 
-MEASURED 2026-12-06 on this tree (32 cores; loadavg 0.2–1.4; the js emit run four times, 58.8–60.2 s):
+MEASURED 2026-12-06 on this tree (32 cores; loadavg 0.2–1.4; the js emit run four times, 58.8–60.2 s),
+except the js cells marked †, re-measured 2026-12-08 after the closure fold:
 
 | stage | native lane | js lane |
 |---|---|---|
-| `emit₁` | 186.5–192.5 s → 96,552,097 B `.ssa`; `qbe` 46–47 s → 107,624,489 B `.s`; `cc` 5 s → 26,613,496 B compiler | **58.8–60.2 s → 6,001,649–6,000,675 B artifact** (W1 is gone) |
-| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | reaches the door and stops on the lane's own wall: 75.3-77.1 s emit + 0.8 s door, exit 3 (W6, the wasm half's 2000-frame budget) |
+| `emit₁` | 186.5–192.5 s → 96,552,097 B `.ssa`; `qbe` 46–47 s → 107,624,489 B `.s`; `cc` 5 s → 26,613,496 B compiler | **134.8 s → 9,344,546 B artifact** † (W1 is gone; 58.8–60.2 s → 6.0 MB was the pre-fold size) |
+| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | reaches the door and stops on the lane's own wall: 134.8 s emit + ~5m40s door, exit 3 † (W6, the GC heap's 30 MB ceiling) |
 | the default five doors | 463.3 s (91.4–94.0 s each; PASS=5 FAIL=0) | not reachable (W6 stops every door the same way) |
 | one change → a compiler → one door | **332.2 s** (`--lane native --emit --only '^(nested)$'`) | — |
 | one change → a compiler → the five doors | **702.1 s** (238.8 + 463.3) | — |
@@ -304,8 +310,9 @@ THE FIX: `emitTail` FLATTENS the `App` spine first (`spine`, `Mid.Qbe.Lower.spin
 saturation test, so the lifted helper's self-call is the loop it already was on the native lane;
 `emitSelfTail` now refuses a length mismatch instead of silently truncating the blit.
 `liftselfloop` is a `jsrun` row, so the rewrite is a gate row and not a doc sentence. The 1 GiB stack
-pin is a MARGIN now (MEASURED: the door's wall arrives in 0.81 s at the artifact's own 8192 KiB and
-0.79 s at 1 GiB, the same sentence), and `JS_SELFHOST_STACK_KB` overrides it.
+pin is a MARGIN now (MEASURED 2026-12-07: the door's wall then arrived in 0.81 s at the artifact's own
+8192 KiB and 0.79 s at 1 GiB, the same sentence — a wall since replaced by the GC heap's ceiling,
+(W6)), and `JS_SELFHOST_STACK_KB` overrides it.
 
 (W4) **MET** (the GC arc's U4) — THE PINNED 64 MiB ARENA WAS A NO-COLLECTOR CEILING. The wasm arena
 was the monotone bump heap with NO collector (`Rt.collect` a documented no-op), pinned at
@@ -333,30 +340,34 @@ could not parse. THE FIX LANDED: the bound is decided by ARITHMETIC rather than 
 `if 2147483647 + 1 < 0 then 2147483647 else 67108864 * 134217728` (`ParserFast.elm:2517`), so w32
 answers the positive i32 half and w64 is unchanged.
 
-(W6) **THE WALL THAT IS LEFT: THE WASM HALF'S 2000-FRAME NON-TAIL BUDGET.** With W3/W4/W5 closed the
-artifact runs the self-hosted compile far enough to reach `Mid.Wasm.Emit.stackLimit` (2000 nested
-NON-TAIL frames), whose sentence is the one the loop exits 3 on:
+(W6) **THE WALL THAT STANDS, AND THE TWO IT REPLACED: THE GC HEAP'S 30 MB CEILING** (as of
+2026-12-08; this paragraph is the arc, so read the dates). The wasm half's 2000-frame NON-TAIL budget
+(`Mid.Wasm.Emit.stackLimit`) was the wall when this section was written: MEASURED 2026-12-07,
+`tools/js-selfhost.sh --only '^(nested)$'` emitted in 75.3–77.1 s and the door died on
+`wasm: stack depth exceeded` in 0.79–0.81 s — the emitted program's own budget, so no `--stack-size`
+moved it. The GC arc's U4 made the mid heap COLLECTED, and the class moved to the collector's own
+budget: w749's door died on `qbe-rt: midgc: out of memory` (heap at its ceiling of 30 MB, live == the
+ceiling) at 5.75 s. The closure fold then put V8's `Map maximum size exceeded` in `$fnIdOf` in its
+place (w755: 19,173,963 distinct closures at 4.5 min — the pre-F2 handle cap), and F2 made the HANDLE
+THE SITE (w756/w758), which removed that cap. TODAY, MEASURED 2026-12-08 on main `6f37062`: the emit
+takes 134.8 s, the door runs ~5m40s into the self-hosted compile, and it dies with exit 3 on
 
-    wasm: stack depth exceeded: a non-tail call ran past the 2000-frame wasm budget pinned by this
-    program - rewrite the recursion as tail-recursive (a saturated self-tail becomes a loop: node has
-    no wasm PTC) or raise the pinned bound at the top of this file
+    qbe-rt: midgc: out of memory: heap at its ceiling of 30 MB (initial 30 MB)
 
-MEASURED (2026-12-07, HARNESS-PASS unit): `tools/js-selfhost.sh --only '^(nested)$'` emits in
-75.3–77.1 s and the door dies on that sentence in 0.79–0.81 s, at the artifact's own 8192 KiB pin AND
-at the script's 1 GiB — `stackLimit` is the emitted program's own budget, so no `--stack-size` moves
-it.
-WHICH recursion was NOT identified by this unit: naming it needs the artifact patched in /tmp to
-print its wasm frames, and the sentence alone does not carry the function. The next unit either makes
-the offending walk iterative (an explicit worklist) or raises `stackLimit` with its own ladder; this
-doc names the wall, it does not pick. Note the loop reports it as a LANE WALL (exit 3, `is_lane_wall`),
-never as a door that disagreed with its pin — that classification is what the harness change in this
-unit fixed (the old pattern was `js/wasm: stack depth exceeded`, and the artifact says `wasm: ...`).
+THE CLASS IS THE HEAP'S BUDGET — not the stack's (W3 moved it, and no `--stack-size` moves
+`stackLimit`), not the bump arena's (W4), not the C heap's (the cheap-lifetime bullet below). A door
+that stops on a sentence in `lane_wall_name`'s table is reported as a LANE WALL with the door's NAME
+and its class (exit 3), never as a door that disagreed with its pin; a death that matches NO class on
+that table is not a lane wall, and the loop keeps saying so. Which unit moves the ceiling is not this
+doc's call: it names the class, not the fix.
 
-THE `~100 s` CLAIM (w608-era: 3057 s native vs 100.3 s node, ledger #887) is MEASURED ON BOTH HALVES
-NOW: the js lane emits the whole self-host manifest in 75.3-77.1 s (this tree) against the native lane's
-186.5–192.5 s, and the js DOOR reaches its wall in 0.79–0.81 s where the native door takes 89.6–93.3 s.
-The native loop's own 332.2 s (one change → a compiler → one door) is still the number to beat, and no
-js door reaches a VERDICT yet, so the two loops are not comparable until W6 moves.
+THE `~100 s` CLAIM (w608-era: 3057 s native vs 100.3 s node, ledger #887) still holds for the EMIT and
+is re-MEASURED 2026-12-08 on this tree: 134.8 s for the whole self-host manifest at w32 (9,344,546 B
+artifact — the manifest grew with the closure fold, so the 2026-12-06 75.3-77.1 s is history) against
+the native lane's 186.5–192.5 s on 2026-12-06. NO js DOOR REACHES A VERDICT: the door runs ~5m40s into
+the self-hosted compile and dies on the GC heap's 30 MB ceiling (exit 3, (W6)), where the native door
+takes 89.6–93.3 s to its verdict — so the native loop's 332.2 s (one change → a compiler → one door)
+is still the number to beat, and the two loops are not comparable until the ceiling moves.
 
 ## Architecture
 
@@ -405,11 +416,13 @@ js door reaches a VERDICT yet, so the two loops are not comparable until W6 move
   `OSIER_JS_NOFREE=1` keeps the accounting and stops the reuse — the A/B switch that puts the old
   immortal heap back on the same artifact when a wrong answer needs attributing.
 - **The C heap's lifetime, after the cheap-lifetime unit (MEASURED, w747)**: the seat's census at
-  the door reads `malloc 22/1,079,640 B freed 296/3,678,680 B reused 290/3,416,304 B live
-  16/817,264 B` (298 of the runtime's malloc calls are answered by reuse), and the door no longer
-  dies on the C heap: it dies on `qbe-rt: midgc: out of memory` (the GC heap's own ceiling) at
-  `__c_cursor() == 1,163,272` against a frame base of 16,853,112. Before the unit the same door died
-  at `__c_cursor() == 16,853,024 == __fr_base()`.
+  the door read `malloc 22/1,079,640 B freed 296/3,678,680 B reused 290/3,416,304 B live
+  16/817,264 B` (298 of the runtime's malloc calls are answered by reuse), and THAT UNIT's door no
+  longer died on the C heap: it died on the GC heap's own ceiling (`qbe-rt: midgc: out of memory`, at
+  `__c_cursor() == 1,163,272` against a frame base of 16,853,112), which is the same CLASS as today's
+  wall — the pre-F1/F2 closure-handle cap stood in between, and (W6) is the arc. MEASURED 2026-12-08:
+  the door dies on `qbe-rt: midgc: out of memory: heap at its ceiling of 30 MB (initial 30 MB)`
+  ~5m40s into the compile. The C heap is not what ends the door, and the census is how that is known.
 - **Stack**: self-tail calls compile to wasm `while`-equivalent loops (node has no PTC); a depth guard
   pinned at 2000 wasm frames (half the fattest measured ceiling) fires a named diagnostic. The JS arm
   re-execs at 8192 KiB and turns V8's RangeError into one named line (U3).
