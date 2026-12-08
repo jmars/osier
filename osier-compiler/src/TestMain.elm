@@ -4243,6 +4243,40 @@ checks rt rawMidText =
                 False
     )
 
+    -- ============ THE FRAME ARENA'S SIZE (frame-region unit) ============
+    -- WHY THIS ROW EXISTS.  Once the module budget stopped being the js
+    -- self-host door's wall, the wall one region over was a DEPTH budget, in
+    -- its own words (w764): `js: gc frame region exhausted: 524248 bytes hold
+    -- 11898 frames and this one needs 5 slots (+24 B)` — 44.1 B a frame, and
+    -- 11,898 frames a FLOOR on the peak.  `frameRegionBytesFor` now sizes that
+    -- region from the module budget (1/16 of it, halved between the JS chain
+    -- and the module's frames), and the two things a reader should not have to
+    -- re-derive are the RULE's numbers at four rungs (the default 1024 pages,
+    -- the 1600 the budget unit measured, the door's 3200, and the 1 MiB floor
+    -- below 256 pages) and the per-chain capacity at the door's own rung, which
+    -- must hold the measured depth with margin — the disposition the C heap's
+    -- 4 MiB was given (5.1x its largest measured live set).
+    --
+    -- WHAT THIS ROW DOES NOT PIN, AND WHY IT DOES NOT NEED TO: that the emit
+    -- THREADS the function into the layout.  The emitted module's `@gc-layout`
+    -- segment carries `frameChain = gcBase - frameRegionBytesFor pages` and the
+    -- module frame chain's head sits at `gcBase - frameRegionBytesFor pages`, so
+    -- a constant left in either place puts the collector's chain head at the
+    -- wrong address and the WORD-ARM STRESS ROWS (G13/GSTRESS, every jsrun row
+    -- under `OSIER_JS_GC_STRESS=1`) die on it by name.  MEASURED at both rungs
+    -- by decoding the `@gc-layout` word out of a real artifact: 4,194,304 at
+    -- OSIER_MODULE_MB=64, 13,107,200 at 200 (the frame-region unit's report).
+    , check "FRAME ARENA: THE JS FRAME REGION SCALES WITH THE MODULE BUDGET (1/16 of it, floored at 1 MiB) AT FOUR RUNGS — 1024 = 4 MiB, 1600 = 6.25 MiB, 3200 = 12.5 MiB, 8 = the floor — AND THE HALF-CHAIN AT THE DOOR'S RUNG HOLDS 5x THE 11,898 FRAMES ITS WALL LINE MEASURED AT 44.1 B A FRAME"
+    (\() ->
+        (WasmEmit.frameRegionBytesFor 1024 == 4 * 1024 * 1024)
+            && (WasmEmit.frameRegionBytesFor 1600 == 6553600)
+            && (WasmEmit.frameRegionBytesFor 3200 == 13107200)
+            && (WasmEmit.frameRegionBytesFor 8 == 1024 * 1024)
+            && (WasmEmit.frameChainBytesFor 3200 > WasmEmit.frameChainBytesFor 1024)
+            && (WasmEmit.frameChainBytesFor 3200 // 44 >= 5 * 11898)
+            && (WasmEmit.frameChainBytesFor 1024 // 44 >= 11898)
+    )
+
     -- ============ THE FOLD'S VALUE MODEL ON THE JS SHIM (closure-fold M2, Q4) ============
     -- WHY THIS ROW EXISTS.  `Mid/Js/Emit.elm`'s shim had NO pin at all: the jsrun
     -- rows read BEHAVIOUR, and behaviour stays green through a shim that roots
@@ -4301,7 +4335,7 @@ checks rt rawMidText =
             && String.contains "if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], -1)); }" w
             && String.contains "var $f = $fnTab[$h];" w
             && String.contains "function $unboxVal(w) {" w
-            && String.contains "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' sites=' + $siteCount; }" w
+            && String.contains "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' sites=' + $siteCount + ' frames=' + $frPeak + ' frcap=' + ($frEnd - $frBase); }" w
             && String.contains "if ($capDbg && ($cellCount & 1048575) === 0)" w
             && not (String.contains "$internSites" w)
             && not (String.contains "$lamKey" w)
