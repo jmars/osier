@@ -293,13 +293,15 @@ Violation lines naming an invariant outside R1/R2/R3/R5/R6/R7 are counted in an
 
 ## Known findings to expect on the first real run
 
-**MEASURED, 2026-12-01 (unit `handoff-midcval-sweepfix`), on the 196-artifact
-corpus emitted at `77e5312` (the CURRENT emit, F12's frame-free seats
-included):** `midcval` reports **256,800 rows over 151 of 196 artifacts**
-(R1 130,737 / R2 115,946 / R3 10,117 / R5 0 / R6 0; 45 artifacts are `err`
-payloads, not IL) and **REFUSES 0**. That is the set `gate-baseline.tsv` is
-frozen from (was: 267,218 rows at `e41669c`, R1 130,888 / R2 116,244 /
-R3 20,086 — the unit before F12 moved the emit). Every class and its verdict:
+**THE FROZEN SET, MEASURED 2026-12-08 (this unit) by summing
+`tools/midcval/gate-baseline.tsv` on main @ `6f37062` — the CLOSURE-FOLD ARC's
+emit, which is the current one:** `midcval` reports **310,722 rows over 154 of
+199 artifacts** (R1 155,212 / R2 143,330 / R3 12,180 / R5 0 / R6 0; the other
+45 artifacts are `err` payloads, not IL), all 154 verdicts `FAIL` and none
+`REFUSED`. Every class and its verdict below is the triage of that set; the
+history, so an older run can be placed: 256,800 rows over 151 of 196 artifacts
+at `77e5312` (2026-12-01, unit `handoff-midcval-sweepfix`, F12's frame-free
+seats included), 267,218 rows at `e41669c` before F12 moved the emit.
 
 | class (mechanism) | verdict |
 | --- | --- |
@@ -371,6 +373,18 @@ deleted by a later WHOLE-FILE take of `run-elm-gate.sh` (`d3be8ad`), and
 re-landed as hunks by `handoff-midcval-sweepfix` — the ledger-#1023 class. The
 falsifier is one command: `rg -n 'midcval-sweep' tests/elm-fixtures/run-elm-gate.sh`
 must name the phase.
+
+**THE FREEZE DOOR ASKS THE VALIDATOR TOO** (the recurrence `w754` named, after
+`1019daa` staled this baseline silently). The phase runs only inside the gate,
+so a landing that re-froze the corpus (`tools/osier-corpus-ssa.sh --freeze`,
+or `--update` through the runner) and did not run the gate moved
+`gate-baseline.tsv` with nobody noticing. That door now runs a CANARY before it
+writes a baseline: one artifact (`dictbasic`) emitted the way the gate emits its
+own (a one-group `run.js --batch`, byte-identical to the script's per-group
+shape — MEASURED) and swept against this file through `gate-sweep.sh`. It is
+SILENT on agreement; a disagreement REFUSES the freeze (`--allow-midcval-stale`
+downgrades it to a warning), and a canary that cannot run (no Lean binary) says
+so loudly rather than passing.
 
 **THE BASELINE IS FROZEN FROM THE GATE'S OWN ARTIFACT SET, NOT `run-corpus.sh`'s
 PLAN.**  Those are different accumulations of the same groups (a directory glob
