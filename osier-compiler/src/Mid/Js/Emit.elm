@@ -1,4 +1,4 @@
-module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitLit, emitProgram, emitProgramWasm, valueModelText)
+module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, closureModelText, emitLit, emitProgram, emitProgramWasm, valueModelText)
 
 -- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
 -- handoff-jsbackend-u2).
@@ -1865,16 +1865,18 @@ emitLam arities l =
             else
                 0
 
-        -- GC U5-TAIL, THE CAPTURE BLOCK'S REMAINDER: a JS closure's captured
-        -- words live in V8's environment, which the marker cannot see, so a
-        -- Parser built here and captured there is swept the moment the creating
-        -- frame returns — MEASURED as the js self-host door's wall
+        -- THE CELL'S CAPTURE LIST (M2 of the closure fold).  A JS closure's
+        -- captured words live in V8's environment, which the marker cannot see,
+        -- so a Parser built here and captured there was swept the moment the
+        -- creating frame returned — MEASURED as the js self-host door's wall
         -- (`tools/js-selfhost.sh --only '^(nested)$'`, 1.2 s, `js: non-exhaustive
         -- let pattern` inside `ParserFast.offsetSourceAndThen`: the value the
         -- let destructures is a Parser whose TAG element had been reclaimed).
-        -- The registry is the same seat `$part` uses for a partial's captures:
-        -- permanent, deduped by VALUE, and it can only RETAIN, never free a live
-        -- word.
+        -- These ids are what `$mkClosure` writes into the closure's SCANNED
+        -- tag-6 cell, which is the closure's VALUE from creation: the cell is
+        -- the root, so the collector — not a permanent JS-side registry — owns
+        -- their lifetime (M2 deleted the permanent capture registry; a closure's
+        -- captures ride its own cell and nothing else).
         captured =
             if RtLayout.isWord32Layout arities.layout then
                 let
@@ -1903,11 +1905,9 @@ emitLam arities l =
                 ++ frameTryClose ctx
                 ++ " }; g.a = "
                 ++ ByteString.fromInt (List.length l.params)
-                ++ "; "
-                ++ captureRegister ctx captured
-                ++ "return "
+                ++ "; return "
                 ++ (if RtLayout.isWord32Layout arities.layout then
-                        -- THE FOLD (M1): the Lam's VALUE is the scanned cell
+                        -- THE FOLD: the Lam's VALUE is the scanned cell
                         -- `$mkClosure` builds — the JS function is only the code
                         -- half (`$fnTab[handle]`).  The val arm keeps `g`
                         -- byte-identical: its values are JS objects and no
@@ -1922,31 +1922,9 @@ emitLam arities l =
         (emitExp ctx l.body)
 
 
-{-| The captures of a `Lam`, registered at CREATION: `g.cap` carries them and one
-`$capReg(g.cap)` offers them to the residual registry.  Creation is the only
-moment they are still named by the creating frame's slots, so it is the only
-moment nothing can be collected out from under the call.
-
-GC U6: `g.cap` is what makes the SCANNED CAPTURE BLOCK work — `$boxVal` folds
-this list into the closure's cell (`__box_lambda`'s capture words), so a cell
-that is LIVE roots them and they die with it.  The registry stays as the
-RESIDUAL (`OSIER_JS_CAPREG=0` turns it off and MEASURES what the cells leave
-uncovered): the one window a cell cannot cover is a closure that outlives every
-frame that named it and is not yet boxed.
--}
-captureRegister : Ctx -> List Int -> String
-captureRegister ctx captured =
-    if List.isEmpty captured || not (RtLayout.isWord32Layout ctx.layout) then
-        ""
-
-    else
-        "g.cap = " ++ capturedText captured ++ "; $capReg(g.cap); "
-
-
-{-| The captured binders as a JS array literal.  Under the fold this is what
-goes IN the closure's cell (`$mkClosure(g, [v3, v7])`); for M1 it is also the
-list `captureRegister` hands the residual registry, so the two spellings of
-"the captures" cannot drift apart.
+{-| The captured binders as a JS array literal — the capture list `$mkClosure`
+writes into the closure's cell (`$mkClosure(g, [v3, v7])`).  M2 deleted the
+registry, so this is the only spelling of "the captures" left.
 -}
 capturedText : List Int -> String
 capturedText ids =
@@ -2930,6 +2908,22 @@ valueModelText layout =
         )
 
 
+{-| THE JS-SIDE CLOSURE MODEL for one layout instance — the seam the fold's
+Q4 row reads, `valueModelText`'s twin: the closure half of the shim
+(`shimClosures`) plus the boundary's box/unbox arms (`boundaryBoxText`), which
+is where `$boxVal`/`$unboxVal`/`$closureFn` live.  It is the text the row must
+be able to assert on: under the fold a closure's VALUE is a scanned tag-6 cell
+built at creation (`$mkClosure`), `$app` roots that cell in slot 0 and resolves
+it through `$closureFn`, and there is no capture registry — and the val arm
+carries NONE of it (`return g`).  Exported for the same reason
+`valueModelText` is: the row reads the emitted text without emitting a whole
+program at w32.
+-}
+closureModelText : RtLayout.ValLayout -> String
+closureModelText layout =
+    ByteString.join "\n" (shimClosures layout ++ boundaryBoxText layout)
+
+
 shimValues : RtLayout.ValLayout -> List String
 shimValues layout =
     -- VAL-REMOVAL V2/J3: the tags are the INSTANCE's, not literals (at
@@ -3213,9 +3207,17 @@ shimClosures layout =
     , "// and not belt-and-braces: frames mirror a function's OWN binders, so a"
     , "// nested Lam's free variable that is the OUTER Lam's capture is in no slot"
     , "// at the inner Lam's creation — the cell this builds is its only root."
+    , "//"
+    , "// THERE IS NO CAPTURE REGISTRY (M2).  The cell IS the closure's value, so"
+    , "// its captures are reachable wherever the closure is: the collector decides"
+    , "// their lifetime, not a permanent JS-side seat that can only retain.  At the"
+    , "// js self-host door that registry held every parse step ever taken — 30.1 MB"
+    , "// of live heap — and M2 deleted it, along with the off-switch that measured"
+    , "// what it covered."
     ]
         ++ (if RtLayout.isWord32Layout layout then
-                [ "function $mkClosure(g, caps, cache) {"
+                [ "var $cellCount = 0;"
+                , "function $mkClosure(g, caps, cache) {"
                 , "  var $cs = heapWords(caps);"
                 , "  var $n = $cs.length;"
                 , "  if ($n > 0) {"
@@ -3223,6 +3225,7 @@ shimClosures layout =
                 , "    for (var $i = 0; $i < $n; $i = $i + 1) { $rtSet($i, $cs[$i]); }"
                 , "  }"
                 , "  var $cell = Number($wasmEx.__box_lambda($fnIdOf(g), BigInt(typeof g.a === \"number\" ? g.a : 0), BigInt($n)));"
+                , "  $cellCount = $cellCount + 1;"
                 , "  if ($n > 0) {"
                 , "    // THE VIEW IS REFETCHED AFTER THE ALLOCATION: `__box_lambda` can"
                 , "    // `memory.grow`, and a view taken before it is detached."
@@ -3238,6 +3241,17 @@ shimClosures layout =
                 , "  // later root seat feeds the marker — `$boxVal` passes `cache === false`."
                 , "  if (cache !== false) { g.$cell = $cell; }"
                 , "  return $cell;"
+                , "}"
+                , "// THE FOLD'S ONLY INSTRUMENT (the registry's 65.9 MB per-registration"
+                , "// line went with the registry): on `exit`, under `OSIER_JS_CAPDBG=1`,"
+                , "// `fns=` is `$fnTab.length` — the V8-side growth of the handle table,"
+                , "// one entry per closure evaluation under the fold (the number that"
+                , "// decides whether per-site code is due) — and `cells=` counts the cells"
+                , "// `$mkClosure` built.  The `exit` EVENT, not the wasm `exit` seat: the"
+                , "// door's death is `osier_out_of_memory` -> `process.exit(1)`, which"
+                , "// never reaches the seat, and that death is the measurement."
+                , "if (process.env.OSIER_JS_CAPDBG === '1') {"
+                , "  process.on('exit', function () { process.stderr.write('fns=' + $fnTab.length + ' cells=' + $cellCount + String.fromCharCode(10)); });"
                 , "}"
                 , "function heapWords(ws) {"
                 , "  var $out = [];"
@@ -3304,24 +3318,12 @@ shimClosures layout =
     , "    return $app(f, args.concat(more));"
     , "  };"
     , "  g.a = f.a - args.length;"
-    , "  // M1 keeps `g.cap` as the Lam seat's source for the registry A/B; the"
-    , "  // VALUE is the cell below, whose capture 0 is the OUTER cell (`f.$cell` —"
-    , "  // the cell `$app` just resolved this function from, hence live in slot 0"
-    , "  // of its frame), so a partial's chain of captures cannot be dropped."
-    , "  g.cap = (f.cap ? f.cap.concat(args) : args);"
+    , "  // THE VALUE IS THE CELL BELOW, and its capture 0 is the OUTER cell"
+    , "  // (`f.$cell` — the cell `$app` just resolved this function from, hence"
+    , "  // live in slot 0 of its frame), so a partial's chain of captures cannot be"
+    , "  // dropped.  M2 deleted the registry: a partial that outlives its call site"
+    , "  // needs no permanent seat because its cell IS its value."
     ]
-        ++ (if RtLayout.isWord32Layout layout then
-                -- GC U5: THE PERMANENT SEAT.  `$app`'s window (above) covers the
-                -- captures only WHILE the partial is being applied; a partial
-                -- that outlives the call site that created it — every one of
-                -- them, by construction — holds its words in a JS array the
-                -- marker cannot see.  Register the NEW captures here, at the one
-                -- seat where a partial is born (see `captureRootText`).
-                [ "  $capReg(args);" ]
-
-            else
-                []
-           )
         ++ (if RtLayout.isWord32Layout layout then
                 [ "  return $mkClosure(g, [(f.$cell || 0)].concat(args));" ]
 
@@ -3842,153 +3844,8 @@ frameText layout =
         , "function $rtPop() { }"
         , "function $rtSet($i, $w) { }"
         , "function $rtArg($i, $w) { return $w; }"
-        , "function $capReg($args) { }"
         , ""
         ]
-
-
-{-| GC U5: THE PARTIAL-APPLICATION CAPTURE REGISTRY — the seat a PARTIAL's
-captured words live in for their whole lifetime, which is what w741 measured
-missing: `g.cap` is a JS array, the marker cannot see it, and under
-`OSIER_JS_GC_STRESS=1` the captured cell was swept and its block REUSED (the
-answer then reads the reused block's `len`: gcrootreg 3060 -> 3360, and 2 vs 8
-at churn 1 vs 20).  `$app`'s own window (`$rtSet` of `f.cap`) covers a partial
-only WHILE it is applied.
-
-THE SHAPE, and why each half of it:
-
-  * ONE ROOT, A CHAIN OF CHUNKS.  A chunk is a SCANNED vector block
-    (`__allocVector`, kind `tagVector`) in the GC heap; its last word is the
-    tagged body of the NEXT chunk.  The FIRST chunk is named by ONE row of the
-    VALUES TABLE — the permanent seat the plan picks (S7/Q2: rows are walked and
-    NEVER popped, unlike a root-registry entry, which a frame's `rootPopTo`
-    truncates).  So the whole registry costs one table row and grows without
-    bound: the marker reaches every chunk through the chain (`gcDrain` scans a
-    scanned body).
-
-  * CREATION IS THE ESCAPE.  A partial outlives the expression that built it by
-    construction — `$part` RETURNS the closure, so its captures are live at a
-    point where no frame slot names them.  A syntactic test at the emitter could
-    only skip the `$app($app(go,[caps]),[args])` spine shape, and skipping it is
-    UNSOUND (the outer call's arguments are evaluated, and allocate, BEFORE
-    `$app` mirrors `f.cap`).  What bounds the registry instead is DEDUPE: a
-    captured word is registered by VALUE, once (two partials holding the same
-    word need one root), so the retention is proportional to the DISTINCT
-    captured heap words, not to the number of partials.  MEASURED at the door:
-    4295 partials, 17128 captured words, but the lifted helper `$Mid_Rt_go_x36_…`
-    creates 4276 of them with the SAME captures, so the dedupe is what keeps this
-    seat off the heap's critical path.
-
-  * ONLY A HEAP WORD IS A ROOT.  A capture with `(w & 7) != heapPtrTag` is an
-    immediate or a JS value (a `Lam` in argument position is a JS FUNCTION, not
-    a word — nothing in linear memory names it, so there is nothing to root; that
-    is the plan's capture-block remainder, not this seat's).
-
-  * THE LIFETIME RULE, stated because the plan asks for an unregistration and
-    this lane cannot deliver one: an entry is PERMANENT for the process.  A JS
-    closure's death is V8's business (unobservable from here) and a partial may
-    be applied any number of times, so the only sound direction is to RETAIN —
-    that can over-approximate the live set, never free a live block.  The size is
-    the measurement (the `OSIER_JS_CAPDBG` census below).
-
-  * THE ORDER THAT KEEPS IT SOUND: the chunk is allocated, THEN its row is
-    installed, THEN the words are written.  Nothing allocates between those
-    three (host stores only), so a collect can never see a chunk the registry
-    does not name yet.
--}
-captureRootText : RtLayout.ValLayout -> List String
-captureRootText layout =
-    if RtLayout.isWord32Layout layout then
-        [ "// ============ GC U5: THE CAPTURE REGISTRY (a partial's words) ============"
-        , "// $capReg(args): append a partial's captured WORDS to the permanent registry"
-        , "// (see Mid.Js.Emit's `captureRootText` for the shape and the lifetime rule)."
-        , "var $capCur = 0;"
-        , "var $capUsed = 0;"
-        , "var $capCap = 512;"
-        , "var $capRow = -1;"
-        , "var $capChunks = 0;"
-        , "var $capWords = 0;"
-        , "var $capSeen = new Set();"
-        , "var $capDbg = (process.env.OSIER_JS_CAPDBG === '1');"
-        , "// GC U6: THE REGISTRY IS THE RESIDUAL, AND IT IS ON BY DEFAULT.  A"
-        , "// closure's captured heap words now ride its own SCANNED cell"
-        , "// (`__box_lambda`'s folded capture words, Mid.Wasm.Emit), so a capture"
-        , "// NAMED BY A LIVE CELL is rooted already and needs no permanent entry —"
-        , "// `OSIER_JS_CAPREG=0` runs on the cell rule alone and MEASURES what it"
-        , "// leaves uncovered.  It is not the default because the window it covers is"
-        , "// real and measured: a closure that outlives every frame that named it and"
-        , "// is not yet boxed has its captures in `g.cap` and nowhere the marker can"
-        , "// reach (w744's 1.2 s `js: non-exhaustive let pattern`, reproduced at this"
-        , "// unit with the cell in place).  The census rides the debug line either"
-        , "// way."
-        , "var $capRegOn = (process.env.OSIER_JS_CAPREG !== '0');"
-        , "var $capPartials = 0;"
-        , "var $capSites = {};"
-        , "function $capSiteOf() {"
-        , "  var $st = String((new Error()).stack || '');"
-        , "  var $ls = $st.split(String.fromCharCode(10));"
-        , "  for (var $i = 1; $i < $ls.length; $i = $i + 1) {"
-        , "    var $m = $ls[$i].match(/at (\\$[A-Za-z0-9_]+|g) /);"
-        , "    if ($m && $m[1] !== '$part' && $m[1] !== '$app' && $m[1] !== 'g' && $m[1].indexOf('$cap') !== 0) { return $m[1]; }"
-        , "  }"
-        , "  return '?';"
-        , "}"
-        , "function $capNew() {"
-        , "  var $prev = $capCur;"
-        , "  var $body = Number($wasmEx.__allocVector(BigInt($capCap)));"
-        , "  if ($body === 0) { $die('js: gc capture registry: the vector allocator refused a chunk'); }"
-        , "  if ($prev !== 0) {"
-        , "    // THE LINK: the previous chunk's LAST word names this one, so one row"
-        , "    // roots the whole chain."
-        , "    $wasmMem().setInt32($prev + 4 * ($capCap - 1), ($body + " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") | 0, true);"
-        , "  } else {"
-        , "    var $tab = Number($wasmMem().getBigInt64(Number($hostCells()) + 32, true));"
-        , "    if ($tab === 0) { $die('js: gc capture registry: the values table is not installed (a partial was created before boot)'); }"
-        , "    for (var $i = 0; $i < 256 && $capRow < 0; $i = $i + 1) {"
-        , "      var $row = $tab + 16 * $i;"
-        , "      if ($wasmMem().getBigInt64($row, true) === 0n) {"
-        , "        $wasmMem().setBigInt64($row, 1n, true);"
-        , "        $wasmMem().setInt32($row + 8, ($body + " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") | 0, true);"
-        , "        $capRow = $i;"
-        , "      }"
-        , "    }"
-        , "    if ($capRow < 0) { $die('js: gc capture registry: no free row in the values table'); }"
-        , "  }"
-        , "  $capCur = $body;"
-        , "  $capUsed = 0;"
-        , "  $capChunks = $capChunks + 1;"
-        , "}"
-        , "function $capReg($args) {"
-        , "  if ($capDbg) {"
-        , "    $capPartials = $capPartials + 1;"
-        , "    var $site = $capSiteOf();"
-        , "    $capSites[$site] = ($capSites[$site] || 0) + 1;"
-        , "    process.stderr.write('cap: partial#' + $capPartials + ' site=' + $site + ' k=' + $args.length + ' words=' + $args.join(',') + String.fromCharCode(10));"
-        , "  }"
-        , "  if (!$capRegOn) { return; }"
-        , "  for (var $i = 0; $i < $args.length; $i = $i + 1) {"
-        , "    var $w = $args[$i];"
-        , "    if (typeof $w === 'bigint') { $w = Number($w); }"
-        , "    if (typeof $w !== 'number') { continue; }"
-        , "    if (($w & 7) !== " ++ ByteString.fromInt (RtLayout.heapPtrTag layout) ++ ") { continue; }"
-        , "    if ($capSeen.has($w)) { continue; }"
-        , "    $capSeen.add($w);"
-        , "    if ($capCur === 0 || $capUsed >= $capCap - 1) { $capNew(); }"
-        , "    $wasmMem().setInt32($capCur + 4 * $capUsed, $w | 0, true);"
-        , "    $capUsed = $capUsed + 1;"
-        , "    $capWords = $capWords + 1;"
-        , "  }"
-        , "}"
-        , "if ($capDbg) {"
-        , "  process.on('exit', function () {"
-        , "    process.stderr.write('cap: registry row=' + $capRow + ' chunks=' + $capChunks + ' words=' + $capWords + ' partials=' + $capPartials + ' sites=' + JSON.stringify($capSites) + String.fromCharCode(10));"
-        , "  });"
-        , "}"
-        , ""
-        ]
-
-    else
-        [ "function $capReg($args) { }" ]
 
 
 wasmHost : RtLayout.ValLayout -> WasmBridge -> FloatShape -> List String
@@ -5140,6 +4997,6 @@ wasmHost layout bridge entryShape =
     , "  }"
     , "  return BigInt(id);"
     , "}"
-    ] ++ boundaryBoxText layout ++ frameText layout ++ captureRootText layout ++ [
+    ] ++ boundaryBoxText layout ++ frameText layout ++ [
       ""
     ]

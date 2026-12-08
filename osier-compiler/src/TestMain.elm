@@ -28,6 +28,7 @@ import IntegerLiteral exposing (IntegerLiteral(..))
 import ParserFast
 import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), Match(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.FromAst as FromAst
+import Mid.Js.Emit as JsEmit
 import Mid.Module as MidModule
 import Mid.Qbe.Affine as QbeAffine
 import Mid.Qbe.Defunc as QbeDefunc
@@ -4203,6 +4204,66 @@ checks rt rawMidText =
             _ ->
                 False
         )
+
+    -- ============ THE FOLD'S VALUE MODEL ON THE JS SHIM (closure-fold M2, Q4) ============
+    -- WHY THIS ROW EXISTS.  `Mid/Js/Emit.elm`'s shim had NO pin at all: the jsrun
+    -- rows read BEHAVIOUR, and behaviour stays green through a shim that roots
+    -- nothing until the ONE mode that reclaims (`OSIER_JS_GC_STRESS=1`).  Since
+    -- M2 the closure CELL is LOAD-BEARING — it is the only root a `Lam`'s and a
+    -- `$part`'s captures have at the js self-host door, where the deleted
+    -- registry used to hold every parse step ever taken — so the shape gets a
+    -- red-able row.  DIFFERENTIAL, the w747 FRAME row's form: the property in the
+    -- WORD arm's text (`RtLayout.word32Layout`, the lane that ships) and its
+    -- ABSENCE in the val arm's (its values are JS objects no collector walks, so
+    -- a closure there is still `return g` — the emitter's `isWord32Layout` seam).
+    , check "THE JS SHIM'S CLOSURE VALUE MODEL (closure-fold M2/Q4): at w32 a Lam and a `$part` EVALUATE to the scanned tag-6 cell `$mkClosure` builds — its capture words written past the four fixed body words (`4 + $j`) inside the temporary frame that is their only root, one cell per evaluation with NO cache for a defun's — `$app` roots that cell in slot 0 BEFORE the arguments are mirrored and resolves it through `$closureFn` BEFORE the arity check, `$part` carries the OUTER cell as capture 0, `$boxVal` passes a NUMBER through (the value already IS the cell), `$unboxVal` returns the cell and keeps its existence check, the `fns=/cells=` census is the only instrument left — and there is NO capture registry (`$capReg`/`g.cap`/`$capSeen`/`$capRow`/`OSIER_JS_CAPREG` all gone). The val arm carries NONE of it. Differential on the emitted shim text at the two layouts"
+    (\() ->
+        let
+            w =
+                JsEmit.closureModelText RtLayout.word32Layout
+
+            v =
+                JsEmit.closureModelText RtLayout.wordLayout
+
+            -- `a` occurs before `b` (both must occur, or the row is RED: a
+            -- missing pin cannot pass for an order that was never emitted)
+            before a b =
+                case ( String.indexes a w, String.indexes b w ) of
+                    ( x :: _, y :: _ ) ->
+                        x < y
+
+                    _ ->
+                        False
+        in
+        String.contains "function $mkClosure(g, caps, cache) {" w
+            && String.contains "var $cs = heapWords(caps);" w
+            && String.contains "$rtPush($n);" w
+            && String.contains "__box_lambda($fnIdOf(g)" w
+            && String.contains "$mv.setInt32($body + 4 * (4 + $j), $cs[$j] | 0, true);" w
+            && String.contains "if (cache !== false) { g.$cell = $cell; }" w
+            && String.contains "var $cell0 = (typeof f === \"function\") ? (f.$cell || 0) : Number(f);" w
+            && String.contains "$rtSet(0, $cell0);" w
+            && before "$rtSet(0, $cell0);" "$rtSet(1 + $i0, args[$i0]);"
+            && String.contains "return $mkClosure(g, [(f.$cell || 0)].concat(args));" w
+            && String.contains "if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], false)); }" w
+            && String.contains "$closureFn(f)" w
+            && before "$closureFn(f)" "applied a value that is not a closure"
+            && String.contains "var $f = $fnTab[$h];" w
+            && String.contains "function $unboxVal(w) {" w
+            && String.contains "fns=' + $fnTab.length + ' cells=' + $cellCount" w
+            && not (String.contains "$capReg" w)
+            && not (String.contains "g.cap" w)
+            && not (String.contains "$capSeen" w)
+            && not (String.contains "$capRow" w)
+            && not (String.contains "OSIER_JS_CAPREG" w)
+            && String.contains "return g;" v
+            && not (String.contains "function $mkClosure(" v)
+            && not (String.contains "var $cell0" v)
+            && not (String.contains "g.$cell = $cell;" v)
+            && not (String.contains "$rtSet(0" v)
+            && not (String.contains "$closureFn" v)
+            && not (String.contains "OSIER_JS_CAPDBG" v)
+    )
 
     -- THE LATENT SET IS EMPTY, AND THE PROLOGUE IS WHAT IS PINNED (perf
     -- word-arm-latent settle).  The class audit table in `Mid/Rt.elm` named
