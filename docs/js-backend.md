@@ -55,15 +55,36 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   detached ... ArrayBuffer`). MEASURED after: `PROBE_ENV=hello` -> `"5|EQ|h"`; the whole `jsrun`
   set still green; `tools/js-selfhost.sh --wall` pins both halves.
 - **The frontier, named** (as-built after the EFFECT-HOST unit):
-  (a) THE CLOSURE CROSSING IS PORTED (P3). A JS closure crosses as the runtime's own tag-6 cell —
-  `[desc, arity<<3, handle+1, cnt<<3]`, with the NEGATIVE host marker at the descriptor's word 0 —
-  built by `__box_lambda`, read back by `__unbox_lambda`, and applied from inside wasm by a host arm
-  in BOTH dispatchers (`rt_callN` and the two-range `rt_call2r`, which had none: a boxed closure
-  applied through `Rt.apply` used to trap `table index is out of bounds`). The `argv` contract is
-  settled at the VALUE WORD: the block holds 4-byte words (the value stride) and the host reads
-  `getInt32(argv + 4*i)` — MEASURED, the old 8-byte store at a 4-byte stride answered
-  `arg1<<32 | arg0` for argument 0. `$app` unboxes a word-shaped closure read back out of a
-  wasm-built structure, and `$unboxVal` maps a tag-6 cell to its `$fnTab` function.
+  (a) THE CLOSURE IS A SCANNED GC CELL FROM CREATION (the closure-fold arc, M1+M2, landed `aad749b`;
+  it began as P3's "crossing"). A JS closure's VALUE is the runtime's own tag-6 cell —
+  `[desc, arity<<3, handle+1, 0, cap 0..cnt-1]`, with the NEGATIVE host marker at the descriptor's
+  word 0 and the descriptor at `body+(4+cnt)*4`, past the counted range — built by `__box_lambda` and
+  read back by `__unbox_lambda`, and applied from inside wasm by a host arm in BOTH dispatchers
+  (`rt_callN` and the two-range `rt_call2r`, which had none: a boxed closure applied through
+  `Rt.apply` used to trap `table index is out of bounds`). THE COUNT WORD IS REWRITTEN to `4+cnt`
+  AFTER the allocation, so the collector's walk reads the four fixed words and then the captures AS
+  VALUES — that rewrite is what makes the captures collectable, and it is why `$fnIdOf` skips every
+  handle id ≡ 6 (mod 8) (1/8 of the ids are burned: body 2 is `handle+1`, and `111` is the runtime's
+  reserved dead-body tag the walk dies on). THE JS FUNCTION SURVIVES ONLY AS THE CODE HALF,
+  `$fnTab[handle]`: the host's `$mkClosure(g, caps)` builds the cell and roots the captures in a
+  TEMPORARY GC frame across its one allocation — LOAD-BEARING, not belt-and-braces, because frames
+  mirror a defun's OWN binders, so a nested Lam's capture of an OUTER Lam's capture is in no frame at
+  the inner Lam's creation and the new cell is its only root. `$app` roots the CELL in slot 0 of its
+  frame (a WORD the walk can mark — the reason the fold moved the VALUE model and not just the
+  boxing) with the arguments in 1..n, resolves the code with `$closureFn` (`$fnTab[handle]`) BEFORE
+  the arity check, and `$part` builds its cell with the OUTER cell as capture 0. `$bnd` passes a
+  closure through unchanged; `$boxVal` boxes a BARE JS function (a `GRef` name) once and passes a
+  cell word through; `$unboxVal` returns the CELL WORD — crossing is the identity, with the named die
+  kept for a handle that is not in `$fnTab`. THE CAPTURE REGISTRY IS GONE (M2): the roots are the
+  frames and the heap.
+  The `argv` contract is settled at the VALUE WORD: the block holds 4-byte words (the value stride)
+  and the host reads `getInt32(argv + 4*i)` — MEASURED, the old 8-byte store at a 4-byte stride
+  answered `arg1<<32 | arg0` for argument 0.
+  F2 PLACEHOLDER (NOT LANDED): the handle is PER CLOSURE EVALUATION today, so V8's `$fnIdOf` Map
+  reaches its 2^24-entry cap — MEASURED, the self-host door dies at 19,173,963 distinct closures
+  (4.5 min, `RangeError: Map maximum size exceeded`). F2 interns a handle per SITE (`g` hoisted to a
+  per-site constant, captures read `$capGet(self, k)` from the cell, `__host_call` handed the cell
+  instead of the handle); this paragraph is rewritten when it lands.
   (b) THE EFFECT HOST IS PORTED and the seven effect/timing rows RUN (2026-12-06). The trap that
   blocked them was `memory access out of bounds` inside the wasm boot, and it was FOUR defects, each
   found by running one seat further: (i) `Rt.hostInit` sized the host blob at the VALUE stride
@@ -352,10 +373,11 @@ js door reaches a VERDICT yet, so the two loops are not comparable until W6 move
   this lane since the GC arc's U4 (`Rt.gcAlloc`/`Rt.collect` lower from their runtime.mid trees), so
   the pinned 64 MiB is a budget the collector manages rather than a ceiling that ends the program;
   `osier_out_of_memory` still makes an exhausted C heap one named line (exit 1), never corruption.
-  A JS closure crosses as a tag-6 cell whose payload is an id into the host's `$fnTab` (identity-
-  preserving; `__unbox_lambda` reads it back), and the synthesized `rt_callN` dispatchers' `fn < 0`
-  branch forwards to the `__host_call` import, which re-enters JS (`$app`). The reverse direction
-  (wasm closure called from JS) works through the function table + `call_indirect` (W8b).
+  A JS closure IS a tag-6 cell from creation and its body names its `$fnTab` handle (crossing is the
+  identity: `__unbox_lambda` reads the handle back, `$unboxVal` returns the CELL WORD), and the
+  synthesized `rt_callN` dispatchers' `fn < 0` branch forwards to the `__host_call` import, which
+  re-enters JS (`$app`) and roots the resolved cell in slot 0 of that call's frame. The reverse
+  direction (wasm closure called from JS) works through the function table + `call_indirect` (W8b).
 - **Boot**: the wasm module's `__boot` calls the osier entry through the `__osier_entry` import,
   runs the effect loop (`Rt.hostRun`, seeded from W8e) when the entry is a Program (classified by the
   runtime's own `Rt.hostIsProgram`), and prints with the runtime's own `Rt.printValue` in wasm — no
