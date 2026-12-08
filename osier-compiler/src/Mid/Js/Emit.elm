@@ -405,8 +405,10 @@ emitProgramWasm layout bridge floats defuns entryKey =
         Ok bodies ->
             Result.map
                 (\driver ->
-                    ByteString.join "\n"
-                        (List.concat [ header defuns entryKey, shim layout, wasmHost layout bridge floats.entry, bodies, [ driver, "" ] ])
+                    stampLamSites
+                        (ByteString.join "\n"
+                            (List.concat [ header defuns entryKey, shim layout, wasmHost layout bridge floats.entry, bodies, [ driver, "" ] ])
+                        )
                 )
                 (entryDriver ctx entryKey)
 
@@ -1912,7 +1914,13 @@ emitLam arities l =
                         -- half (`$fnTab[handle]`).  The val arm keeps `g`
                         -- byte-identical: its values are JS objects and no
                         -- collector walks them.
-                        "$mkClosure(g, " ++ capturedText captured ++ ")"
+                        --
+                        -- THE THIRD ARGUMENT IS THE SITE (closure interning):
+                        -- every `$mkClosure` call carries a marker that
+                        -- `stampLamSites` numbers, so the handle can key on
+                        -- WHAT THE CLOSURE IS (this site's code + its captured
+                        -- values) instead of on the evaluation.
+                        "$mkClosure(g, " ++ capturedText captured ++ ", " ++ lamSiteMarker ++ ")"
 
                     else
                         "g"
@@ -1923,12 +1931,52 @@ emitLam arities l =
 
 
 {-| The captured binders as a JS array literal — the capture list `$mkClosure`
-writes into the closure's cell (`$mkClosure(g, [v3, v7])`).  M2 deleted the
-registry, so this is the only spelling of "the captures" left.
+writes into the closure's cell (`$mkClosure(g, [v3, v7], site)`).  M2 deleted
+the registry, so this is the only spelling of "the captures" left; F2's intern
+keys on the same list.
 -}
 capturedText : List Int -> String
 capturedText ids =
     "[" ++ String.join ", " (List.map (\id -> "v" ++ String.fromInt id) ids) ++ "]"
+
+
+{-| THE PLACEHOLDER EVERY `$mkClosure` CALL CARRIES ITS SITE IN, and
+`stampLamSites` is what turns it into a number.
+
+WHY A MARKER AND NOT AN EMITTER COUNTER: the emitter threads `Ctx` immutably
+(a pure `Exp -> Result String String`), so there is nowhere to put "the next
+site id", and a pre-pass that numbered the IR would have to emit every body
+twice.  The module text is assembled ONCE, so one pass over it assigns the ids
+in emission order — deterministic, because the defun list and every `List` the
+emit walks are.
+
+WHY IT IS EXACT: the ids only have to tell two SITES apart (the captured
+values are the other half of the key, compared exactly at run time), so the
+numbering needs the marker to occur exactly once per site and NOWHERE ELSE.
+The marker starts with a raw `0x01`, and `jsStringChar` escapes every char
+below 32 as `\u000X`, so no emitted string literal — hence no source text —
+can produce one: a program whose own source contained this byte still emits
+`\u0001` for it.  A marker that were somehow missed would be left in the
+artifact as `0x01$lam`, which is not a JS expression, so a numbering bug is a
+SyntaxError at load and never a silently shared closure.
+-}
+lamSiteMarker : String
+lamSiteMarker =
+    String.cons (Char.fromCode 1) "$lam"
+
+
+{-| Number the marker occurrences 1..n, in the module text's own order.  The
+number lands where the marker was, so `$mkClosure(g, [v3], <marker>)` becomes
+`$mkClosure(g, [v3], 7)` and the handle's site key is 7.
+-}
+stampLamSites : String -> String
+stampLamSites text =
+    case String.split lamSiteMarker text of
+        [] ->
+            text
+
+        first :: rest ->
+            String.join "" (first :: List.indexedMap (\i seg -> String.fromInt (i + 1) ++ seg) rest)
 
 
 {-| Every id this expression READS (`Var`), not the ones it binds.  A nested
@@ -2913,8 +2961,9 @@ Q4 row reads, `valueModelText`'s twin: the closure half of the shim
 (`shimClosures`) plus the boundary's box/unbox arms (`boundaryBoxText`), which
 is where `$boxVal`/`$unboxVal`/`$closureFn` live.  It is the text the row must
 be able to assert on: under the fold a closure's VALUE is a scanned tag-6 cell
-built at creation (`$mkClosure`), `$app` roots that cell in slot 0 and resolves
-it through `$closureFn`, and there is no capture registry — and the val arm
+built at creation (`$mkClosure`), `$app` roots the cell it was HANDED in slot 0
+and resolves it through `$closureFn`, the HANDLE is interned on the site id plus
+the captured values (F2), and there is no capture registry — and the val arm
 carries NONE of it (`return g`).  Exported for the same reason
 `valueModelText` is: the row reads the emitted text without emitting a whole
 program at w32.
@@ -3198,11 +3247,18 @@ shimClosures layout =
     , "// THE FOLD (M1): a closure's VALUE is the SCANNED tag-6 cell `$mkClosure`"
     , "// builds (`$fnTab[handle]` is only the code half), so `$app` is handed"
     , "// either a CELL WORD or a plain JS function (a module-level defun, or the"
-    , "// `$fnTab` entry a cell resolves to).  Its ROOT SEAT is the cell — slot 0 of"
-    , "// this call's frame — so the cell's captured words stay reachable while the"
-    , "// callee runs and allocates; the arguments follow in slots 1..n."
+    , "// `$fnTab` entry a cell resolves to).  Its ROOT SEAT is the cell it was"
+    , "// HANDED — slot 0 of this call's frame — so the cell's captured words stay"
+    , "// reachable while the callee runs and allocates; the arguments follow in"
+    , "// slots 1..n.  A cell is rooted only when this call was handed one: since"
+    , "// the intern (F2) a handle names MANY cells, so the cell a function object"
+    , "// was once created with is not necessarily the live one, and a stale word"
+    , "// fed to the marker is worse than no root at all.  What roots the captures"
+    , "// in the function case is the cell the APPLIER holds (a wasm frame slot or"
+    , "// the heap object wasm read it from) — and that cell's words are the same"
+    , "// ones."
     , "//"
-    , "// $mkClosure(g, caps): build that cell.  The captures are bound into a"
+    , "// $mkClosure(g, caps, site): build that cell.  The captures are bound into a"
     , "// TEMPORARY frame across `__box_lambda`'s allocation, which is LOAD-BEARING"
     , "// and not belt-and-braces: frames mirror a function's OWN binders, so a"
     , "// nested Lam's free variable that is the OUTER Lam's capture is in no slot"
@@ -3213,18 +3269,95 @@ shimClosures layout =
     , "// their lifetime, not a permanent JS-side seat that can only retain.  At the"
     , "// js self-host door that registry held every parse step ever taken — 30.1 MB"
     , "// of live heap — and M2 deleted it, along with the off-switch that measured"
-    , "// what it covered."
+    , "// what it covered.  What the fold left was one HANDLE per EVALUATION, which"
+    , "// is V8's 2^24 Map cap; the intern below is what that wall bought."
     ]
         ++ (if RtLayout.isWord32Layout layout then
                 [ "var $cellCount = 0;"
-                , "function $mkClosure(g, caps, cache) {"
+                , "// ============ THE CLOSURE INTERN (closure-fold F2) ============"
+                , "// A closure's HANDLE keys on WHAT THE CLOSURE IS — the site's code (a"
+                , "// number `stampLamSites` put in this file) plus every captured VALUE —"
+                , "// not on the evaluation, so re-evaluating the same closure reuses one"
+                , "// `$fnTab` entry instead of taking a fresh one.  MEASURED before it:"
+                , "// the js self-host door died on V8's 2^24 Map cap at `fns=19173963`"
+                , "// (= 2^24 x 8/7, the id residue skip), one handle per EVALUATION,"
+                , "// 22,832,575 evaluations in 4.5 min of one parse."
+                , "//"
+                , "// WHAT IS SHARED, AND WHAT IS NOT.  The HANDLE is shared: `$fnTab` and"
+                , "// `$fnIds` then grow with the distinct closures, not with the"
+                , "// evaluations.  The CELL is NOT: it is one per evaluation, because an"
+                , "// interned cell would be an address `$internSites` holds WITHOUT"
+                , "// rooting it, and the marker would follow a reclaimed block the"
+                , "// moment the last use dropped (the permanent-root registry is what M2"
+                , "// deleted).  A hit's fresh cell carries the same words, so it roots"
+                , "// the same objects the first cell held — which is what makes a hit's"
+                , "// reused handle safe to resolve: the code function `$fnTab` kept is the"
+                , "// FIRST evaluation's, and its V8 environment holds word-equal captures."
+                , "//"
+                , "// EXACTNESS: the bucket key is a HASH; the answer is `$sameVals` over"
+                , "// the full capture list, so a hash collision costs a bucket entry and"
+                , "// never a shared closure.  A partial's outer closure rides capture 0:"
+                , "// its CELL WORD when the apply was handed one, else its own handle"
+                , "// SCALED BY 8 — the fixnum encoding (tag 0), so `heapWords` can never"
+                , "// mistake it for a heap pointer: the identity is a KEY WORD ONLY,"
+                , "// never written into the cell (a plain JS function has no captures to"
+                , "// forget, and its handle is stable)."
+                , "var $internHits = 0;"
+                , "var $internMisses = 0;"
+                , "var $lamMisses = 0;"
+                , "var $partMisses = 0;"
+                , "var $internSites = [];"
+                , "function $sameVals(a, b) {"
+                , "  if (a.length !== b.length) { return false; }"
+                , "  for (var $i = 0; $i < a.length; $i = $i + 1) {"
+                , "    if (a[$i] !== b[$i]) { return false; }"
+                , "  }"
+                , "  return true;"
+                , "}"
+                , "function $lamKey(vals) {"
+                , "  var $h = 0;"
+                , "  for (var $i = 0; $i < vals.length; $i = $i + 1) {"
+                , "    var $x = vals[$i];"
+                , "    if (typeof $x === \"number\") { $h = ($h * 31 + ($x | 0)) | 0; }"
+                , "    else if (typeof $x === \"function\") { $h = ($h * 31 + (Number($fnIdOf($x)) | 0)) | 0; }"
+                , "    else { $h = ($h * 31 + 1) | 0; }"
+                , "  }"
+                , "  return $h;"
+                , "}"
+                , "function $mkClosure(g, caps, site, isPart) {"
                 , "  var $cs = heapWords(caps);"
                 , "  var $n = $cs.length;"
+                , "  var $handle = 0;"
+                , "  if (site > 0) {"
+                , "    var $m = $internSites[site];"
+                , "    if ($m === undefined) { $m = new Map(); $internSites[site] = $m; }"
+                , "    var $k = $lamKey(caps);"
+                , "    var $bucket = $m.get($k);"
+                , "    if ($bucket === undefined) { $bucket = []; $m.set($k, $bucket); }"
+                , "    for (var $b = 0; $b < $bucket.length; $b = $b + 1) {"
+                , "      if ($sameVals($bucket[$b].v, caps)) { $handle = $bucket[$b].h; $internHits = $internHits + 1; break; }"
+                , "    }"
+                , "    if ($handle === 0) {"
+                , "      $handle = Number($fnIdOf(g));"
+                , "      $bucket.push({ h: $handle, v: caps.slice(0) });"
+                , "      $internMisses = $internMisses + 1;"
+                , "      if (isPart === true) { $partMisses = $partMisses + 1; } else { $lamMisses = $lamMisses + 1; }"
+                , "      // THE GROWTH CURVE, because the door's death is a FATAL V8 OOM and"
+                , "      // a fatal abort fires NO `exit` event: the census is also written"
+                , "      // every 2^20 new keys, so the last line before an abort is the"
+                , "      // count.  Under CAPDBG only, and never on a passing program."
+                , "      if (process.env.OSIER_JS_CAPDBG === '1' && ($internMisses & 1048575) === 0) { process.stderr.write($censusLine() + String.fromCharCode(10)); }"
+                , "    }"
+                , "  } else {"
+                , "    // A DEFUN'S CELL (`$boxVal`): the handle is per FUNCTION, which is"
+                , "    // already stable, so there is nothing to intern."
+                , "    $handle = Number($fnIdOf(g));"
+                , "  }"
                 , "  if ($n > 0) {"
                 , "    $rtPush($n);"
                 , "    for (var $i = 0; $i < $n; $i = $i + 1) { $rtSet($i, $cs[$i]); }"
                 , "  }"
-                , "  var $cell = Number($wasmEx.__box_lambda($fnIdOf(g), BigInt(typeof g.a === \"number\" ? g.a : 0), BigInt($n)));"
+                , "  var $cell = Number($wasmEx.__box_lambda(BigInt($handle), BigInt(typeof g.a === \"number\" ? g.a : 0), BigInt($n)));"
                 , "  $cellCount = $cellCount + 1;"
                 , "  if ($n > 0) {"
                 , "    // THE VIEW IS REFETCHED AFTER THE ALLOCATION: `__box_lambda` can"
@@ -3234,24 +3367,22 @@ shimClosures layout =
                 , "    for (var $j = 0; $j < $n; $j = $j + 1) { $mv.setInt32($body + 4 * (4 + $j), $cs[$j] | 0, true); }"
                 , "    $rtPop();"
                 , "  }"
-                , "  // A LAM/PARTIAL'S cell NAMES its function (one evaluation, one cell),"
-                , "  // which is what lets `$part` carry the outer cell.  A DEFUN's cell does"
-                , "  // not: one function object is boxed once per crossing, its last cell"
-                , "  // dies with that use, and a cached address would be a FREED block a"
-                , "  // later root seat feeds the marker — `$boxVal` passes `cache === false`."
-                , "  if (cache !== false) { g.$cell = $cell; }"
                 , "  return $cell;"
                 , "}"
-                , "// THE FOLD'S ONLY INSTRUMENT (the registry's 65.9 MB per-registration"
-                , "// line went with the registry): on `exit`, under `OSIER_JS_CAPDBG=1`,"
-                , "// `fns=` is `$fnTab.length` — the V8-side growth of the handle table,"
-                , "// one entry per closure evaluation under the fold (the number that"
-                , "// decides whether per-site code is due) — and `cells=` counts the cells"
-                , "// `$mkClosure` built.  The `exit` EVENT, not the wasm `exit` seat: the"
-                , "// door's death is `osier_out_of_memory` -> `process.exit(1)`, which"
-                , "// never reaches the seat, and that death is the measurement."
+                , "// THE FOLD'S INSTRUMENT (the registry's 65.9 MB per-registration"
+                , "// line went with the registry), under `OSIER_JS_CAPDBG=1`: `fns=` is"
+                , "// `$fnTab.length` — the V8-side growth of the handle table (one entry"
+                , "// per DISTINCT closure since the intern) — `cells=` counts the cells"
+                , "// `$mkClosure` built (still one per evaluation), `intern=`/`hits=` are"
+                , "// the distinct keys and the reused ones, and `lmiss=`/`pmiss=` split"
+                , "// the keys by generator (a Lam site's code+values vs a `$part`'s),"
+                , "// which is the number that says which half the next unit is about.  It"
+                , "// is written on `exit` AND every 2^20 new keys: a fatal V8 OOM aborts"
+                , "// without firing `exit`, so a line-on-exit-only census is ABSENT"
+                , "// exactly where the measurement is needed (MEASURED at the door)."
+                , "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' intern=' + $internMisses + ' hits=' + $internHits + ' lmiss=' + $lamMisses + ' pmiss=' + $partMisses; }"
                 , "if (process.env.OSIER_JS_CAPDBG === '1') {"
-                , "  process.on('exit', function () { process.stderr.write('fns=' + $fnTab.length + ' cells=' + $cellCount + String.fromCharCode(10)); });"
+                , "  process.on('exit', function () { process.stderr.write($censusLine() + String.fromCharCode(10)); });"
                 , "}"
                 , "function heapWords(ws) {"
                 , "  var $out = [];"
@@ -3270,9 +3401,12 @@ shimClosures layout =
     ]
         ++ (if RtLayout.isWord32Layout layout then
                 [ "  // THE CELL, ROOTED FIRST: the word (not the function object) is what"
-                , "  // this frame can make reachable, and a function's `.cap` array is a JS"
-                , "  // holder the marker cannot see."
-                , "  var $cell0 = (typeof f === \"function\") ? (f.$cell || 0) : Number(f);"
+                , "  // this frame can make reachable.  A NUMBER is a cell the caller handed"
+                , "  // over (live: it came from a mirrored variable or a spill slot); a"
+                , "  // FUNCTION is a defun or a `$fnTab` entry, and `0` is the only sound"
+                , "  // answer there (see the header: a function's own cell is not the live"
+                , "  // one under the intern)."
+                , "  var $cell0 = (typeof f === \"function\") ? 0 : Number(f);"
                 , "  var $n0 = args.length;"
                 , "  $rtPush(1 + $n0);"
                 , "  try {"
@@ -3302,8 +3436,18 @@ shimClosures layout =
     , "    throw new Error('js: applied a value that is not a closure');"
     , "  }"
     , "  if (args.length === f.a) { return f.apply(null, args); }"
-    , "  if (args.length < f.a) { return $part(f, args); }"
-    , "  return $app(f.apply(null, args.slice(0, f.a)), args.slice(f.a));"
+           ]
+        ++ (if RtLayout.isWord32Layout layout then
+                -- THE PARTIAL INHERITS THE CELL THIS CALL WAS HANDED (slot 0 of
+                -- the frame that is still open), never the one the function
+                -- object remembers: under the intern the remembered one is the
+                -- FIRST evaluation's and may have been reclaimed.
+                [ "  if (args.length < f.a) { return $part(f, args, $cell0); }" ]
+
+            else
+                [ "  if (args.length < f.a) { return $part(f, args); }" ]
+           )
+        ++ [ "  return $app(f.apply(null, args.slice(0, f.a)), args.slice(f.a));"
            ]
         ++ (if RtLayout.isWord32Layout layout then
                 [ "  } finally { $rtPop(); }" ]
@@ -3312,20 +3456,23 @@ shimClosures layout =
                 []
            )
         ++ [ "}"
-    , "function $part(f, args) {"
+    , "function $part(f, args, $cellOuter) {"
     , "  var g = function () {"
     , "    var more = Array.prototype.slice.call(arguments);"
     , "    return $app(f, args.concat(more));"
     , "  };"
     , "  g.a = f.a - args.length;"
-    , "  // THE VALUE IS THE CELL BELOW, and its capture 0 is the OUTER cell"
-    , "  // (`f.$cell` — the cell `$app` just resolved this function from, hence"
-    , "  // live in slot 0 of its frame), so a partial's chain of captures cannot be"
-    , "  // dropped.  M2 deleted the registry: a partial that outlives its call site"
-    , "  // needs no permanent seat because its cell IS its value."
+    , "  // THE VALUE IS THE CELL BELOW, and its capture 0 is the OUTER closure's"
+    , "  // identity (`$cellOuter` — the cell THIS apply was handed, still live in"
+    , "  // slot 0 of the frame above), so a partial's chain of captures cannot be"
+    , "  // dropped.  With no cell the identity is the function's handle SCALED BY 8"
+    , "  // (the fixnum encoding: `heapWords` drops it, so it never reaches the cell"
+    , "  // body, and `$sameVals` still tells two defuns' partials apart).  M2"
+    , "  // deleted the registry: a partial that outlives its call site needs no"
+    , "  // permanent seat because its cell IS its value."
     ]
         ++ (if RtLayout.isWord32Layout layout then
-                [ "  return $mkClosure(g, [(f.$cell || 0)].concat(args));" ]
+                [ "  return $mkClosure(g, [($cellOuter > 0 ? $cellOuter : (Number($fnIdOf(f)) * 8))].concat(args), " ++ lamSiteMarker ++ ", true);" ]
 
             else
                 [ "  return g;" ]
@@ -3395,9 +3542,11 @@ boundaryBoxText layout =
         , "// and has nothing to root)."
         , "function $boxVal(w, fl) {"
         , "  // M1: a NUMBER is the value already — a closure's value IS its cell — so"
-        , "  // it crosses unchanged.  No cache on the function: the cell is rooted by"
-        , "  // its uses only, and a cached address outlives it (see `$mkClosure`)."
-        , "  if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], false)); }"
+        , "  // it crosses unchanged.  A FUNCTION gets a cell here (site -1: a defun's"
+        , "  // handle is per function object, already stable, and its captures are"
+        , "  // none), so there is no address cached on the function: the cell is"
+        , "  // rooted by its uses only (see `$mkClosure`)."
+        , "  if (typeof w === \"function\") { return BigInt($mkClosure(w, w.cap || [], -1)); }"
         , "  return BigInt(w);"
         , "}"
         , "function $closureFn(w) {"
