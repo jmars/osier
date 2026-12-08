@@ -1,0 +1,48 @@
+prof-report: dump /tmp/w765/emit2.prof
+prof-report: hz=500 samples=2755699 dropped=0 (the whole run is in the profile)
+prof-report: NOTE ITIMER_PROF counts CPU time (user+sys); the percentages are
+prof-report:   of CPU, so blocking I/O time is NOT in them. Compare with the
+prof-report:   run's wall clock before concluding anything about I/O.
+    count         %      cum%  symbol
+   389030    14.12%    14.12%  q_Rt.gcMarkPtr
+   351914    12.77%    26.89%  q_Rt.=
+   194139     7.05%    33.93%  q_Rt.gcAlloc
+   176788     6.42%    40.35%  q_Rt.char-code
+   147163     5.34%    45.69%  q_Rt.conFill
+   138906     5.04%    50.73%  q_Dict.balance
+   103139     3.74%    54.47%  q_Rt.vecStoreYoung
+    99969     3.63%    58.10%  q_Rt.gcScanValueArray
+    95593     3.47%    61.57%  q_Dict.insertHelp
+    90593     3.29%    64.86%  q_Rt.gcSweep
+    87912     3.19%    68.05%  _dl_mcount_wrapper@GLIBC_2.2.5
+    82205     2.98%    71.03%  q_Prelude.cmpStrBytes
+    74431     2.70%    73.73%  q_Rt.allocKind
+    59087     2.14%    75.87%  q_Rt.con
+    57414     2.08%    77.96%  q_Rt.gcMarkValue
+    37221     1.35%    79.31%  q_Rt.gcDrain
+    35657     1.29%    80.60%  q_Dict.RBNode_elm_builtin
+    31117     1.13%    81.73%  q_Rt.symEq
+    28657     1.04%    82.77%  q_char-code.curried
+    21349     0.77%    83.55%  q_Rt.toI32
+    20871     0.76%    84.30%  q_Dict.get
+    17635     0.64%    84.94%  q_Prelude.compare
+    16844     0.61%    85.55%  q_Rt.applyGo
+    16816     0.61%    86.17%  q_Rt.number?
+    14103     0.51%    86.68%  q_Prelude.GT
+    10743     0.39%    87.07%  q_Rt.gcScavCopyWords
+    10301     0.37%    87.44%  q_Dict.foldl
+     9949     0.36%    87.80%  q_Array.get
+     9462     0.34%    88.14%  q_Prelude.LT
+     9143     0.33%    88.48%  q_Rt.allocCons
+     9120     0.33%    88.81%  q_Rt.cons
+     9100     0.33%    89.14%  q_Rt.string?
+     8924     0.32%    89.46%  q_Rt.gcScavPtr
+     8586     0.31%    89.77%  q_Rt.+
+     7967     0.29%    90.06%  rt_glob_addr
+     7350     0.27%    90.33%  q_Dict.insert
+     7280     0.26%    90.59%  q_JsArray.copySlots
+     6937     0.25%    90.85%  q_Array.getHelp
+     6630     0.24%    91.09%  q_Rt.apply
+     6261     0.23%    91.31%  q_Rt.deepEq
+   239393     8.69%           (1835 more symbols, not shown)
+  2755699  100.00%           TOTAL samples

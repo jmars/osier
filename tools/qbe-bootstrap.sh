@@ -110,6 +110,11 @@
 #                             too small a heap is a LOUD panic, not a wrong
 #                             answer.
 #   QBE_BOOTSTRAP_VERIFY=1    same as --verify.
+#   QBE_PROF=1                link tools/qbe/prof.c into the elmc that runs
+#                             emit₂ (dev-only, the default link untouched; see
+#                             the cc line in step 3). QBE_PROF_OUT/QBE_PROF_HZ
+#                             are the shim's own knobs; resolve the dump with
+#                             tools/qbe/prof-report.sh.
 #
 # Exit: 0 the requested mode's contract holds (--verify: the fixed point);
 #       1 the ABI guard fired (seed vs tree mismatch — the message names the
@@ -316,7 +321,22 @@ if [ "$MODE" = verify ]; then
   if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
     PIE_FLAG=(-no-pie)
   fi
-  cc "$WORK/elmc.s" "${PIE_FLAG[@]}" -o "$ELC" -lc -lm || die "cc failed"
+  # DEV-ONLY PROFILER (opt-in; the DEFAULT link is untouched) — the same hook
+  # tools/qbe/qbe-mk.sh carries at its own cc line.  QBE_PROF=1 links
+  # tools/qbe/prof.c (setitimer(ITIMER_PROF), PCs to a ring, dumped at exit)
+  # into the elmc that runs emit₂, so ONE --verify attributes the native hour
+  # instead of leaving its R/F/W split a projection.  Set QBE_PROF_OUT=<path>
+  # to catch the dump (the shim writes it at exit; it defaults to stderr) and
+  # QBE_PROF_HZ to size the ring — 4 194 304 samples at 1000 Hz covers 70 min
+  # of CPU, and emit₂'s ~92 min DROPS ITS OLDEST SAMPLES there (the dump's
+  # `dropped=` says so).  Resolve with tools/qbe/prof-report.sh.
+  PROF_O=()
+  if [ "${QBE_PROF:-0}" = 1 ]; then
+    PROF_O=("$WORK/prof.o")
+    cc -O2 -c "$ROOT/tools/qbe/prof.c" -o "${PROF_O[0]}" \
+      || die "QBE_PROF=1 but the profiler shim failed to build"
+  fi
+  cc "$WORK/elmc.s" "${PROF_O[@]}" "${PIE_FLAG[@]}" -o "$ELC" -lc -lm || die "cc failed"
   [ -x "$ELC" ] || die "cc produced no executable"
   t3=$(now)
   step "== 3/4 elmc $(stat -c %s "$ELC") B in $(secs "$t2" "$t3") s"

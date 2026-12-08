@@ -1,0 +1,29 @@
+prof-report full table, bucketed. source: elmc-native-emit2-full.txt
+samples 2755699  at hz=500 -> 5511.4 CPU-seconds
+(wall 5515 s; 99.93% CPU, so CPU-s ~= wall-s)
+
+== THE PLAN's BUCKETS (plan §C 0.2: R / F / W, everything else = the substrate) ==
+R  runtime.mid pipeline (Mid.RtLang.check/lower, Mid.Rt.load/parse)                 3883   0.14%       7.8 s
+F  front end (parse, lift, env, Type.Infer/Check, FromAst)                         37354   1.36%      74.7 s
+W  whole-program set (Mono, Defunc, Affine, Qbe.Lower, Peephole, Print)            21711   0.79%      43.4 s
+A  SUBSTRATE (Rt.* prims, GC, Dict, Prelude, curried, libc)                      2689519  97.60%    5379.0 s
+?  unclassified                                                                     3232   0.12%       6.5 s
+R+F+W (every pass function the plan proposes to optimise)                          62948   2.28%     125.9 s
+
+== THE SUBSTRATE, SPLIT (the mass this profile actually names) ==
+   901519  32.71%    1803.0 s  GC  mark / sweep / scavenge
+   513251  18.63%    1026.5 s  equality / compare
+   435621  15.81%     871.2 s  allocation / cons / apply
+   328585  11.92%     657.2 s  Dict/Set (red-black tree)
+   248114   9.00%     496.2 s  prim calls (char / num / str)
+    97297   3.53%     194.6 s  libc.so.6 text (stripped: nearest dynsym = _dl_mcount_wrapper)
+    68791   2.50%     137.6 s  other Rt.* runtime prim
+    48229   1.75%      96.5 s  curried prim wrappers
+    37319   1.35%      74.6 s  F front end
+    35194   1.28%      70.4 s  core-lib small
+    21711   0.79%      43.4 s  W whole-program set
+    16185   0.59%      32.4 s  ? unclassified
+     3883   0.14%       7.8 s  R pipeline
+
+== the five biggest terms, added ==
+2427090 samples = 88.08% = 4854 s of the 5511 CPU-s
