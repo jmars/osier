@@ -1,4 +1,4 @@
-module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, closureModelText, emitLit, emitProgram, emitProgramWasm, valueModelText)
+module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, closureModelText, emitLit, emitProgram, emitProgramWasm, frameText, valueModelText)
 
 -- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
 -- handoff-jsbackend-u2).
@@ -3393,7 +3393,7 @@ shimClosures layout =
                 , "  var $cell = Number($wasmEx.__box_lambda(BigInt($handle), BigInt(typeof g.a === \"number\" ? g.a : 0), BigInt($n)));"
                 , "  $cellCount = $cellCount + 1;"
                 , "  if ($capDbg && ($cellCount & 1048575) === 0) { process.stderr.write($censusLine() + String.fromCharCode(10)); }"
-                , "  if ($liveDbg && ($cellCount & 65535) === 0) { $liveDump('cells=' + $cellCount); }"
+                , "  if ($liveDbg && ($cellCount & 65535) === 0) { $liveDump('cells=' + $cellCount + ' frames=' + $frPeak); }"
                 , "  if ($n > 0) {"
                 , "    // THE VIEW IS REFETCHED AFTER THE ALLOCATION: `__box_lambda` can"
                 , "    // `memory.grow`, and a view taken before it is detached."
@@ -3413,7 +3413,12 @@ shimClosures layout =
                 , "// fatal V8 OOM aborts without firing `exit`, so a line-on-exit-only"
                 , "// census is ABSENT exactly where the measurement is needed (MEASURED"
                 , "// at the door, w755)."
-                , "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' sites=' + $siteCount; }"
+                , "// `frames=`/`frcap=` ARE THE FRAME ARENA'S (frameText's `$frPeak`): the"
+                , "// PEAK depth the run reached and the JS chain's byte capacity it reached"
+                , "// it INSIDE, so the region's sizing rule is checked by a run instead of"
+                , "// by the wall that died on it (a `frames=` near `frcap / 44` is the rung"
+                , "// being marginal; `frcap` is 0 before the first push)."
+                , "function $censusLine() { return 'fns=' + $fnTab.length + ' cells=' + $cellCount + ' sites=' + $siteCount + ' frames=' + $frPeak + ' frcap=' + ($frEnd - $frBase); }"
                 , "if ($capDbg) {"
                 , "  process.on('exit', function () { process.stderr.write($censusLine() + String.fromCharCode(10)); });"
                 , "}"
@@ -4151,12 +4156,18 @@ the RUNTIME's 8-byte stride (`wordWidth` — the glob block's own word, not the
 this text writes 32-bit values at 8-byte strides and never assumes the two
 strides agree.
 
-THE REGION IS THE ONE U1 RESERVED for it (`frameBase` .. `+frameRegionBytes`,
-read through `__fr_base`/`__fr_end`): a bump that is LIFO by construction
-(`$rtPush` records the cursor it found, `$rtPop` puts it back), so the arena's
-requirement is the PEAK DEPTH, not the call count — and a frame that would run
-past the region's end is a NAMED die that says the depth and the slot count,
-which is what a reader needs to size it.
+THE REGION IS THE ONE U1 RESERVED for it (`frameBase` .. `+frameRegionBytesFor
+pages`, read through `__fr_base`/`__fr_end`): a bump that is LIFO by
+construction (`$rtPush` records the cursor it found, `$rtPop` puts it back), so
+the arena's requirement is the PEAK DEPTH, not the call count — and a frame that
+would run past the region's end is a NAMED die that says the depth and the slot
+count, which is what a reader needs to size it.
+
+`$frPeak` IS THAT DEPTH, MEASURED rather than inferred from a death: `$rtPush`
+keeps the high-water mark of `$frDepth`, and the census (`$censusLine`, under
+`OSIER_JS_CAPDBG=1`) prints it as `frames=` beside the chain's own capacity
+(`frcap=`, the log of the SIZING RULE in `Mid.Wasm.Emit`'s
+`frameRegionBytesFor`: half this region, 44.1 B a frame MEASURED at the door).
 
 WHAT THE MARKER DOES WITH IT: `scanWords` marks every one of the `live` slots as
 a Value (mode 0 — tag 1 is a heap body, everything else names nothing).  A slot
@@ -4181,6 +4192,7 @@ frameText layout =
         , "var $frEnd = 0;"
         , "var $frSp = [];"
         , "var $frDepth = 0;"
+        , "var $frPeak = 0;"
         , "var $frBase = 0;"
         , "var $i32 = null;"
         , "var $i32Buf = null;"
@@ -4253,6 +4265,7 @@ frameText layout =
         , "  $fr = base;"
         , "  $frCur = end;"
         , "  $frDepth = $frDepth + 1;"
+        , "  if ($frDepth > $frPeak) { $frPeak = $frDepth; }"
         , "}"
         , "function $rtPop() {"
         , "  var next = $wasmMem().getInt32($fr + 8, true);"

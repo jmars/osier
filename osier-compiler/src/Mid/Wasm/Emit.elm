@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitBoundaryModuleAtWith, emitBoundaryModuleAtWithPages, emitModuleAt, emitModuleAtWith, emitModuleAtWithPages, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
+module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitBoundaryModuleAtWith, emitBoundaryModuleAtWithPages, emitModuleAt, emitModuleAtWith, emitModuleAtWithPages, frameChainBytesFor, frameRegionBytesFor, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -539,7 +539,7 @@ emitWith modulePages layout boundary valParamClasses rawAbiKeys defuns keys =
                 --   [cHeapBase, cHeapEnd) THE C HEAP: raw, immortal, UNWALKED
                 --                         (`__alloc`/`__malloc`, the host's
                 --                         staging, argv, `malloc`'s seat)
-                --   [frameBase, +1 MiB)   THE FRAME REGION: the JS-side frame
+                --   [frameBase, +frames)  THE FRAME REGION: the JS-side frame
                 --                         chain U3 writes (the wasm collector
                 --                         walks it from the globals block's
                 --                         word 1); NOTHING else may bump here
@@ -566,8 +566,11 @@ emitWith modulePages layout boundary valParamClasses rawAbiKeys defuns keys =
                 frameBase =
                     alignUp cHeapEnd
 
+                frameBytes =
+                    frameRegionBytesFor modulePages
+
                 gcBase =
-                    alignUp (frameBase + frameRegionBytes)
+                    alignUp (frameBase + frameBytes)
 
                 -- GC U4/PART A: the region's CEILING is the module's declared
                 -- memory maximum, and the js lane's layout (below) carves the
@@ -577,7 +580,7 @@ emitWith modulePages layout boundary valParamClasses rawAbiKeys defuns keys =
 
                 gcLayoutMaybe =
                     if boundary && RtLayout.isWord32Layout layout then
-                        gcLayoutFor gcBase gcEnd
+                        gcLayoutFor frameBytes gcBase gcEnd
 
                     else
                         Nothing
@@ -776,7 +779,7 @@ emitWith modulePages layout boundary valParamClasses rawAbiKeys defuns keys =
                                                 gcBase
                                                 modulePages
                                                 (if RtLayout.isWord32Layout layout then
-                                                    Just (frameBase + frameRegionBytes)
+                                                    Just (frameBase + frameBytes)
 
                                                  else
                                                     Nothing
@@ -1216,10 +1219,13 @@ the page count as a PARAMETER (`emitBoundaryModuleAtWithPages` /
     that identity).  MEASURED AT THAT RUNG: the door ran 47 min with NO `midgc`
     death at all — the GC heap ceiling stopped being the wall, and the door
     stopped one region over instead, on `js: gc frame region exhausted: 524248
-    bytes hold 11898 frames and this one needs 5 slots (+24 B)` (that region is
-    `frameRegionBytes`, a DIFFERENT constant, and its own line states the size).
-    So this knob's job is done where the wall leaves its region; sizing the
-    frame arena is the next unit's question, not a bigger number here.
+    bytes hold 11898 frames and this one needs 5 slots (+24 B)`.  THAT REGION
+    IS NOT THIS KNOB — it is `frameRegionBytesFor`, which is now a FUNCTION OF
+    THIS NUMBER (1/16 of the module budget, floored at 1 MiB), because the
+    emit's required depth and the budget its heap needs are the same question
+    asked twice.  So a bigger budget buys a deeper frame chain with no second
+    number to set; Js/Emit's `$frPeak` census (`frames=`/`frcap=` under
+    `OSIER_JS_CAPDBG=1`) is what reports the depth the chain actually reached.
 -}
 pinnedMaxPages : Int
 pinnedMaxPages =
@@ -1292,16 +1298,47 @@ cHeapBytes =
     4 * 1024 * 1024
 
 
-{-| GC U1: THE FRAME REGION'S SIZE, in bytes — RESERVED AND UNUSED by this unit.
-It exists so that U2's per-defun frame blocks (`{live, next, wm}` + slots, the
-native header shape) have a fixed address range that no later unit has to move:
-a base computed here cannot collide with the C heap below it or the GC heap
-above it.  1 MiB is `stackLimit`'s own bound (2000 frames) at 512 bytes a frame,
-which is far more than the 3-word header + a defun's slots needs.
+{-| THE FRAME REGION'S SIZE, in bytes, AS A FUNCTION OF THE MODULE BUDGET — the
+door's current wall, sized from the measurement it printed instead of a guess.
+
+WHAT IT HOLDS.  Two frame chains share this region, each getting HALF of it
+(`frSplitAt` is the midpoint: the JS-side chain grows up from `__fr_base`, the
+module's frames grow down from the region's end).  So the per-chain capacity is
+`(frameRegionBytesFor pages - stagingSpan) / 2` bytes.
+
+THE MEASURED RULE.  A frame costs `24 B header + 4 B per slot` on the JS chain.
+MEASURED at the js self-host door (w764, `--work /tmp/w764/door2`):
+`js: gc frame region exhausted: 524248 bytes hold 11898 frames and this one
+needs 5 slots (+24 B)` — 524,248 B / 11,898 frames = **44.1 B a frame**, and
+11,898 frames is a FLOOR on the peak (the run died at it; it never reported the
+depth it would have reached).  `$frPeak` (Js/Emit's `$rtPush` census, under
+`OSIER_JS_CAPDBG=1`) is the instrument that reports the actual peak; the sizing
+below is the discipline the C heap was given (`cHeapBytes` = 5.1x its largest
+measured live set), applied to the only depth measurement there is.
+
+THE RULE TAKEN: `frameRegionBytesFor pages = max 1 MiB (pages * 4096)`, i.e. the
+region is **1/16 of the module budget**, floored at the old 1 MiB for a module
+under 16 MiB.  WHY A FRACTION AND NOT A CONSTANT: the region comes out of the
+same budget the GC heap does (`gcLayoutFor` carves the heap out of what is left
+above `gcBase`), so a fixed 4 MiB would either starve a small module or pin a
+large one to a depth its own budget has outgrown; the emit's required depth is a
+property of the PROGRAM being compiled, and a program whose compile needs a
+bigger budget also needs a deeper frame chain.  It also makes the door's rung
+self-sizing: `OSIER_MODULE_MB=200` (3200 pages) is 12.5 MiB of frames, i.e.
+~148,900 frames a chain at 44.1 B — 12.5x the 11,898-frame floor, well inside
+the 5.1x discipline, for 11.5 MiB of the module (which costs the door's heap
+~7.5 MB of its ~127 MB, the tables being 53% of what they describe).
+
+WHAT A BIGGER REGION COSTS (the geometry w764 named): `gcBase` is
+`frameBase + frameRegionBytesFor pages`, so widening the region SHIFTS every
+address above it — the GC layout words, the data segment, and therefore the
+emitted artifact's own bytes.  Both widths' corpus baselines are the QBE lane
+and do not read this emitter (MEASURED: byte-identical after this change), and
+no gate row pins a frame address; the gate's own artifacts are simply re-emitted.
 -}
-frameRegionBytes : Int
-frameRegionBytes =
-    1024 * 1024
+frameRegionBytesFor : Int -> Int
+frameRegionBytesFor modulePages =
+    max (1024 * 1024) (modulePages * 4096)
 
 
 {-| GC U3: THE WASM-SIDE STAGING SLOTS.  The JS-side frame chain covers values
@@ -1422,10 +1459,20 @@ frameCursorGlobal =
 
 
 {-| The MIDPOINT of the frame region: the JS chain's end and the module frames'
-floor.  Encoded once, read by `__fr_end` and by the push's exhaustion check. -}
-frSplitAt : Int -> Int
-frSplitAt frameBase =
-    alignUp (frameBase + stagingSpan + (frameRegionBytes - stagingSpan) // 2)
+floor.  Encoded once, read by `__fr_end` and by the push's exhaustion check.
+`pages` decides both through `frameRegionBytesFor`. -}
+frSplitAt : Int -> Int -> Int
+frSplitAt modulePages frameBase =
+    alignUp (frameBase + stagingSpan + (frameRegionBytesFor modulePages - stagingSpan) // 2)
+
+
+{-| THE JS-SIDE CHAIN'S BYTE CAPACITY at one module budget — `__fr_end` minus
+`__fr_base`, the number the door's wall line prints as `524248 bytes hold 11898
+frames`.  Exposed so the sizing rule has a pin that names the door's own rung
+instead of a reader re-deriving the halving by hand. -}
+frameChainBytesFor : Int -> Int
+frameChainBytesFor modulePages =
+    frSplitAt modulePages 0 - stagingSpan
 
 
 {-| GC U4/PART B: the module frame cursor's global entry (index 17, after U2's
@@ -1532,7 +1579,7 @@ framePushBytes fx tmp stored slots cells =
               -- check is a constant compare.
               ifVoid
                 (lget tmp
-                    ++ i64c (frSplitAt fx.frameBase)
+                    ++ i64c (frSplitAt fx.pages fx.frameBase)
                     ++ [ 0x53 ]
                 )
                 (case Dict.get "osier_stack_overflow" fx.imports of
@@ -1690,8 +1737,8 @@ type alias GcLayout =
 {-| The layout for one `gcBase`, or `Nothing` when not even the minimum fits
 (a layout error the emitter refuses by name rather than truncating).
 -}
-gcLayoutFor : Int -> Int -> Maybe GcLayout
-gcLayoutFor gcBase gcEnd =
+gcLayoutFor : Int -> Int -> Int -> Maybe GcLayout
+gcLayoutFor frameBytes gcBase gcEnd =
     let
         wordBytes =
             4
@@ -1756,7 +1803,7 @@ gcLayoutFor gcBase gcEnd =
                     , rsEnd = rsBase + granuleCount * 8
                     , numClass = numClass
                     , heapBytes = capBytes
-                    , frameChain = frameBaseOf gcBase
+                    , frameChain = frameBaseOf frameBytes gcBase
                     , regionSize = capEnd - gcBase
                     }
 
@@ -1782,9 +1829,9 @@ gcLayoutFor gcBase gcEnd =
 owns (`frameBase + 0`, PART B).  Stated as a function so the layout below cannot
 spell a different address than `frameHeadAt` does.
 -}
-frameBaseOf : Int -> Int
-frameBaseOf gcBase =
-    gcBase - frameRegionBytes
+frameBaseOf : Int -> Int -> Int
+frameBaseOf frameBytes gcBase =
+    gcBase - frameBytes
 
 
 {-| The 13 published words, little-endian i64, in the order the runtime's seat
@@ -1854,7 +1901,7 @@ checkHeapLayout modulePages gcBase =
                 ++ String.fromInt gcBase
                 ++ ") does not fit under the module's memory ceiling ("
                 ++ String.fromInt ceiling
-                ++ " bytes): cHeapBytes + frameRegionBytes leave no GC heap"
+                ++ " bytes): cHeapBytes + frameRegionBytesFor leave no GC heap"
             )
 
     else if ceiling > fixnumCeiling then
@@ -3903,7 +3950,7 @@ helperFuncVal fx cell allocCall name =
             -- not its top: the MODULE's own frames (`framePushBytes`) grow DOWN
             -- from the top, and a static split is what makes each side's
             -- exhaustion check bound the other without a shared cursor.
-            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (frSplitAt fx.frameBase) ++ [ 0x0B ] }
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c (frSplitAt fx.pages fx.frameBase) ++ [ 0x0B ] }
 
         _ ->
             -- GC U2: the stress collector's four seats (see the stress section).
@@ -5184,7 +5231,7 @@ type alias Fx =
     , cHeapEnd : Int
     , gcBase : Int
     , -- GC U3: the reserved FRAME REGION's base (`frameBase` ..
-      -- `frameBase + frameRegionBytes`), read by the host through `__fr_base`
+      -- `frameBase + frameRegionBytesFor`), read by the host through `__fr_base`
       -- / `__fr_end` and bumped by the JS-side frame discipline.
       frameBase : Int
     , -- GC U1: THE MODULE'S DECLARED MEMORY MAXIMUM, in 64 KiB pages — the
